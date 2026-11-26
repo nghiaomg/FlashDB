@@ -1,0 +1,35 @@
+{
+  "name": "flashpostgre",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Minimal multi-engine database GUI client — Tauri 2 + Svelte 5",
+  "author": "FlashPostgre",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsx scripts/generate-version.ts && npm run i18n:check && npm run check && vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "i18n:check": "tsx scripts/i18n-check.ts",
+    "preview": "vite preview",
+    "version": "tsx scripts/generate-version.ts",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "tauri:build:win": "tauri build --bundles nsis"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.2.0",
+    "sql-formatter": "^15.4.9"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.3",
+    "@tauri-apps/cli": "^2.2.7",
+    "@types/node": "^26.6.5",
+    "svelte": "^5.19.0",
+    "svelte-check": "^4.1.4",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}
