@@ -1,5 +1,5 @@
 /**
- * Catalog + hardcoded-text check for the FlashPostgre renderer.
+ * Catalog + hardcoded-text check for the FlashDB renderer.
  *
  * Validates that:
  *  - the English and Vietnamese catalogs expose the same keys, with no empty
@@ -205,7 +205,7 @@ for (const key of enCatalog.keys) {
 
 const ALLOWED_EXACT = new Set([
   // proper nouns / product names
-  'FlashPostgre',
+  'FlashDB',
   'PostgreSQL',
   'MySQL',
   'MariaDB',

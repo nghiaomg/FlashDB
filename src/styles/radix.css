@@ -253,8 +253,8 @@ html.dark {
 }
 
 .fp-btn:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
+  outline: 2px solid var(--accent-8);
+  outline-offset: 1px;
 }
 
 .fp-btn.solid {
@@ -367,7 +367,7 @@ html.dark {
   font: inherit;
   font-size: 13px;
   outline: none;
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  transition: border-color 0.12s ease;
 }
 
 .fp-textarea {
@@ -384,7 +384,8 @@ html.dark {
 .fp-select:focus,
 .fp-textarea:focus {
   border-color: var(--accent-8);
-  box-shadow: var(--focus-ring);
+  outline: 2px solid var(--accent-8);
+  outline-offset: -1px;
 }
 
 .fp-input::placeholder,
@@ -594,7 +595,6 @@ html.dark {
   background: var(--color-panel-solid);
   border: 1px solid var(--gray-a5);
   border-radius: 10px;
-  box-shadow: var(--shadow-dialog);
   color: var(--gray-12);
   overflow: hidden;
 }
@@ -649,7 +649,6 @@ html.dark {
   border-radius: 8px;
   border: 1px solid var(--gray-a5);
   background: var(--color-panel-solid);
-  box-shadow: var(--shadow-dialog);
   animation: fp-menu-in 0.1s ease;
 }
 

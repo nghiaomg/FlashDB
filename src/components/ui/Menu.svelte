@@ -15,7 +15,7 @@
     children?: Snippet;
   } = $props();
 
-  let menuEl: HTMLDivElement | undefined;
+  let menuEl = $state<HTMLDivElement | undefined>();
 
   $effect(() => {
     if (!open) return;

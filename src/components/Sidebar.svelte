@@ -35,9 +35,14 @@
   let connListHeight = $state(220);
   let showMonitor = $derived(activeId ? kindOf(activeId) === 'postgres' : false);
 
+  function clampHeight(value: number): number {
+    const ceiling = Math.max(160, (typeof window === 'undefined' ? 800 : window.innerHeight) - 360);
+    return Math.max(120, Math.min(Math.min(500, ceiling), value));
+  }
+
   onMount(() => {
     store.getSidebarHeight().then((height) => {
-      if (height && height >= 100) connListHeight = height;
+      if (height && height >= 100) connListHeight = clampHeight(height);
     });
   });
 
@@ -52,7 +57,7 @@
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
       const deltaY = moveEvent.clientY - startY;
-      connListHeight = Math.max(100, Math.min(500, startHeight + deltaY));
+      connListHeight = clampHeight(startHeight + deltaY);
     };
 
     const handleMouseUp = () => {
@@ -65,6 +70,14 @@
 
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
+  }
+
+  function handleResizeKeydown(event: KeyboardEvent) {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    const step = (event.shiftKey ? 32 : 16) * (event.key === 'ArrowUp' ? -1 : 1);
+    connListHeight = clampHeight(connListHeight + step);
+    void store.setSidebarHeight(connListHeight);
   }
 </script>
 
@@ -80,7 +93,7 @@
 
   <div
     bind:this={connListEl}
-    style={`height:${activeId ? `${connListHeight}px` : 'auto'};flex:${activeId ? '0 0 auto' : '1'};min-height:0;display:flex;flex-direction:column;overflow:hidden;`}
+    style={`height:${activeId ? `${connListHeight}px` : 'auto'};flex:${activeId ? '0 0 auto' : '1'};min-height:120px;display:flex;flex-direction:column;overflow:hidden;`}
   >
     <ConnectionList
       {connections}
@@ -94,9 +107,17 @@
   </div>
 
   {#if activeId}
-    <div class="fp-sidebar-resizer-y" onmousedown={handleMouseDownY} role="separator" aria-orientation="horizontal"></div>
-    <div style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden">
-      <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px 6px 12px;flex:0 0 auto">
+    <button
+      type="button"
+      class="fp-sidebar-resizer-y"
+      aria-label={`${t('sidebar.connections')} / ${t('sidebar.explorer')}`}
+      style="margin:0;padding:0;border:0;width:100%;box-shadow:none"
+      onmousedown={handleMouseDownY}
+      onkeydown={handleResizeKeydown}
+    ></button>
+    <div style="height:6px;flex:0 0 auto"></div>
+    <div style="flex:1;min-height:120px;display:flex;flex-direction:column;overflow:hidden">
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 8px 6px 12px;flex:0 0 auto;min-height:30px">
         <h2 class="fp-sidebar-heading">{t('sidebar.explorer')}</h2>
         {#if showMonitor}
           <button class="fp-btn ghost sm" onclick={onOpenMonitor}>

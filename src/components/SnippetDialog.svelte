@@ -1,5 +1,6 @@
 <script lang="ts">
   import Dialog from './ui/Dialog.svelte';
+  import Icon from './Icon.svelte';
   import { folderLabel, localizeSnippet, t } from '@/lib/i18n';
   import type { Snippet } from '@/types';
 
@@ -25,12 +26,20 @@
     folder: 'general',
     sql: '',
     description: '',
+    tags: [],
     createdAt: 0,
     updatedAt: 0,
+  });
+  let tagInput = $state('');
+  let nameInput = $state<HTMLInputElement | undefined>();
+
+  $effect(() => {
+    if (open) nameInput?.focus();
   });
 
   $effect(() => {
     if (!open) return;
+    tagInput = '';
     if (initial) {
       form = { ...localizeSnippet(initial) };
     } else {
@@ -47,7 +56,31 @@
     }
   });
 
+  function addTags() {
+    const parts = tagInput
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    form.tags = [...new Set([...(form.tags ?? []), ...parts])];
+    tagInput = '';
+  }
+
+  function removeTag(tag: string) {
+    form.tags = (form.tags ?? []).filter((item) => item !== tag);
+  }
+
+  function handleTagKeydown(event: KeyboardEvent) {
+    if (event.key === 'Enter' || event.key === ',') {
+      event.preventDefault();
+      addTags();
+    } else if (event.key === 'Backspace' && !tagInput && form.tags?.length) {
+      removeTag(form.tags[form.tags.length - 1]);
+    }
+  }
+
   function handleSave() {
+    addTags();
     if (!form.name.trim()) return;
     onSave({ ...form, updatedAt: Date.now() });
     onOpenChange(false);
@@ -68,9 +101,9 @@
         <input
           id="snippet-name"
           class="fp-input"
+          bind:this={nameInput}
           bind:value={form.name}
           placeholder={t('snippets.namePlaceholder')}
-          autofocus
         />
       </div>
       <div class="fp-field" style="flex:1">
@@ -91,6 +124,33 @@
         bind:value={form.description}
         placeholder={t('snippets.descriptionPlaceholder')}
       />
+    </div>
+
+    <div class="fp-field">
+      <label for="snippet-tags">{t('snippets.tagsLabel')}</label>
+      <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center">
+        {#each form.tags ?? [] as tag (tag)}
+          <button
+            class="fp-badge"
+            onclick={() => removeTag(tag)}
+            aria-label={t('snippets.removeTag', { tag })}
+          >
+            {tag}
+            <Icon name="x" size={10} />
+          </button>
+        {/each}
+        <input
+          id="snippet-tags"
+          class="fp-input"
+          style="flex:1;min-width:140px"
+          bind:value={tagInput}
+          onkeydown={handleTagKeydown}
+          placeholder={t('snippets.tagsPlaceholder')}
+        />
+        <button class="fp-btn" onclick={addTags} disabled={!tagInput.trim()}>
+          {t('snippets.addTag')}
+        </button>
+      </div>
     </div>
 
     <div class="fp-field">

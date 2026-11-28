@@ -18,11 +18,20 @@ export function rowsToCsv(rows: Record<string, unknown>[], fields: FieldLike[]):
   return body ? `${header}\r\n${body}` : header;
 }
 
+// Spreadsheet applications evaluate cells beginning with these characters as formulas.
+// Prefixing with an apostrophe forces the value to be treated as text on import.
+const CSV_FORMULA_START = /^[=+\-@\t\r]/;
+
+function csvNeutralize(text: string): string {
+  return CSV_FORMULA_START.test(text) ? `'${text}` : text;
+}
+
 function csvEscape(value: unknown): string {
   if (value === null || value === undefined) return '';
   const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
-  if (/[",\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
-  return text;
+  const safe = csvNeutralize(text);
+  if (/[",\r\n]/.test(safe)) return `"${safe.replace(/"/g, '""')}"`;
+  return safe;
 }
 
 export function rowsToJson(rows: Record<string, unknown>[]): string {

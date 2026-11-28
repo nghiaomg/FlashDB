@@ -18,6 +18,11 @@
     tables: TableInfo[];
   }
 
+  interface DatabaseNode {
+    name: string;
+    expanded: boolean;
+  }
+
   let {
     connectionId,
     onOpenTable,
@@ -29,6 +34,7 @@
   } = $props();
 
   let schemas = $state<SchemaNode[]>([]);
+  let databases = $state<DatabaseNode[]>([]);
   let loading = $state(true);
   let error = $state<string | null>(null);
   let filter = $state('');
@@ -44,9 +50,13 @@
   let dialect = $derived(dialectFor(configOf(connectionId)?.driver ?? kindOf(connectionId)));
   let kind = $derived(dialect.kind);
 
+  let showDatabases = $derived(databases.length > 1);
+
   let filteredSchemas = $derived.by(() => {
     const query = filter.trim().toLowerCase();
-    if (!query) return schemas;
+    if (!query || databases.some((database) => database.name.toLowerCase().includes(query))) {
+      return schemas;
+    }
     const out: SchemaNode[] = [];
     for (const schema of schemas) {
       const matchingTables = schema.tables.filter((table) =>
@@ -66,6 +76,21 @@
   async function loadSchemas() {
     loading = true;
     error = null;
+    let databaseNames: string[] = [];
+    try {
+      const databasesRes = await bridge.schema.databases(connectionId);
+      if (databasesRes.ok) databaseNames = databasesRes.rows ?? [];
+    } catch {
+      // A database-level failure falls back to the schema list below.
+    }
+    const currentDatabase = configOf(connectionId)?.database ?? '';
+    databases = databaseNames.map((name) => ({
+      name,
+      expanded: name === currentDatabase || (databaseNames.length === 1 && name === databaseNames[0]),
+    }));
+    if (databases.length > 1 && !databases.some((database) => database.expanded)) {
+      databases[0].expanded = true;
+    }
     const res = await bridge.schema.schemas(connectionId);
     if (!res.ok) {
       error = te(res.error) || t('explorer.loadSchemasFailed');
@@ -93,6 +118,13 @@
           : schema
       );
     }
+  }
+
+  function toggleDatabase(name: string) {
+    databases = databases.map((database) => ({
+      ...database,
+      expanded: database.name === name ? !database.expanded : false,
+    }));
   }
 
   async function toggle(name: string) {
@@ -157,6 +189,14 @@
     return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
   }
 
+  async function copyText(text: string): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      alert(t('explorer.clipboardError'));
+    }
+  }
+
   function handleCopyFullName(schema: string, table: string) {
     const text =
       kind === 'keyvalue'
@@ -164,7 +204,11 @@
         : kind === 'document'
           ? `${schema}.${table}`
           : dialect.quoteQualified(schema, table);
-    void navigator.clipboard.writeText(text);
+    void copyText(text);
+  }
+
+  function handleCopyAsSelect(schema: string, table: string) {
+    void copyText(`SELECT * FROM ${dialect.quoteQualified(schema, table)} LIMIT 100;`);
   }
 
   async function handleDownloadJson(schema: string, table: string) {
@@ -311,82 +355,131 @@
     </div>
 
     <div class="fp-tree-scroll">
-      {#each filteredSchemas as schema (schema.name)}
-        <div>
-          <div class="fp-tree-row" data-kind="schema" onclick={() => toggle(schema.name)}>
-            <Icon name={schema.expanded ? 'chevron-down' : 'chevron-right'} size={12} />
-            <span style="flex:1;font-size:12.5px">{schema.name}</span>
-            {#if schema.loading}<span class="fp-spinner" style="width:11px;height:11px"></span>{/if}
+      {#if showDatabases}
+        {#each databases as database (database.name)}
+          <div
+            class="fp-tree-row"
+            data-kind="schema"
+            role="treeitem"
+            tabindex="0"
+            aria-selected={database.expanded}
+            onclick={() => toggleDatabase(database.name)}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                toggleDatabase(database.name);
+              }
+            }}
+          >
+            <Icon name={database.expanded ? 'chevron-down' : 'chevron-right'} size={12} />
+            <Icon name="database" size={12} />
+            <span style="flex:1;font-size:12.5px">{database.name}</span>
           </div>
-          {#if schema.expanded}
-            <div class="fp-tree-children">
-              {#if schema.tables.length === 0 && !schema.loading}
-                <div style="padding:3px 8px" class="fp-sublabel">
-                  {kind === 'document'
-                    ? t('explorer.noCollections')
-                    : kind === 'keyvalue'
-                      ? t('explorer.noKeys')
-                      : t('explorer.noTables')}
-                </div>
-              {/if}
-              {#each schema.tables as table (table.table_name)}
-                {@const countKey = `${table.table_schema}.${table.table_name}`}
-                {@const count = rowCounts[countKey]}
-                {@const countIsLoading = countsLoading[countKey]}
-                {@const isDownloading = downloadingTables.has(countKey)}
-                <div
-                  class="fp-tree-row"
-                  data-kind="table"
-                  onclick={() => onOpenTable(table.table_schema, table.table_name)}
-                  oncontextmenu={(event) => openMenu(event, table)}
-                  role="treeitem"
-                  tabindex="0"
-                  onkeydown={(event) => {
-                    if (event.key === 'Enter') onOpenTable(table.table_schema, table.table_name);
-                  }}
-                >
-                  <Icon
-                    name={table.table_type === 'VIEW'
-                      ? 'eye'
-                      : table.table_type === 'COLLECTION'
-                        ? 'file-text'
-                        : table.table_type === 'KEY'
-                          ? 'key'
-                          : 'table'}
-                    size={12}
-                  />
-                  <span style="flex:1;overflow:hidden;text-overflow:ellipsis">{table.table_name}</span>
-                  {#if count !== undefined}
-                    <span
-                      class="fp-badge"
-                      title={tp('explorer.rowsTitle', count)}
-                      onclick={(event) => {
-                        event.stopPropagation();
-                        onOpenTable(table.table_schema, table.table_name);
-                      }}
-                    >
-                      {formatCompactNumber(count)}
-                    </span>
-                  {/if}
-                  {#if countIsLoading || isDownloading}
-                    <span class="fp-spinner" style="width:10px;height:10px;margin-left:4px"></span>
-                  {/if}
-                  <span class="fp-sublabel" style="margin-left:2px">
-                    {table.table_type === 'VIEW'
-                      ? t('common.view')
-                      : table.table_type === 'COLLECTION'
-                        ? t('common.collection')
-                        : table.table_type === 'KEY'
-                          ? t('common.key')
-                          : t('common.table')}
-                  </span>
-                </div>
-              {/each}
-            </div>
+          {#if database.expanded}
+            {#each filteredSchemas.filter((schema) => schema.name === database.name) as schema (schema.name)}
+              {@render tablesFor(schema)}
+            {/each}
+            {@render schemaTree([database.name])}
           {/if}
-        </div>
-      {/each}
+        {/each}
+      {:else}
+        {@render schemaTree([])}
+      {/if}
     </div>
+
+    {#snippet tablesFor(schema: SchemaNode)}
+      <div class="fp-tree-children">
+        {#if schema.tables.length === 0 && !schema.loading}
+          <div style="padding:3px 8px" class="fp-sublabel">
+            {kind === 'document'
+              ? t('explorer.noCollections')
+              : kind === 'keyvalue'
+                ? t('explorer.noKeys')
+                : t('explorer.noTables')}
+          </div>
+        {/if}
+        {#each schema.tables as table (table.table_name)}
+          {@const countKey = `${table.table_schema}.${table.table_name}`}
+          {@const count = rowCounts[countKey]}
+          {@const countIsLoading = countsLoading[countKey]}
+          {@const isDownloading = downloadingTables.has(countKey)}
+          <div
+            class="fp-tree-row"
+            data-kind="table"
+            onclick={() => onOpenTable(table.table_schema, table.table_name)}
+            oncontextmenu={(event) => openMenu(event, table)}
+            role="treeitem"
+            tabindex="0"
+            aria-selected={false}
+            onkeydown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onOpenTable(table.table_schema, table.table_name);
+              }
+            }}
+          >
+            <Icon
+              name={table.table_type === 'VIEW'
+                ? 'eye'
+                : table.table_type === 'COLLECTION'
+                  ? 'file-text'
+                  : table.table_type === 'KEY'
+                    ? 'key'
+                    : 'table'}
+              size={12}
+            />
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis">{table.table_name}</span>
+            {#if count !== undefined}
+              <span class="fp-badge" title={tp('explorer.rowsTitle', count)}>
+                {formatCompactNumber(count)}
+              </span>
+            {/if}
+            {#if countIsLoading || isDownloading}
+              <span class="fp-spinner" style="width:10px;height:10px;margin-left:4px"></span>
+            {/if}
+            <span class="fp-sublabel" style="margin-left:2px">
+              {table.table_type === 'VIEW'
+                ? t('common.view')
+                : table.table_type === 'COLLECTION'
+                  ? t('common.collection')
+                  : table.table_type === 'KEY'
+                    ? t('common.key')
+                    : t('common.table')}
+            </span>
+          </div>
+        {/each}
+      </div>
+    {/snippet}
+
+    {#snippet schemaTree(skipNames: string[])}
+      {#each filteredSchemas as schema (schema.name)}
+        {#if !skipNames.includes(schema.name)}
+          <div>
+            <div
+              class="fp-tree-row"
+              data-kind="schema"
+              role="treeitem"
+              tabindex="0"
+              aria-selected={schema.expanded}
+              onclick={() => toggle(schema.name)}
+              onkeydown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  void toggle(schema.name);
+                }
+              }}
+            >
+              <Icon name={schema.expanded ? 'chevron-down' : 'chevron-right'} size={12} />
+              <span style="flex:1;font-size:12.5px">{schema.name}</span>
+              {#if schema.loading}<span class="fp-spinner" style="width:11px;height:11px"></span>{/if}
+            </div>
+            {#if schema.expanded}
+              {@render tablesFor(schema)}
+            {/if}
+          </div>
+        {/if}
+      {/each}
+    {/snippet}
   </div>
 {/if}
 
@@ -407,7 +500,7 @@
       class="fp-menu-item"
       onclick={() => {
         menuOpen = false;
-        navigator.clipboard.writeText(table.table_name);
+        void copyText(table.table_name);
       }}
     >
       <Icon name="code" size={13} />
@@ -417,6 +510,17 @@
           ? t('explorer.copyKeyName')
           : t('explorer.copyTableName')}
     </button>
+    {#if kind === 'sql'}
+      <button
+        class="fp-menu-item"
+        onclick={() => {
+          menuOpen = false;
+          handleCopyAsSelect(table.table_schema, table.table_name);
+        }}
+      >
+        <Icon name="code" size={13} /> {t('explorer.copyAsSelect')}
+      </button>
+    {/if}
     {#if kind !== 'keyvalue'}
       <div class="fp-menu-sep"></div>
       <button

@@ -1,4 +1,4 @@
-use crate::db::{ConnectionConfig, Field, QueryOutput};
+use crate::db::{self, ConnectionConfig, Field, QueryOutput};
 use redis::aio::ConnectionManager;
 use redis::{cmd, Value as RedisValue};
 use serde_json::{Map, Value};
@@ -10,6 +10,11 @@ const MAX_SCAN_KEYS: usize = 2000;
 const SCAN_BATCH: usize = 500;
 const MAX_PREVIEW_ITEMS: i64 = 1000;
 
+/// Redact credential-bearing text before it crosses the IPC boundary.
+fn driver_error<E: std::fmt::Display>(error: E) -> String {
+    db::redact_credentials(&error.to_string())
+}
+
 pub struct RedisSession {
     conn: AsyncMutex<ConnectionManager>,
     default_db: u32,
@@ -17,13 +22,13 @@ pub struct RedisSession {
 
 impl RedisSession {
     pub async fn open(config: &ConnectionConfig) -> Result<RedisSession, String> {
-        let url = redis_url(config);
-        let client = redis::Client::open(url).map_err(|e| e.to_string())?;
+        let url = redis_url(config)?;
+        let client = redis::Client::open(url).map_err(driver_error)?;
         let timeout = Duration::from_millis(config.connection_timeout_millis.unwrap_or(5000));
         let conn = tokio::time::timeout(timeout, ConnectionManager::new(client))
             .await
             .map_err(|_| "connection timed out".to_string())?
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let default_db = parse_db(&config.database).unwrap_or(0);
         let session = RedisSession {
             conn: AsyncMutex::new(conn),
@@ -35,7 +40,7 @@ impl RedisSession {
             let pong: RedisValue = cmd("PING")
                 .query_async(&mut *guard)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(driver_error)?;
             if !matches!(pong, RedisValue::SimpleString(_) | RedisValue::Okay) {
                 return Err("unexpected PING response".to_string());
             }
@@ -49,7 +54,7 @@ impl RedisSession {
             .arg("server")
             .query_async(&mut *guard)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let text = info_text(&value);
         Ok(info_field(&text, "redis_version").unwrap_or_else(|| "Redis".to_string()))
     }
@@ -60,7 +65,7 @@ impl RedisSession {
             .arg("keyspace")
             .query_async(&mut *guard)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let text = info_text(&value);
         let mut indexes: BTreeSet<u32> = BTreeSet::new();
         indexes.insert(self.default_db);
@@ -74,7 +79,10 @@ impl RedisSession {
                 }
             }
         }
-        Ok(indexes.into_iter().map(|index| format!("db{index}")).collect())
+        Ok(indexes
+            .into_iter()
+            .map(|index| format!("db{index}"))
+            .collect())
     }
 
     pub async fn schemas(&self) -> Result<Vec<String>, String> {
@@ -91,7 +99,10 @@ impl RedisSession {
             .into_iter()
             .map(|key| {
                 let mut row = Map::new();
-                row.insert("table_schema".to_string(), Value::String(schema.to_string()));
+                row.insert(
+                    "table_schema".to_string(),
+                    Value::String(schema.to_string()),
+                );
                 row.insert("table_name".to_string(), Value::String(key));
                 row.insert("table_type".to_string(), Value::String("KEY".to_string()));
                 row
@@ -151,7 +162,7 @@ impl RedisSession {
             .arg(table)
             .query_async(&mut *guard)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         Ok(redis_int(&value).unwrap_or(0))
     }
 
@@ -182,7 +193,7 @@ impl RedisSession {
                     .arg(table)
                     .query_async(&mut *guard)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(driver_error)?;
                 let mut row = Map::new();
                 row.insert("key".to_string(), Value::String(table.to_string()));
                 row.insert("value".to_string(), scalar_json(&value));
@@ -193,14 +204,10 @@ impl RedisSession {
                     .arg(table)
                     .query_async(&mut *guard)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(driver_error)?;
                 let mut pairs = redis_pairs(&value);
                 pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                for (field, item) in pairs
-                    .into_iter()
-                    .skip(offset as usize)
-                    .take(limit as usize)
-                {
+                for (field, item) in pairs.into_iter().skip(offset as usize).take(limit as usize) {
                     let mut row = Map::new();
                     row.insert("key".to_string(), Value::String(table.to_string()));
                     row.insert("field".to_string(), Value::String(field));
@@ -217,11 +224,14 @@ impl RedisSession {
                     .arg(stop)
                     .query_async(&mut *guard)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(driver_error)?;
                 for (position, item) in redis_items(&value).into_iter().enumerate() {
                     let mut row = Map::new();
                     row.insert("key".to_string(), Value::String(table.to_string()));
-                    row.insert("index".to_string(), Value::from((offset + position as i64) as i64));
+                    row.insert(
+                        "index".to_string(),
+                        Value::from((offset + position as i64) as i64),
+                    );
                     row.insert("value".to_string(), scalar_json(&item));
                     rows.push(row);
                 }
@@ -249,7 +259,7 @@ impl RedisSession {
                     .arg("WITHSCORES")
                     .query_async(&mut *guard)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(driver_error)?;
                 for (member, score) in zset_entries(&value) {
                     let mut row = Map::new();
                     row.insert("key".to_string(), Value::String(table.to_string()));
@@ -267,7 +277,7 @@ impl RedisSession {
                     .arg(offset.saturating_add(limit))
                     .query_async(&mut *guard)
                     .await
-                    .map_err(|e| e.to_string())?;
+                    .map_err(driver_error)?;
                 for item in redis_items(&value)
                     .into_iter()
                     .skip(offset as usize)
@@ -319,16 +329,37 @@ impl RedisSession {
             let value: RedisValue = request
                 .query_async(&mut *guard)
                 .await
-                .map_err(|e| e.to_string())?;
+                .map_err(driver_error)?;
             last = command_output(&tokens[0], value);
         }
         Ok(last)
     }
 
     pub async fn transaction(&self, statements: &[String]) -> Result<Vec<u64>, String> {
-        let mut counts = Vec::new();
-        for statement in statements {
-            counts.push(self.run_query(statement).await?.affected);
+        let commands = prepare_transaction_commands(statements)?;
+        let mut guard = self.conn.lock().await;
+        select_db(&mut guard, self.default_db).await?;
+        // atomic() wraps the batch in MULTI ... EXEC; commands are queued and
+        // executed as one isolated unit rather than as an ungrouped loop.
+        let mut pipe = redis::pipe();
+        pipe.atomic();
+        for tokens in &commands {
+            let command = pipe.cmd(&tokens[0]);
+            for arg in &tokens[1..] {
+                command.arg(arg);
+            }
+        }
+        let replies: Vec<RedisValue> = pipe.query_async(&mut *guard).await.map_err(driver_error)?;
+        if replies.len() != commands.len() {
+            return Err(format!(
+                "Redis transaction returned {} replies for {} commands",
+                replies.len(),
+                commands.len()
+            ));
+        }
+        let mut counts = Vec::with_capacity(commands.len());
+        for (tokens, reply) in commands.iter().zip(replies) {
+            counts.push(command_output(&tokens[0], reply).affected);
         }
         Ok(counts)
     }
@@ -339,7 +370,7 @@ async fn select_db(conn: &mut ConnectionManager, db: u32) -> Result<(), String> 
         .arg(db)
         .query_async(conn)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(driver_error)?;
     match value {
         RedisValue::Okay | RedisValue::SimpleString(_) => Ok(()),
         other => Err(format!("unexpected SELECT response: {other:?}")),
@@ -351,7 +382,7 @@ async fn key_type(conn: &mut ConnectionManager, key: &str) -> Result<String, Str
         .arg(key)
         .query_async(conn)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(driver_error)?;
     Ok(text_of(&value))
 }
 
@@ -372,9 +403,12 @@ async fn scan_keys(
         let value: RedisValue = request
             .query_async(&mut *conn)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let parts = redis_items(&value);
-        let next = parts.first().map(text_of).unwrap_or_else(|| "0".to_string());
+        let next = parts
+            .first()
+            .map(text_of)
+            .unwrap_or_else(|| "0".to_string());
         if let Some(batch) = parts.get(1) {
             for item in redis_items(batch) {
                 keys.push(text_of(&item));
@@ -391,8 +425,8 @@ async fn scan_keys(
     Ok(keys)
 }
 
-fn redis_url(config: &ConnectionConfig) -> String {
-    let scheme = if config.ssl.as_ref().map(|s| s.is_enabled()).unwrap_or(false) {
+fn redis_url(config: &ConnectionConfig) -> Result<String, String> {
+    let scheme = if config.tls_policy() != crate::db::TlsPolicy::Disabled {
         "rediss"
     } else {
         "redis"
@@ -410,10 +444,10 @@ fn redis_url(config: &ConnectionConfig) -> String {
     }
     if config.host.contains(':') && !config.host.starts_with('[') {
         url.push('[');
-        url.push_str(&config.host);
+        url.push_str(&encode_component(&config.host));
         url.push(']');
     } else {
-        url.push_str(&config.host);
+        url.push_str(&encode_component(&config.host));
     }
     url.push(':');
     url.push_str(&config.port.to_string());
@@ -422,19 +456,18 @@ fn redis_url(config: &ConnectionConfig) -> String {
         url.push('/');
         url.push_str(&encode_component(database));
     }
-    let mut params: Vec<String> = config
-        .options
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect();
-    if scheme == "rediss" && !config.options.contains_key("tls") {
-        params.push("tls=true".to_string());
-    }
+    let params = db::sanitize_uri_options(config, scheme == "rediss")?;
     if !params.is_empty() {
         url.push('?');
-        url.push_str(&params.join("&"));
+        url.push_str(
+            &params
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join("&"),
+        );
     }
-    url
+    Ok(url)
 }
 
 fn encode_component(raw: &str) -> String {
@@ -464,6 +497,99 @@ fn parse_db(value: &str) -> Option<u32> {
 
 fn parse_schema(schema: &str) -> Result<u32, String> {
     parse_db(schema).ok_or_else(|| format!("Invalid Redis database: {schema}"))
+}
+
+/// Commands permitted inside an atomic Redis transaction. Transaction control
+/// and server-management commands are deliberately excluded so the pipeline's
+/// MULTI/EXEC framing cannot be broken by a queued command.
+const TRANSACTION_COMMANDS: &[&str] = &[
+    "APPEND",
+    "BITCOUNT",
+    "BITSET",
+    "DECR",
+    "DECRBY",
+    "DEL",
+    "EXISTS",
+    "EXPIRE",
+    "GET",
+    "GETBIT",
+    "GETRANGE",
+    "GETSET",
+    "HDEL",
+    "HEXISTS",
+    "HGET",
+    "HGETALL",
+    "HINCRBY",
+    "HINCRBYFLOAT",
+    "HMGET",
+    "HMSET",
+    "HSET",
+    "HSETNX",
+    "INCR",
+    "INCRBY",
+    "KEYS",
+    "LLEN",
+    "LPOP",
+    "LPUSH",
+    "LRANGE",
+    "LSET",
+    "MGET",
+    "MSET",
+    "MSETNX",
+    "PERSIST",
+    "PEXPIRE",
+    "PFADD",
+    "PFCOUNT",
+    "PTTL",
+    "RPOP",
+    "RPUSH",
+    "SADD",
+    "SCAN",
+    "SET",
+    "SETBIT",
+    "SETEX",
+    "SETNX",
+    "SETRANGE",
+    "SISMEMBER",
+    "SMEMBERS",
+    "SREM",
+    "STRLEN",
+    "TTL",
+    "TYPE",
+    "UNLINK",
+    "ZADD",
+    "ZCARD",
+    "ZINCRBY",
+    "ZRANGE",
+    "ZREM",
+    "ZSCORE",
+];
+
+/// Validate and flatten renderer-supplied statements into command tokens that
+/// can safely be queued in a MULTI/EXEC pipeline.
+pub(crate) fn prepare_transaction_commands(
+    statements: &[String],
+) -> Result<Vec<Vec<String>>, String> {
+    let mut commands = Vec::new();
+    for statement in statements {
+        for command in split_redis_commands(statement) {
+            let tokens = tokenize(&command);
+            if tokens.is_empty() {
+                continue;
+            }
+            let name = tokens[0].to_ascii_uppercase();
+            if !TRANSACTION_COMMANDS.contains(&name.as_str()) {
+                return Err(format!(
+                    "Redis command `{name}` is not allowed in a transaction"
+                ));
+            }
+            commands.push(tokens);
+        }
+    }
+    if commands.is_empty() {
+        return Err("empty Redis transaction: no valid commands".to_string());
+    }
+    Ok(commands)
 }
 
 pub fn split_redis_commands(text: &str) -> Vec<String> {
@@ -552,8 +678,14 @@ fn columns_for_type(key_type: &str) -> Vec<Map<String, Value>> {
         .enumerate()
         .map(|(index, (name, data_type))| {
             let mut row = Map::new();
-            row.insert("column_name".to_string(), Value::String((*name).to_string()));
-            row.insert("data_type".to_string(), Value::String((*data_type).to_string()));
+            row.insert(
+                "column_name".to_string(),
+                Value::String((*name).to_string()),
+            );
+            row.insert(
+                "data_type".to_string(),
+                Value::String((*data_type).to_string()),
+            );
             row.insert("is_nullable".to_string(), Value::String("YES".to_string()));
             row.insert("column_default".to_string(), Value::Null);
             row.insert("character_maximum_length".to_string(), Value::Null);
@@ -577,9 +709,10 @@ fn info_text(value: &RedisValue) -> String {
 
 fn info_field(text: &str, field: &str) -> Option<String> {
     let prefix = format!("{field}:");
-    text.lines()
-        .map(str::trim)
-        .find_map(|line| line.strip_prefix(&prefix).map(|value| value.trim().to_string()))
+    text.lines().map(str::trim).find_map(|line| {
+        line.strip_prefix(&prefix)
+            .map(|value| value.trim().to_string())
+    })
 }
 
 fn redis_items(value: &RedisValue) -> Vec<RedisValue> {
@@ -613,7 +746,9 @@ fn zset_entries(value: &RedisValue) -> Vec<(String, f64)> {
             }
         }
         RedisValue::Array(items) => {
-            let nested = items.iter().all(|item| matches!(item, RedisValue::Array(_)));
+            let nested = items
+                .iter()
+                .all(|item| matches!(item, RedisValue::Array(_)));
             if nested && !items.is_empty() {
                 for item in items {
                     if let RedisValue::Array(parts) = item {
@@ -700,9 +835,7 @@ fn value_to_json(value: &RedisValue) -> Value {
         RedisValue::Array(items) | RedisValue::Set(items) => {
             Value::Array(items.iter().map(value_to_json).collect())
         }
-        RedisValue::Push { data, .. } => {
-            Value::Array(data.iter().map(value_to_json).collect())
-        }
+        RedisValue::Push { data, .. } => Value::Array(data.iter().map(value_to_json).collect()),
         RedisValue::Map(pairs) => {
             let mut map = Map::new();
             for (key, item) in pairs {
@@ -904,10 +1037,7 @@ fn info_rows(text: String, command: String) -> QueryOutput {
         if let Some(colon) = line.find(':') {
             let mut row = Map::new();
             row.insert("section".to_string(), Value::String(section.clone()));
-            row.insert(
-                "key".to_string(),
-                Value::String(line[..colon].to_string()),
-            );
+            row.insert("key".to_string(), Value::String(line[..colon].to_string()));
             row.insert(
                 "value".to_string(),
                 Value::String(line[colon + 1..].to_string()),
@@ -949,6 +1079,29 @@ mod tests {
     }
 
     #[test]
+    fn redis_transaction_batch_empty_and_invalid_commands_are_rejected() {
+        assert!(prepare_transaction_commands(&[]).is_err());
+        assert!(prepare_transaction_commands(&["   ".to_string(), "# only".to_string()]).is_err());
+        assert!(prepare_transaction_commands(&["MULTI".to_string()]).is_err());
+        assert!(prepare_transaction_commands(&["EXEC".to_string()]).is_err());
+        assert!(prepare_transaction_commands(&["EVAL \"return 1\" 0".to_string()]).is_err());
+        assert!(prepare_transaction_commands(&["FLUSHALL".to_string()]).is_err());
+    }
+
+    #[test]
+    fn redis_transaction_batch_flattens_and_validates_commands() {
+        let batch = prepare_transaction_commands(&[
+            "SET user:1 Ada\nHSET user:2 name Bob".to_string(),
+            "# comment\nGET user:1".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(batch.len(), 3);
+        assert_eq!(batch[0], vec!["SET", "user:1", "Ada"]);
+        assert_eq!(batch[1], vec!["HSET", "user:2", "name", "Bob"]);
+        assert_eq!(batch[2], vec!["GET", "user:1"]);
+    }
+
+    #[test]
     fn schema_parsing() {
         assert_eq!(parse_db("db3"), Some(3));
         assert_eq!(parse_db("7"), Some(7));
@@ -970,12 +1123,39 @@ mod tests {
         config.user = "default".to_string();
         config.password = "p@ss word".to_string();
         assert_eq!(
-            redis_url(&config),
+            redis_url(&config).unwrap(),
             "redis://default:p%40ss%20word@cache.local:6379/2"
         );
         config.ssl = Some(crate::db::SslSetting::Bool(true));
-        assert!(redis_url(&config).starts_with("rediss://"));
-        assert!(redis_url(&config).ends_with("tls=true"));
+        assert!(redis_url(&config).unwrap().starts_with("rediss://"));
+        assert!(redis_url(&config).unwrap().ends_with("tls=true"));
+    }
+
+    #[test]
+    fn redis_uri_blocks_tls_downgrade_and_encodes_values() {
+        let mut config = ConnectionConfig {
+            driver: crate::db::Driver::Redis,
+            host: "cache.local".to_string(),
+            port: 6379,
+            ssl: Some(crate::db::SslSetting::Bool(true)),
+            ..Default::default()
+        };
+        config
+            .options
+            .insert("tls".to_string(), "false".to_string());
+        config
+            .options
+            .insert("lib name".to_string(), "a&b".to_string());
+        let url = redis_url(&config).unwrap();
+        assert!(url.contains("tls=true"));
+        assert!(!url.contains("tls=false"));
+        assert!(url.contains("lib%20name=a%26b"));
+
+        config.options.insert(
+            "tlsAllowInvalidCertificates".to_string(),
+            "true".to_string(),
+        );
+        assert!(redis_url(&config).is_err());
     }
 
     #[test]
@@ -991,7 +1171,10 @@ mod tests {
             RedisValue::BulkString(b"name".to_vec()),
             RedisValue::BulkString(b"Ada".to_vec()),
         )]);
-        assert_eq!(redis_pairs(&map), vec![("name".to_string(), RedisValue::BulkString(b"Ada".to_vec()))]);
+        assert_eq!(
+            redis_pairs(&map),
+            vec![("name".to_string(), RedisValue::BulkString(b"Ada".to_vec()))]
+        );
     }
 
     #[test]
@@ -1026,13 +1209,15 @@ mod tests {
         assert_eq!(out.rows[1]["value"], Value::String("two".to_string()));
 
         let info = info_rows(
-            "# Server\r\nredis_version:7.2.4\r\n# Clients\r\nconnected_clients:3\r\n"
-                .to_string(),
+            "# Server\r\nredis_version:7.2.4\r\n# Clients\r\nconnected_clients:3\r\n".to_string(),
             "INFO".to_string(),
         );
         assert_eq!(info.rows.len(), 2);
         assert_eq!(info.rows[0]["section"], Value::String("Server".to_string()));
-        assert_eq!(info.rows[0]["key"], Value::String("redis_version".to_string()));
+        assert_eq!(
+            info.rows[0]["key"],
+            Value::String("redis_version".to_string())
+        );
         assert_eq!(info.rows[1]["value"], Value::String("3".to_string()));
     }
 

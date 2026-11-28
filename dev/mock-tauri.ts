@@ -49,7 +49,7 @@ declare global {
   }
 }
 
-const STORE_KEY = 'flashpostgre:mock-store';
+const STORE_KEY = 'flashdb:mock-store';
 const NOW = 1_760_000_000_000;
 
 const CONNECTIONS: ConnectionConfig[] = [
@@ -1844,8 +1844,33 @@ const handlers: Record<string, Handler> = {
   save_text_file: saveTextFile,
 };
 
+const REDACTED = '[REDACTED]';
+
+/** Copy an IPC argument tree, replacing every `password` field with a placeholder. */
+export function redactSecrets(value: unknown, seen = new WeakMap<object, unknown>()): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  const cached = seen.get(value);
+  if (cached !== undefined) return cached;
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    seen.set(value, copy);
+    for (const item of value) copy.push(redactSecrets(item, seen));
+    return copy;
+  }
+  const copy: Record<string, unknown> = {};
+  seen.set(value, copy);
+  for (const [key, item] of Object.entries(value)) {
+    copy[key] = key.toLowerCase() === 'password' ? REDACTED : redactSecrets(item, seen);
+  }
+  return copy;
+}
+
 function record(command: string, args: Record<string, unknown>): void {
-  window.__mockLog.push({ command, args, at: new Date().toISOString() });
+  window.__mockLog.push({
+    command,
+    args: redactSecrets(args) as Record<string, unknown>,
+    at: new Date().toISOString(),
+  });
 }
 
 export function installMockTauri(): void {

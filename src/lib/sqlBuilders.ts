@@ -7,6 +7,31 @@ const BOOL_OIDS = new Set([16]);
 const JSON_OIDS = new Set([114, 3802]);
 const BYTEA_OIDS = new Set([17]);
 
+const FILTER_OPERATORS = new Set([
+  '=', '!=', '<>', '<', '<=', '>', '>=',
+  'LIKE', 'NOT LIKE', 'ILIKE', 'NOT ILIKE',
+  'IN', 'NOT IN', 'IS NULL', 'IS NOT NULL',
+]);
+const CONJUNCTIONS = new Set(['AND', 'OR']);
+
+// Messages stay lowercase so the i18n checker does not treat them as UI copy;
+// they are developer-facing guards, never rendered in the UI.
+export function assertFilterOperator(operator: string): string {
+  const normalized = String(operator ?? '').trim().toUpperCase();
+  if (!FILTER_OPERATORS.has(normalized)) {
+    throw new Error('invalid filter operator: ' + String(operator));
+  }
+  return normalized;
+}
+
+export function assertConjunction(conjunction: string): 'AND' | 'OR' {
+  const normalized = String(conjunction ?? '').trim().toUpperCase();
+  if (!CONJUNCTIONS.has(normalized)) {
+    throw new Error('invalid conjunction: ' + String(conjunction));
+  }
+  return normalized as 'AND' | 'OR';
+}
+
 export function isNumericOid(oid: number): boolean {
   return NUMERIC_OIDS.has(oid);
 }
@@ -181,7 +206,69 @@ export function buildDeleteSql(
       .join(' AND ');
   }
 
+  if (!whereClause) {
+    throw new Error('cannot build delete without primary keys or column values');
+  }
+
   return `DELETE FROM ${tableIdent} WHERE ${whereClause}`;
+}
+
+export interface SelectStatementOptions {
+  columns?: string[];
+  where?: Record<string, unknown>;
+  primaryKeys?: string[];
+  fields?: { name: string; dataTypeID: number }[];
+  limit?: number;
+}
+
+/**
+ * Build a dialect-aware SELECT statement for a row or an arbitrary column set.
+ * `where` values are rendered with `IS NULL` for nullish inputs; when
+ * `primaryKeys` is supplied only those keys present in `where` are matched.
+ */
+export function buildSelectStatement(
+  dialect: SqlDialect,
+  schema: string,
+  table: string,
+  options: SelectStatementOptions = {}
+): string {
+  const { columns, where, primaryKeys, fields, limit } = options;
+  const selectList =
+    columns && columns.length > 0
+      ? columns.map((column) => dialect.quoteIdent(column)).join(', ')
+      : '*';
+  let sql = `SELECT ${selectList} FROM ${dialect.quoteQualified(schema, table)}`;
+
+  if (where) {
+    const keys =
+      primaryKeys && primaryKeys.length > 0
+        ? primaryKeys.filter((key) => Object.prototype.hasOwnProperty.call(where, key))
+        : Object.keys(where);
+    if (primaryKeys && primaryKeys.length > 0 && keys.length === 0) {
+      throw new Error('no primary key values found in row');
+    }
+    if (keys.length > 0) {
+      const parts = keys.map((key) => {
+        const value = where[key];
+        if (value === null || value === undefined) {
+          return `${dialect.quoteIdent(key)} IS NULL`;
+        }
+        const oid = fields?.find((field) => field.name === key)?.dataTypeID;
+        return `${dialect.quoteIdent(key)} = ${valueToSqlLiteral(value, oid, dialect)}`;
+      });
+      sql += ` WHERE ${parts.join(' AND ')}`;
+    }
+  }
+
+  if (limit !== undefined) {
+    const parsed = Math.floor(Number(limit));
+    if (!Number.isFinite(parsed) || parsed < 1) {
+      throw new Error('invalid select limit: ' + String(limit));
+    }
+    sql += ` LIMIT ${parsed}`;
+  }
+
+  return `${sql};`;
 }
 
 export function dataTypeToOid(dataType: string): number {
@@ -208,21 +295,22 @@ export function buildRuleSql(
   value: string,
   oid: number
 ): string {
+  const op = assertFilterOperator(operator);
   const colIdent = dialect.quoteIdent(column);
 
-  if (operator === 'IS NULL' || operator === 'IS NOT NULL') {
-    return `${colIdent} ${operator}`;
+  if (op === 'IS NULL' || op === 'IS NOT NULL') {
+    return `${colIdent} ${op}`;
   }
 
-  if (operator === 'LIKE' || operator === 'NOT LIKE' || operator === 'ILIKE' || operator === 'NOT ILIKE') {
+  if (op === 'LIKE' || op === 'NOT LIKE' || op === 'ILIKE' || op === 'NOT ILIKE') {
     let escaped = value.replace(/'/g, "''");
     if (!escaped.includes('%')) escaped = `%${escaped}%`;
     const effectiveOperator =
-      dialect.id === 'mysql' && operator.includes('ILIKE') ? operator.replace('ILIKE', 'LIKE') : operator;
+      dialect.id === 'mysql' && op.includes('ILIKE') ? op.replace('ILIKE', 'LIKE') : op;
     return `${dialect.textCast(colIdent)} ${effectiveOperator} ${dialect.stringLiteral(escaped)}`;
   }
 
-  if (operator === 'IN' || operator === 'NOT IN') {
+  if (op === 'IN' || op === 'NOT IN') {
     const parts = value.split(',').map((part) => part.trim());
     const literals = parts.map((part) => {
       if (NUMERIC_OIDS.has(oid)) {
@@ -234,7 +322,7 @@ export function buildRuleSql(
       }
       return dialect.stringLiteral(part);
     });
-    return `${colIdent} ${operator} (${literals.join(', ')})`;
+    return `${colIdent} ${op} (${literals.join(', ')})`;
   }
 
   let sqlValue = '';
@@ -247,7 +335,7 @@ export function buildRuleSql(
     sqlValue = dialect.stringLiteral(value);
   }
 
-  return `${colIdent} ${operator} ${sqlValue}`;
+  return `${colIdent} ${op} ${sqlValue}`;
 }
 
 export interface FilterRule {
@@ -270,10 +358,12 @@ export function buildFilterGroupsSql(
   columns: { column_name: string; data_type: string }[],
   oidByColumn?: Map<string, number>
 ): { sql: string | undefined; label: string } {
+  const outer = assertConjunction(outerConjunction);
   const groupSqls: string[] = [];
   const groupLabels: string[] = [];
 
   for (const group of groups) {
+    const groupConjunction = assertConjunction(group.conjunction);
     const ruleSqls: string[] = [];
     const ruleLabels: string[] = [];
 
@@ -284,7 +374,7 @@ export function buildFilterGroupsSql(
       const oid = oidByColumn?.get(rule.column) ?? guessed;
 
       ruleSqls.push(buildRuleSql(dialect, rule.column, rule.operator, rule.value, oid));
-      if (rule.operator === 'IS NULL' || rule.operator === 'IS NOT NULL') {
+      if (rule.operator.toUpperCase() === 'IS NULL' || rule.operator.toUpperCase() === 'IS NOT NULL') {
         ruleLabels.push(`${rule.column} ${rule.operator}`);
       } else {
         ruleLabels.push(`${rule.column} ${rule.operator} ${rule.value}`);
@@ -292,9 +382,9 @@ export function buildFilterGroupsSql(
     }
 
     if (ruleSqls.length > 0) {
-      const joined = ruleSqls.join(` ${group.conjunction} `);
+      const joined = ruleSqls.join(` ${groupConjunction} `);
       groupSqls.push(ruleSqls.length > 1 ? `(${joined})` : joined);
-      const joinedLabels = ruleLabels.join(` ${group.conjunction} `);
+      const joinedLabels = ruleLabels.join(` ${groupConjunction} `);
       groupLabels.push(ruleLabels.length > 1 ? `(${joinedLabels})` : joinedLabels);
     }
   }
@@ -302,13 +392,13 @@ export function buildFilterGroupsSql(
   const sql =
     groupSqls.length > 0
       ? groupSqls.length > 1
-        ? groupSqls.join(` ${outerConjunction} `)
+        ? groupSqls.join(` ${outer} `)
         : groupSqls[0]
       : undefined;
   const label =
     groupLabels.length > 0
       ? groupLabels.length > 1
-        ? groupLabels.join(` ${outerConjunction} `)
+        ? groupLabels.join(` ${outer} `)
         : groupLabels[0]
       : '';
   return { sql, label };

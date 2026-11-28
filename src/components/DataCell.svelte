@@ -3,7 +3,7 @@
   import Menu from './ui/Menu.svelte';
   import Icon from './Icon.svelte';
   import { displayText, neutralRow, neutralValue } from '@/lib/format';
-  import { valueToSqlLiteral } from '@/lib/sqlBuilders';
+  import { valueToSqlLiteral, buildSelectStatement } from '@/lib/sqlBuilders';
   import { t } from '@/lib/i18n';
   import type { SqlDialect } from '@/lib/dialect';
   import type { QueryField } from '@/types';
@@ -28,10 +28,12 @@
     onCancelEdit,
     getCompleteRowObj,
     allFields,
+    primaryKeys,
     schema,
     table,
     dialect,
     onDeleteRow,
+    onOpenRichCell,
   }: {
     field: QueryField;
     isPk: boolean;
@@ -46,10 +48,12 @@
     onCancelEdit: () => void;
     getCompleteRowObj: () => Record<string, unknown>;
     allFields: QueryField[];
+    primaryKeys: string[];
     schema: string;
     table: string;
     dialect: SqlDialect;
     onDeleteRow?: () => void;
+    onOpenRichCell?: () => void;
   } = $props();
 
   let menuOpen = $state(false);
@@ -114,6 +118,25 @@
     }
   }
 
+  async function copyRowSelect() {
+    menuOpen = false;
+    const rowObj = getCompleteRowObj();
+    const presentPks = primaryKeys.filter((key) =>
+      Object.prototype.hasOwnProperty.call(rowObj, key)
+    );
+    const sql = buildSelectStatement(dialect, schema, table, {
+      where: rowObj,
+      primaryKeys: presentPks,
+      fields: allFields,
+      limit: 1,
+    });
+    try {
+      await navigator.clipboard.writeText(sql);
+    } catch {
+      // Clipboard access can be denied; nothing else to do.
+    }
+  }
+
   function rowInsertSql(): string {
     const obj = getCompleteRowObj();
     const names = allFields.map((item) => dialect.quoteIdent(item.name)).join(', ');
@@ -170,11 +193,26 @@
   <button class="fp-menu-item" onclick={copyRowJson}>
     <Icon name="file-text" size={13} /> {t('data.copyRowJson')}
   </button>
+  {#if onOpenRichCell}
+    <button
+      class="fp-menu-item"
+      onclick={() => {
+        menuOpen = false;
+        onOpenRichCell?.();
+      }}
+    >
+      <Icon name="eye" size={13} /> {t('data.openRichCell')}
+    </button>
+  {/if}
   {#if dialect.kind === 'sql'}
+    <button class="fp-menu-item" onclick={copyRowSelect}>
+      <Icon name="copy" size={13} /> {t('data.copyRowSelect')}
+    </button>
     <button class="fp-menu-item" onclick={copyRowInsert}>
       <Icon name="code" size={13} /> {t('data.copyRowInsert')}
     </button>
-  {/if}  {#if onDeleteRow}
+  {/if}
+  {#if onDeleteRow}
     <div class="fp-menu-sep"></div>
     <button
       class="fp-menu-item danger"

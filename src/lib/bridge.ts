@@ -9,6 +9,8 @@ import type {
   QueryResult,
   TableInfo,
 } from '@/types';
+import { addLog, type LogLevel } from '@/stores/logs.svelte';
+import { sanitizeLogText } from '@/lib/logSanitizer';
 
 export const isDesktop =
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -28,8 +30,111 @@ function call<T>(command: string, args?: Json): Promise<T> {
   return invoke<T>(command, args);
 }
 
+interface TelemetryInput {
+  level: LogLevel;
+  message: string;
+  connectionId?: string;
+  engine?: string;
+  durationMs?: number;
+  rowCount?: number;
+  detail?: string;
+}
+
+interface TrackOptions {
+  action: string;
+  level: LogLevel;
+  startedAt: number;
+  connectionId?: string;
+  engine?: string;
+  detail?: string;
+  rowCount?: number;
+}
+
+interface TrackedValue {
+  ok?: boolean;
+  error?: string;
+  rowCount?: number;
+  affectedCounts?: number[];
+  results?: { rowCount?: number }[];
+}
+
+function safeLog(input: TelemetryInput): void {
+  try {
+    addLog(input);
+  } catch {
+    // telemetry must never alter an IPC result or thrown error
+  }
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  return '';
+}
+
+function preview(text: string): string {
+  const clean = sanitizeLogText(typeof text === 'string' ? text : '').replace(/\s+/g, ' ').trim();
+  return clean.length > 160 ? `${clean.slice(0, 160)}...` : clean;
+}
+
+function countRows(value: TrackedValue | null): number | undefined {
+  if (!value) return undefined;
+  if (typeof value.rowCount === 'number') return value.rowCount;
+  if (Array.isArray(value.affectedCounts)) {
+    return value.affectedCounts.reduce((total, item) => total + (Number(item) || 0), 0);
+  }
+  if (Array.isArray(value.results)) {
+    return value.results.reduce((total, item) => total + (item.rowCount ?? 0), 0);
+  }
+  return undefined;
+}
+
+function track<T>(promise: Promise<T>, options: TrackOptions): Promise<T> {
+  return promise.then(
+    (value) => {
+      const record = value as unknown as TrackedValue | null;
+      const failed = Boolean(record && record.ok === false);
+      const detail = failed && typeof record?.error === 'string' ? record.error : options.detail;
+      const rowCount = countRows(record) ?? options.rowCount;
+      safeLog({
+        level: failed ? 'error' : options.level,
+        message: `${options.action} ${failed ? 'failed' : 'ok'}`,
+        ...(options.connectionId !== undefined ? { connectionId: options.connectionId } : {}),
+        ...(options.engine !== undefined ? { engine: options.engine } : {}),
+        durationMs: Date.now() - options.startedAt,
+        ...(rowCount !== undefined ? { rowCount } : {}),
+        ...(detail !== undefined ? { detail } : {}),
+      });
+      return value;
+    },
+    (error: unknown) => {
+      safeLog({
+        level: 'error',
+        message: `${options.action} failed`,
+        ...(options.connectionId !== undefined ? { connectionId: options.connectionId } : {}),
+        ...(options.engine !== undefined ? { engine: options.engine } : {}),
+        durationMs: Date.now() - options.startedAt,
+        ...(options.detail !== undefined || errorText(error)
+          ? { detail: errorText(error) || options.detail || '' }
+          : {}),
+      });
+      throw error;
+    }
+  );
+}
+
 function localKey(key: string): string {
-  return `flashpostgre:${key}`;
+  return `flashdb:${key}`;
+}
+
+/** Browser fallback must never keep database credentials in localStorage. */
+function sanitizeBrowserValue(key: string, value: unknown): unknown {
+  if (key !== 'connections' || !Array.isArray(value)) return value;
+  return value.map((item) =>
+    item && typeof item === 'object' && !Array.isArray(item) && 'password' in item
+      ? { ...item, password: '' }
+      : item
+  );
 }
 
 const browserStore = {
@@ -37,13 +142,13 @@ const browserStore = {
     const raw = localStorage.getItem(localKey(key));
     if (raw === null) return Promise.resolve(null);
     try {
-      return Promise.resolve(JSON.parse(raw));
+      return Promise.resolve(sanitizeBrowserValue(key, JSON.parse(raw)));
     } catch {
       return Promise.resolve(raw);
     }
   },
   set(key: string, value: unknown): Promise<boolean> {
-    localStorage.setItem(localKey(key), JSON.stringify(value));
+    localStorage.setItem(localKey(key), JSON.stringify(sanitizeBrowserValue(key, value)));
     return Promise.resolve(true);
   },
   delete(key: string): Promise<boolean> {
@@ -94,12 +199,34 @@ export const bridge = {
   },
 
   connection: {
-    test: (config: ConnectionConfig): Promise<ConnectionTestResult> =>
-      isDesktop ? call('connection_test', { config }) : Promise.reject(new Error(backendMessages.desktopOnly)),
-    connect: (id: string): Promise<ConnectionTestResult> =>
-      isDesktop ? call('connection_connect', { id }) : Promise.reject(new Error(backendMessages.desktopOnly)),
-    disconnect: (id: string): Promise<boolean> =>
-      isDesktop ? call('connection_disconnect', { id }) : Promise.resolve(true),
+    test: (config: ConnectionConfig): Promise<ConnectionTestResult> => {
+      const startedAt = Date.now();
+      const request = isDesktop
+        ? call<ConnectionTestResult>('connection_test', { config })
+        : Promise.reject(new Error(backendMessages.desktopOnly));
+      return track(request, {
+        action: 'test',
+        level: 'info',
+        startedAt,
+        connectionId: config.id,
+        engine: config.driver,
+        detail: config.host ? `host ${config.host}` : undefined,
+      });
+    },
+    connect: (id: string): Promise<ConnectionTestResult> => {
+      const startedAt = Date.now();
+      const request = isDesktop
+        ? call<ConnectionTestResult>('connection_connect', { id })
+        : Promise.reject(new Error(backendMessages.desktopOnly));
+      return track(request, { action: 'connect', level: 'info', startedAt, connectionId: id });
+    },
+    disconnect: (id: string): Promise<boolean> => {
+      const startedAt = Date.now();
+      const request: Promise<boolean> = isDesktop
+        ? call<boolean>('connection_disconnect', { id })
+        : Promise.resolve(true);
+      return track(request, { action: 'disconnect', level: 'info', startedAt, connectionId: id });
+    },
     list: (): Promise<ConnectionConfig[]> =>
       isDesktop ? call('connection_list') : browserStore.get('connections').then((v) => (v as ConnectionConfig[]) ?? []),
     active: (): Promise<string | null> =>
@@ -109,19 +236,60 @@ export const bridge = {
   },
 
   query: {
-    run: (connectionId: string, sql: string): Promise<QueryResult> =>
-      isDesktop ? call('query_run', { connectionId, sql }) : Promise.reject(new Error(backendMessages.desktopOnly)),
-    cancel: (connectionId: string): Promise<boolean> =>
-      isDesktop ? call('query_cancel', { connectionId }) : Promise.resolve(false),
+    run: (connectionId: string, sql: string): Promise<QueryResult> => {
+      const startedAt = Date.now();
+      const request = isDesktop
+        ? call<QueryResult>('query_run', { connectionId, sql })
+        : Promise.reject(new Error(backendMessages.desktopOnly));
+      return track(request, {
+        action: 'query',
+        level: 'query',
+        startedAt,
+        connectionId,
+        detail: preview(sql),
+      });
+    },
+    cancel: (connectionId: string): Promise<boolean> => {
+      const startedAt = Date.now();
+      const request: Promise<boolean> = isDesktop
+        ? call<boolean>('query_cancel', { connectionId })
+        : Promise.resolve(false);
+      return track(request, { action: 'cancel', level: 'query', startedAt, connectionId });
+    },
     explain: (connectionId: string, sql: string): Promise<{ ok: boolean; plan?: unknown; error?: string }> =>
       isDesktop ? call('query_explain', { connectionId, sql }) : Promise.reject(new Error(backendMessages.desktopOnly)),
-    runBatch: (connectionId: string, statements: string[]): Promise<BatchResult> =>
-      isDesktop ? call('query_run_batch', { connectionId, statements }) : Promise.reject(new Error(backendMessages.desktopOnly)),
+    runBatch: (connectionId: string, statements: string[]): Promise<BatchResult> => {
+      const startedAt = Date.now();
+      const request = isDesktop
+        ? call<BatchResult>('query_run_batch', { connectionId, statements })
+        : Promise.reject(new Error(backendMessages.desktopOnly));
+      return track(request, {
+        action: 'batch',
+        level: 'query',
+        startedAt,
+        connectionId,
+        detail: preview(statements.join(' ')),
+      });
+    },
     transaction: (
       connectionId: string,
       statements: string[]
-    ): Promise<{ ok: boolean; affectedCounts?: number[]; error?: string }> =>
-      isDesktop ? call('query_transaction', { connectionId, statements }) : Promise.reject(new Error(backendMessages.desktopOnly)),
+    ): Promise<{ ok: boolean; affectedCounts?: number[]; error?: string }> => {
+      const startedAt = Date.now();
+      const request = isDesktop
+        ? call<{ ok: boolean; affectedCounts?: number[]; error?: string }>('query_transaction', {
+            connectionId,
+            statements,
+          })
+        : Promise.reject(new Error(backendMessages.desktopOnly));
+      return track(request, {
+        action: 'transaction',
+        level: 'query',
+        startedAt,
+        connectionId,
+        detail: preview(statements.join(' ')),
+      });
+    },
   },
 
   schema: {

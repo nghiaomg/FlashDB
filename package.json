@@ -1,10 +1,10 @@
 {
-  "name": "flashpostgre",
+  "name": "flashdb",
   "private": true,
   "version": "0.1.0",
   "type": "module",
   "description": "Minimal multi-engine database GUI client — Tauri 2 + Svelte 5",
-  "author": "FlashPostgre",
+  "author": "FlashDB",
   "license": "MIT",
   "scripts": {
     "dev": "vite",

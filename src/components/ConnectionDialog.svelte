@@ -3,7 +3,7 @@
   import Dialog from './ui/Dialog.svelte';
   import Icon from './Icon.svelte';
   import { environmentHint, environmentLabel, te, t } from '@/lib/i18n';
-  import { ENV_COLOR, ENV_ORDER } from '@/lib/env';
+  import { ENV_COLOR, ENV_ORDER, safeHexColor } from '@/lib/env';
   import { dialectFor } from '@/lib/dialect';
   import { formatConnectionUrl, urlToConfig } from '@/lib/connectionUrl';
   import { bridge } from '@/lib/bridge';
@@ -158,10 +158,16 @@
   }
 
   function currentConfig(): ConnectionConfig | { error: string } {
-    if (mode === 'form') return form;
-    const parsed = urlToConfig(urlDraft, form);
-    if ('error' in parsed) return { error: urlErrorMessage(parsed.error) };
-    return parsed.config;
+    let config: ConnectionConfig;
+    if (mode === 'form') {
+      config = form;
+    } else {
+      const parsed = urlToConfig(urlDraft, form);
+      if ('error' in parsed) return { error: urlErrorMessage(parsed.error) };
+      config = parsed.config;
+    }
+    const color = safeHexColor(config.color);
+    return color ? { ...config, color } : { ...config, color: undefined };
   }
 
   async function handleTest() {
@@ -298,7 +304,7 @@
           <input
             id="conn-color"
             type="color"
-            value={form.color ?? '#7c8aa0'}
+            value={safeHexColor(form.color) ?? '#7c8aa0'}
             oninput={(event) => (form.color = event.currentTarget.value)}
             style="height:30px;padding:2px;cursor:pointer"
           />

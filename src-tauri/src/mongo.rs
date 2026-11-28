@@ -1,4 +1,4 @@
-use crate::db::{ConnectionConfig, Field, QueryOutput};
+use crate::db::{self, ConnectionConfig, Field, QueryOutput};
 use mongodb::bson::{doc, to_bson, Bson, Document};
 use mongodb::options::{ClientOptions, FindOptions};
 use mongodb::{Client, Database};
@@ -8,6 +8,11 @@ use std::time::Duration;
 const MAX_CURSOR_DOCS: usize = 1000;
 const SAMPLE_DOCS: i64 = 25;
 
+/// Redact credential-bearing text before it crosses the IPC boundary.
+fn driver_error<E: std::fmt::Display>(error: E) -> String {
+    db::redact_credentials(&error.to_string())
+}
+
 pub struct MongoSession {
     client: Client,
     default_database: String,
@@ -15,17 +20,15 @@ pub struct MongoSession {
 
 impl MongoSession {
     pub async fn open(config: &ConnectionConfig) -> Result<MongoSession, String> {
-        let uri = mongo_uri(config);
-        let mut options = ClientOptions::parse(&uri)
-            .await
-            .map_err(|e| e.to_string())?;
+        let uri = mongo_uri(config)?;
+        let mut options = ClientOptions::parse(&uri).await.map_err(driver_error)?;
         if options.app_name.is_none() {
-            options.app_name = Some("FlashPostgre".to_string());
+            options.app_name = Some("FlashDB".to_string());
         }
         let timeout = Duration::from_millis(config.connection_timeout_millis.unwrap_or(5000));
         options.connect_timeout = Some(timeout);
         options.server_selection_timeout = Some(timeout);
-        let client = Client::with_options(options).map_err(|e| e.to_string())?;
+        let client = Client::with_options(options).map_err(driver_error)?;
         let default_database = {
             let database = config.database.trim();
             if database.is_empty() {
@@ -46,11 +49,8 @@ impl MongoSession {
             .database("admin")
             .run_command(doc! { "buildInfo": 1 })
             .await
-            .map_err(|e| e.to_string())?;
-        Ok(out
-            .get_str("version")
-            .unwrap_or("MongoDB")
-            .to_string())
+            .map_err(driver_error)?;
+        Ok(out.get_str("version").unwrap_or("MongoDB").to_string())
     }
 
     pub async fn databases(&self) -> Result<Vec<String>, String> {
@@ -58,7 +58,7 @@ impl MongoSession {
             .client
             .list_database_names()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         names.sort();
         Ok(names)
     }
@@ -69,15 +69,21 @@ impl MongoSession {
             .database(schema)
             .list_collection_names()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         names.sort();
         Ok(names
             .into_iter()
             .map(|name| {
                 let mut row = Map::new();
-                row.insert("table_schema".to_string(), Value::String(schema.to_string()));
+                row.insert(
+                    "table_schema".to_string(),
+                    Value::String(schema.to_string()),
+                );
                 row.insert("table_name".to_string(), Value::String(name));
-                row.insert("table_type".to_string(), Value::String("COLLECTION".to_string()));
+                row.insert(
+                    "table_type".to_string(),
+                    Value::String("COLLECTION".to_string()),
+                );
                 row
             })
             .collect())
@@ -88,26 +94,21 @@ impl MongoSession {
         schema: &str,
         table: &str,
     ) -> Result<Vec<Map<String, Value>>, String> {
-        let collection = self
-            .client
-            .database(schema)
-            .collection::<Document>(table);
-        let options = FindOptions::builder()
-            .limit(Some(SAMPLE_DOCS))
-            .build();
+        let collection = self.client.database(schema).collection::<Document>(table);
+        let options = FindOptions::builder().limit(Some(SAMPLE_DOCS)).build();
         let mut cursor = collection
             .find(doc! {})
             .with_options(options)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let mut order: Vec<String> = vec!["_id".to_string()];
         let mut types: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
         let mut nullable: std::collections::BTreeMap<String, bool> =
             std::collections::BTreeMap::new();
         let mut sampled = 0usize;
-        while cursor.advance().await.map_err(|e| e.to_string())? {
-            let document = cursor.deserialize_current().map_err(|e| e.to_string())?;
+        while cursor.advance().await.map_err(driver_error)? {
+            let document = cursor.deserialize_current().map_err(driver_error)?;
             sampled += 1;
             for (name, value) in &document {
                 if !types.contains_key(name) {
@@ -161,24 +162,21 @@ impl MongoSession {
         schema: &str,
         table: &str,
     ) -> Result<Vec<Map<String, Value>>, String> {
-        let collection = self
-            .client
-            .database(schema)
-            .collection::<Document>(table);
-        let mut cursor = collection
-            .list_indexes()
-            .await
-            .map_err(|e| e.to_string())?;
+        let collection = self.client.database(schema).collection::<Document>(table);
+        let mut cursor = collection.list_indexes().await.map_err(driver_error)?;
         let mut rows = Vec::new();
-        while cursor.advance().await.map_err(|e| e.to_string())? {
-            let model = cursor.deserialize_current().map_err(|e| e.to_string())?;
+        while cursor.advance().await.map_err(driver_error)? {
+            let model = cursor.deserialize_current().map_err(driver_error)?;
             let name = model
                 .options
                 .as_ref()
                 .and_then(|options| options.name.clone())
                 .unwrap_or_else(|| "index".to_string());
             let mut definition = Map::new();
-            definition.insert("key".to_string(), bson_to_json(&Bson::Document(model.keys.clone())));
+            definition.insert(
+                "key".to_string(),
+                bson_to_json(&Bson::Document(model.keys.clone())),
+            );
             if let Some(options) = &model.options {
                 if let Ok(bson) = to_bson(options) {
                     if let Value::Object(extra) = bson_to_json(&bson) {
@@ -193,8 +191,7 @@ impl MongoSession {
             row.insert(
                 "indexdef".to_string(),
                 Value::String(
-                    serde_json::to_string_pretty(&Value::Object(definition))
-                        .unwrap_or_default(),
+                    serde_json::to_string_pretty(&Value::Object(definition)).unwrap_or_default(),
                 ),
             );
             rows.push(row);
@@ -220,15 +217,12 @@ impl MongoSession {
         _join_clause: Option<&str>,
     ) -> Result<i64, String> {
         let filter = parse_filter(where_clause)?;
-        let collection = self
-            .client
-            .database(schema)
-            .collection::<Document>(table);
+        let collection = self.client.database(schema).collection::<Document>(table);
         collection
             .count_documents(filter)
             .await
             .map(|count| count as i64)
-            .map_err(|e| e.to_string())
+            .map_err(driver_error)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -245,10 +239,7 @@ impl MongoSession {
         _join_clause: Option<&str>,
     ) -> Result<QueryOutput, String> {
         let filter = parse_filter(where_clause)?;
-        let collection = self
-            .client
-            .database(schema)
-            .collection::<Document>(table);
+        let collection = self.client.database(schema).collection::<Document>(table);
         let mut options = FindOptions::default();
         options.limit = Some(limit.clamp(1, 1000));
         options.skip = Some(offset.max(0) as u64);
@@ -278,7 +269,7 @@ impl MongoSession {
             .find(filter)
             .with_options(options)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let rows = collect_documents(&mut cursor, MAX_CURSOR_DOCS).await?;
         Ok(documents_output(rows, "FIND"))
     }
@@ -295,18 +286,21 @@ impl MongoSession {
         Ok(last)
     }
 
-    pub async fn transaction(&self, statements: &[String]) -> Result<Vec<u64>, String> {
-        let mut affected = Vec::with_capacity(statements.len());
-        for statement in statements {
-            let output = self.run_statement(statement).await?;
-            affected.push(output.affected);
-        }
-        Ok(affected)
+    /// Multi-document transactions are not available on standalone MongoDB
+    /// servers and this connection has no `ClientSession`. Running commands in
+    /// a loop would silently present non-atomic writes as a transaction, so we
+    /// fail closed instead.
+    pub(crate) fn mongo_transaction_unsupported() -> String {
+        "MongoDB transactions require a replica set or sharded cluster with an explicit session; this connection cannot guarantee atomicity. Run commands individually instead.".to_string()
+    }
+
+    pub async fn transaction(&self, _statements: &[String]) -> Result<Vec<u64>, String> {
+        Err(Self::mongo_transaction_unsupported())
     }
 
     async fn run_statement(&self, text: &str) -> Result<QueryOutput, String> {
-        let value: Value = serde_json::from_str(text)
-            .map_err(|e| format!("Invalid JSON command: {e}"))?;
+        let value: Value =
+            serde_json::from_str(text).map_err(|e| format!("Invalid JSON command: {e}"))?;
         match value {
             Value::Object(map) => self.run_command_object(map, text).await,
             Value::Array(items) => {
@@ -365,10 +359,10 @@ impl MongoSession {
         let mut command = Document::new();
         command.insert(
             command_name.clone(),
-            Bson::try_from(command_value).map_err(|e| e.to_string())?,
+            Bson::try_from(command_value).map_err(driver_error)?,
         );
         for (key, value) in map {
-            command.insert(key, Bson::try_from(value).map_err(|e| e.to_string())?);
+            command.insert(key, Bson::try_from(value).map_err(driver_error)?);
         }
         let admin = is_admin_command(&command_name);
         let label = command_name.to_ascii_uppercase();
@@ -385,7 +379,7 @@ impl MongoSession {
     ) -> Result<QueryOutput, String> {
         let db_name = if admin { "admin" } else { database };
         let db = self.client.database(db_name);
-        let response = db.run_command(command).await.map_err(|e| e.to_string())?;
+        let response = db.run_command(command).await.map_err(driver_error)?;
         if let Ok(cursor) = response.get_document("cursor") {
             let rows = collect_command_cursor(&db, cursor).await?;
             return Ok(documents_output(rows, label));
@@ -431,39 +425,39 @@ fn first_json_key(text: &str) -> Option<String> {
     None
 }
 
-fn mongo_uri(config: &ConnectionConfig) -> String {
+fn mongo_uri(config: &ConnectionConfig) -> Result<String, String> {
     let use_srv = config
         .option("srv")
         .map(|value| value.eq_ignore_ascii_case("true") || value == "1")
         .unwrap_or(false);
-    let mut params: Vec<(String, String)> = config
-        .options
-        .iter()
+    let ssl_enabled = config.tls_policy() != crate::db::TlsPolicy::Disabled;
+    // Blocks TLS-downgrade options and percent-encodes all option values.
+    let params = db::sanitize_uri_options(config, ssl_enabled)?
+        .into_iter()
         .filter(|(key, _)| !key.eq_ignore_ascii_case("srv"))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
+        .collect::<Vec<_>>();
     let mut uri = String::from(if use_srv {
         "mongodb+srv://"
     } else {
         "mongodb://"
     });
     if !config.user.is_empty() {
-        uri.push_str(&percent_encode(&config.user));
+        uri.push_str(&db::uri_encode(&config.user));
         if !config.password.is_empty() {
             uri.push(':');
-            uri.push_str(&percent_encode(&config.password));
+            uri.push_str(&db::uri_encode(&config.password));
         }
         uri.push('@');
     }
     if use_srv {
-        uri.push_str(config.host.trim());
+        uri.push_str(&db::uri_encode(config.host.trim()));
     } else {
         if config.host.contains(':') && !config.host.starts_with('[') {
             uri.push('[');
-            uri.push_str(&config.host);
+            uri.push_str(&db::uri_encode(&config.host));
             uri.push(']');
         } else {
-            uri.push_str(&config.host);
+            uri.push_str(&db::uri_encode(&config.host));
         }
         if config.port != 0 {
             uri.push(':');
@@ -471,39 +465,18 @@ fn mongo_uri(config: &ConnectionConfig) -> String {
         }
     }
     uri.push('/');
-    uri.push_str(&percent_encode(config.database.trim()));
+    uri.push_str(&db::uri_encode(config.database.trim()));
 
-    let ssl_enabled = config.ssl.as_ref().map(|ssl| ssl.is_enabled()).unwrap_or(false);
-    if ssl_enabled
-        && !params
-            .iter()
-            .any(|(key, _)| key.eq_ignore_ascii_case("tls") || key.eq_ignore_ascii_case("ssl"))
-    {
-        params.push(("tls".to_string(), "true".to_string()));
-    }
     if !params.is_empty() {
         uri.push('?');
         let query = params
             .iter()
-            .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
+            .map(|(key, value)| format!("{key}={value}"))
             .collect::<Vec<_>>()
             .join("&");
         uri.push_str(&query);
     }
-    uri
-}
-
-fn percent_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        let ch = byte as char;
-        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~') {
-            out.push(ch);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    Ok(uri)
 }
 
 fn is_admin_command(name: &str) -> bool {
@@ -767,8 +740,8 @@ async fn collect_documents(
     cap: usize,
 ) -> Result<Vec<Document>, String> {
     let mut rows = Vec::new();
-    while cursor.advance().await.map_err(|e| e.to_string())? {
-        rows.push(cursor.deserialize_current().map_err(|e| e.to_string())?);
+    while cursor.advance().await.map_err(driver_error)? {
+        rows.push(cursor.deserialize_current().map_err(driver_error)?);
         if rows.len() >= cap {
             break;
         }
@@ -776,10 +749,7 @@ async fn collect_documents(
     Ok(rows)
 }
 
-async fn collect_command_cursor(
-    db: &Database,
-    cursor: &Document,
-) -> Result<Vec<Document>, String> {
+async fn collect_command_cursor(db: &Database, cursor: &Document) -> Result<Vec<Document>, String> {
     let mut rows: Vec<Document> = Vec::new();
     let mut cursor_id = cursor.get_i64("id").unwrap_or(0);
     let collection = cursor
@@ -805,7 +775,7 @@ async fn collect_command_cursor(
         let response = db
             .run_command(doc! { "getMore": cursor_id, "collection": collection })
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let next = response
             .get_document("cursor")
             .map_err(|_| "MongoDB getMore returned no cursor".to_string())?;
@@ -914,9 +884,7 @@ pub fn bson_to_json(value: &Bson) -> Value {
         Bson::Undefined => Value::Null,
         Bson::MaxKey => Value::String("MaxKey".to_string()),
         Bson::MinKey => Value::String("MinKey".to_string()),
-        Bson::DbPointer(pointer) => {
-            serde_json::to_value(pointer).unwrap_or(Value::Null)
-        }
+        Bson::DbPointer(pointer) => serde_json::to_value(pointer).unwrap_or(Value::Null),
     }
 }
 
@@ -1105,8 +1073,35 @@ mod tests {
             ssl: Some(crate::db::SslSetting::Bool(true)),
             ..Default::default()
         };
-        let uri = mongo_uri(&config);
+        let uri = mongo_uri(&config).unwrap();
         assert!(uri.starts_with("mongodb://user:p%40ss@db.local:27017/app?"));
         assert!(uri.contains("tls=true"));
+    }
+
+    #[test]
+    fn mongo_uri_blocks_tls_downgrade_and_encodes_host() {
+        let mut config = ConnectionConfig {
+            driver: crate::db::Driver::MongoDb,
+            host: "db.local?tls=false".to_string(),
+            port: 27017,
+            ssl: Some(crate::db::SslSetting::Bool(true)),
+            ..Default::default()
+        };
+        let uri = mongo_uri(&config).unwrap();
+        assert!(uri.contains("db.local%3Ftls%3Dfalse"));
+        assert!(uri.contains("tls=true"));
+
+        config.options.insert(
+            "tlsAllowInvalidCertificates".to_string(),
+            "true".to_string(),
+        );
+        assert!(mongo_uri(&config).is_err());
+    }
+
+    #[test]
+    fn mongo_transaction_fails_closed_without_session() {
+        let error = MongoSession::mongo_transaction_unsupported();
+        assert!(error.contains("transactions require a replica set"));
+        assert!(error.contains("cannot guarantee atomicity"));
     }
 }

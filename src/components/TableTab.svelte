@@ -57,9 +57,9 @@
   let loadError = $state<string | null>(null);
   let refreshKey = $state(0);
 
-  let activeTab = $state<TabKey>(initialTab(tab.state?.activeTab));
-  let columnFilter = $state(tab.state?.columnFilter ?? '');
-  let selectedColumnNames = $state<string[]>(tab.state?.selectedColumnNames ?? []);
+  let activeTab = $state<TabKey>(untrack(() => initialTab(tab.state?.activeTab)));
+  let columnFilter = $state(untrack(() => tab.state?.columnFilter ?? ''));
+  let selectedColumnNames = $state<string[]>(untrack(() => tab.state?.selectedColumnNames ?? []));
 
   let copiedStruct = $state(false);
   let copiedNames = $state(false);
@@ -74,6 +74,11 @@
   let renameOpen = $state(false);
   let renameTarget = $state<string | null>(null);
   let renameValue = $state('');
+  let renameInput = $state<HTMLInputElement | null>(null);
+
+  $effect(() => {
+    if (renameOpen) renameInput?.focus();
+  });
 
   let createOpen = $state(false);
   let newTriggerName = $state('');
@@ -700,8 +705,8 @@ COMMIT;`;
 >
   <input
     class="fp-input"
+    bind:this={renameInput}
     bind:value={renameValue}
-    autofocus
     onkeydown={(event) => {
       if (event.key === 'Enter') {
         event.preventDefault();

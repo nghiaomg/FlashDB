@@ -10,7 +10,24 @@
   import { formatRelativeTime } from '@/lib/format';
   import { dialectFor } from '@/lib/dialect';
   import { valueToSqlLiteral } from '@/lib/sqlBuilders';
+  import {
+    getCompletions,
+    qualifierBefore,
+    schemaContextFromSql,
+    type CompletionItem,
+  } from '@/lib/sqlAutocomplete';
+  import {
+    ensureSchemaMetadata,
+    ensureTableColumns,
+    getSchemaContext,
+    schemaForTable,
+  } from '@/stores/schema.svelte';
   import { kindOf } from '@/stores/connections.svelte';
+  import {
+    normalizeLegacyHistory,
+    recordQueryHistory,
+    type HistoryEntry,
+  } from '@/stores/history.svelte';
   import { t, tp, te } from '@/lib/i18n';
   import type {
     DeleteHistoryEntry,
@@ -29,11 +46,12 @@
     tab: QueryTabModel;
     connectionId: string;
     onUpdateSql?: (sql: string) => void;
-    onInsertSnippet?: (sql: string) => void;
+    onInsertSnippet?: () => void;
   } = $props();
 
   let dialect = $derived(dialectFor(kindOf(connectionId)));
   let isSql = $derived(dialect.kind === 'sql');
+  let liveSchema = $derived(getSchemaContext(connectionId));
   let emptyHint = $derived(
     isSql
       ? t('query.emptyHint')
@@ -44,9 +62,15 @@
 
   $effect(() => {
     if (!isSql && historyTab !== 'queries') historyTab = 'queries';
+    if (!isSql) suggestionsOpen = false;
   });
 
-  let sql = $state(tab.sql);
+  $effect(() => {
+    if (!isSql || !connectionId?.trim()) return;
+    void ensureSchemaMetadata(connectionId).then(() => loadReferencedColumns());
+  });
+
+  let sql = $state('');
   let running = $state(false);
   let result = $state<QueryResult | null>(null);
   let results = $state<QueryResult[]>([]);
@@ -66,6 +90,96 @@
   let copiedId = $state('');
 
   let editorRef = $state<HTMLDivElement | null>(null);
+  let suggestions = $state<CompletionItem[]>([]);
+  let suggestionIndex = $state(0);
+  let suggestionsOpen = $state(false);
+  let completionRange = $state({ start: 0, end: 0 });
+
+  function caretOffset(root: HTMLElement): number {
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0) {
+      return root.textContent?.length ?? 0;
+    }
+    const range = selection.getRangeAt(0);
+    if (!root.contains(range.endContainer)) return root.textContent?.length ?? 0;
+    const before = range.cloneRange();
+    before.selectNodeContents(root);
+    before.setEnd(range.endContainer, range.endOffset);
+    return before.toString().length;
+  }
+
+  function setCaret(root: HTMLElement, offset: number): void {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let remaining = Math.max(0, offset);
+    let node = walker.nextNode();
+    let target: Text | null = null;
+    let targetOffset = 0;
+    while (node) {
+      const length = node.textContent?.length ?? 0;
+      if (remaining <= length) {
+        target = node as Text;
+        targetOffset = remaining;
+        break;
+      }
+      remaining -= length;
+      node = walker.nextNode();
+    }
+    if (!target) {
+      target = root.appendChild(document.createTextNode(''));
+      targetOffset = 0;
+    }
+    const selection = window.getSelection();
+    if (!selection) return;
+    const range = document.createRange();
+    range.setStart(target, targetOffset);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  function refreshCompletions(force = false): void {
+    if (!isSql || !editorRef) {
+      suggestionsOpen = false;
+      return;
+    }
+    const editor = editorRef;
+    const text = editor.innerText ?? editor.textContent ?? '';
+    const result = getCompletions(text, caretOffset(editor), liveSchema);
+    completionRange = { start: result.start, end: result.end };
+    suggestions = result.items;
+    suggestionIndex = 0;
+    suggestionsOpen = force || (result.token.length >= 2 && result.items.length > 0);
+  }
+
+  function loadReferencedColumns(): void {
+    if (!isSql || !connectionId?.trim() || !editorRef) return;
+    const editor = editorRef;
+    const text = editor.innerText ?? editor.textContent ?? '';
+    const qualifier = qualifierBefore(text, caretOffset(editor));
+    if (!qualifier) return;
+    const parsed = schemaContextFromSql(text);
+    const table = parsed.aliases?.[qualifier.toLowerCase()] ?? qualifier;
+    const schema = schemaForTable(connectionId, table);
+    if (!schema) return;
+    void ensureTableColumns(connectionId, schema, table).then(() => refreshCompletions());
+  }
+
+  function acceptSuggestion(item: CompletionItem): void {
+    const text = sql;
+    const next =
+      text.slice(0, completionRange.start) + item.insertText + text.slice(completionRange.end);
+    applySql(next);
+    suggestionsOpen = false;
+    if (editorRef) {
+      editorRef.textContent = next;
+      setCaret(editorRef, completionRange.start + item.insertText.length);
+    }
+  }
+
+  function dismissCompletions(): void {
+    if (!suggestionsOpen) return;
+    suggestionsOpen = false;
+  }
 
   $effect(() => {
     const incoming = tab.sql;
@@ -83,7 +197,7 @@
 
   async function loadHistories() {
     try {
-      history = (await store.getQueryHistory()) ?? [];
+      history = normalizeLegacyHistory(await store.getQueryHistory()).map(toHistoryView);
       deleteHistory = (await store.getDeleteHistory()) ?? [];
       renameHistory = (await store.getRenameHistory()) ?? [];
     } catch {
@@ -97,19 +211,42 @@
     return t('common.unknownError');
   }
 
-  async function saveHistory(text: string) {
-    const entry: QueryHistoryEntry = {
-      id: `h-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      sql: text,
-      ts: Date.now(),
-      connectionId,
+  function toHistoryView(entry: HistoryEntry): QueryHistoryEntry {
+    return {
+      id: entry.id,
+      sql: entry.sql,
+      ts: entry.executedAt,
+      connectionId: entry.connectionId ?? '',
     };
+  }
+
+  interface HistoryDetails {
+    durationMs?: number;
+    rowCount?: number;
+    status: 'ok' | 'error';
+    error?: string;
+  }
+
+  async function saveHistory(text: string, details: HistoryDetails) {
+    let previous: HistoryEntry[] = [];
     try {
-      await store.pushQueryHistory(entry);
+      previous = normalizeLegacyHistory(await store.getQueryHistory());
     } catch {
-      // Keep the in-memory history usable even if persistence fails.
+      // Best-effort read: the entry stays usable in memory.
     }
-    history = [entry, ...history.filter((item) => item.sql !== text)].slice(0, 100);
+    const next = recordQueryHistory(previous, {
+      sql: text,
+      connectionId,
+      engine: kindOf(connectionId),
+      executedAt: Date.now(),
+      durationMs: details.durationMs,
+      rowCount: details.rowCount,
+      status: details.status,
+      error: details.error,
+      pinned: false,
+    });
+    void bridge.store.set('preferences.queryHistory', next).catch(() => {});
+    history = next.map(toHistoryView);
   }
 
   async function run() {
@@ -126,27 +263,46 @@
     explainError = '';
     statementCount = isSql ? statements.length : 1;
     resultView = 'result';
+    const startedAt = performance.now();
 
     try {
       if (!isSql || statements.length === 1) {
         const res = await bridge.query.run(connectionId, text);
         result = res;
-        if (res.ok) await saveHistory(text);
+        await saveHistory(text, {
+          durationMs: performance.now() - startedAt,
+          rowCount: res.ok ? res.rowCount : undefined,
+          status: res.ok ? 'ok' : 'error',
+          error: res.ok ? undefined : te(res.error),
+        });
       } else {
         const res = await bridge.query.runBatch(connectionId, statements);
         if (res.ok) {
           results = res.results ?? [];
           activeStatement = 0;
-          await saveHistory(text);
+          await saveHistory(text, {
+            durationMs: performance.now() - startedAt,
+            rowCount: results.reduce((total, item) => total + (item.ok ? item.rowCount : 0), 0),
+            status: 'ok',
+          });
         } else {
-          result = {
-            ok: false,
-            error: te(res.error) || t('query.unknownBatchError'),
-          };
+          const message = te(res.error) || t('query.unknownBatchError');
+          result = { ok: false, error: message };
+          await saveHistory(text, {
+            durationMs: performance.now() - startedAt,
+            status: 'error',
+            error: message,
+          });
         }
       }
     } catch (error) {
-      result = { ok: false, error: te(errorMessage(error)) };
+      const message = te(errorMessage(error));
+      result = { ok: false, error: message };
+      await saveHistory(text, {
+        durationMs: performance.now() - startedAt,
+        status: 'error',
+        error: message,
+      });
     } finally {
       running = false;
     }
@@ -179,16 +335,45 @@
     sql = formatted;
     if (editorRef) editorRef.textContent = formatted;
     onUpdateSql?.(formatted);
+    dismissCompletions();
   }
 
   function clearEditor() {
     sql = '';
     if (editorRef) editorRef.textContent = '';
     onUpdateSql?.('');
+    dismissCompletions();
   }
 
   function onKeyDown(event: KeyboardEvent) {
     const mod = event.metaKey || event.ctrlKey;
+    if (isSql && suggestionsOpen && suggestions.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        suggestionIndex = (suggestionIndex + 1) % suggestions.length;
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        suggestionIndex = (suggestionIndex - 1 + suggestions.length) % suggestions.length;
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        dismissCompletions();
+        return;
+      }
+      if (event.key === 'Tab' || event.key === 'Enter') {
+        event.preventDefault();
+        acceptSuggestion(suggestions[suggestionIndex]);
+        return;
+      }
+    }
+    if (isSql && mod && (event.key === ' ' || event.code === 'Space')) {
+      event.preventDefault();
+      refreshCompletions(true);
+      return;
+    }
     if (event.key === 'F5' || (mod && event.key === 'Enter')) {
       event.preventDefault();
       void run();
@@ -209,6 +394,8 @@
     const next = editor.innerText ?? editor.textContent ?? '';
     sql = next;
     onUpdateSql?.(next);
+    refreshCompletions();
+    loadReferencedColumns();
   }
 
   async function toggleHistory() {
@@ -221,6 +408,7 @@
     if (editorRef) editorRef.textContent = next;
     onUpdateSql?.(next);
     historyOpen = false;
+    dismissCompletions();
   }
 
   function rollbackInsert(entry: DeleteHistoryEntry): string {
@@ -373,7 +561,7 @@
 
     {#if onInsertSnippet && isSql}
       <Tip text={t('query.insertSnippetTooltip')}>
-        <button class="fp-btn soft" onclick={() => onInsertSnippet?.('')}>
+        <button class="fp-btn soft" onclick={() => onInsertSnippet?.()}>
           <Icon name="bookmark" size={13} />
           {t('query.insertSnippet')}
         </button>
@@ -410,12 +598,42 @@
         bind:this={editorRef}
         contenteditable="true"
         role="textbox"
+        tabindex="0"
         aria-multiline="true"
         aria-label={tab.title}
         spellcheck="false"
         onkeydown={onKeyDown}
         oninput={onInput}
+        onblur={dismissCompletions}
       ></div>
+
+      {#if isSql && suggestionsOpen && suggestions.length > 0}
+        <div
+          style="flex:none;max-height:164px;overflow:auto;border:1px solid var(--gray-a5);border-radius:6px;background:var(--color-panel-solid);padding:3px;display:flex;flex-direction:column;gap:1px"
+        >
+          {#each suggestions as item, index (item.kind + ':' + item.label.toLowerCase())}
+            <button
+              type="button"
+              style="display:flex;align-items:center;gap:6px;width:100%;text-align:left;border:0;border-radius:4px;background:{index ===
+              suggestionIndex
+                ? 'var(--accent-a3)'
+                : 'transparent'};color:var(--gray-12);padding:4px 6px;font:inherit;font-size:12px;cursor:pointer"
+              onmousedown={(event) => event.preventDefault()}
+              onclick={() => acceptSuggestion(item)}
+            >
+              <Icon
+                name={item.kind === 'keyword'
+                  ? 'code'
+                  : item.kind === 'table'
+                    ? 'table'
+                    : 'columns'}
+                size={11}
+              />
+              <span style="font-family:var(--font-mono,monospace)">{item.label}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
 
       <div
         style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;border-top:1px solid var(--gray-a4)"

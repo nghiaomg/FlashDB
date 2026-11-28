@@ -1,5 +1,5 @@
 /**
- * Auto-generates version info for FlashPostgre.
+ * Auto-generates version info for FlashDB.
  * Format: 1.YYYYMMDD.buildCount — buildCount increments each build and is
  * persisted in .build-count (ported from v1).
  */

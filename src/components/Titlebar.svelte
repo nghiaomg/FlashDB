@@ -39,12 +39,46 @@
   async function toggleMaximize() {
     maximized = await bridge.window.maximize();
   }
+
 </script>
+
+<style>
+  .fp-titlebar-conn {
+    flex: 0 1 auto;
+    min-width: 120px;
+  }
+
+  .fp-titlebar-conn .fp-conn-name {
+    flex: 0 1 auto;
+    min-width: 72px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .fp-titlebar-actions {
+    flex-shrink: 0;
+  }
+
+  @media (max-width: 1100px) {
+    .fp-titlebar-brand .fp-version {
+      display: none;
+    }
+
+    .fp-titlebar-conn > span:not(.fp-dot):not(.fp-conn-name) {
+      display: none;
+    }
+
+    .fp-titlebar-conn {
+      min-width: 96px;
+    }
+  }
+</style>
 
 <div class="fp-titlebar" data-tauri-drag-region>
   <div class="fp-titlebar-brand" data-tauri-drag-region>
     <Icon name="zap" size={14} color="var(--accent-9)" />
-    <span>FlashPostgre</span>
+    <span>FlashDB</span>
     <span class="fp-version">{t('common.version', { version: APP_VERSION })}</span>
   </div>
 

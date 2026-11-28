@@ -4,6 +4,7 @@
   import Menu from './ui/Menu.svelte';
   import Tip from './ui/Tip.svelte';
   import { exportCsv, exportJson, rowsToCsv } from '@/lib/exporters';
+  import { computeColumnStats, formatResultsAsMarkdown } from '@/lib/resultStats';
   import { t, tp } from '@/lib/i18n';
   import type { QueryResult } from '@/types';
 
@@ -13,11 +14,32 @@
   }: { result: QueryResult; filenamePrefix?: string } = $props();
 
   let copied = $state(false);
+  let copiedMd = $state(false);
+  let selectedColumn = $state<string | null>(null);
   let exportOpen = $state(false);
   let exportX = $state(0);
   let exportY = $state(0);
 
   let prefix = $derived(filenamePrefix || t('result.defaultFilename'));
+  let stats = $derived(
+    result.ok && selectedColumn ? computeColumnStats(result.rows, selectedColumn) : null
+  );
+
+  function selectColumn(name: string) {
+    selectedColumn = selectedColumn === name ? null : name;
+  }
+
+  async function copyMarkdown() {
+    if (!result.ok) return;
+    try {
+      await navigator.clipboard.writeText(formatResultsAsMarkdown(result.fields, result.rows));
+      copiedMd = true;
+      setTimeout(() => (copiedMd = false), 1500);
+    } catch {
+      copiedMd = false;
+      // Clipboard access can be denied; nothing else to do.
+    }
+  }
 
   async function copyTsv() {
     if (!result.ok) return;
@@ -60,6 +82,16 @@
             <Icon name={copied ? 'check' : 'copy'} size={13} />
           </button>
         </Tip>
+        <Tip text={copiedMd ? t('result.copied') : t('query.copyToClipboard')}>
+          <button
+            class="fp-icon-btn sm"
+            onclick={copyMarkdown}
+            aria-label={t('query.copyToClipboard')}
+          >
+            <Icon name={copiedMd ? 'check' : 'code'} size={13} />
+            <span style="text-transform:uppercase">md</span>
+          </button>
+        </Tip>
         <button
           class="fp-btn sm soft"
           disabled={result.rows.length === 0}
@@ -73,6 +105,19 @@
       </div>
     </div>
 
+    {#if result.ok && stats}
+      <div class="fp-result-toolbar" style="gap:10px;flex-wrap:wrap">
+        <span class="fp-result-meta" style="font-weight:600">{selectedColumn}</span>
+        <span class="fp-result-meta">n {stats.total}</span>
+        <span class="fp-result-meta">nonNull {stats.nonNull}</span>
+        <span class="fp-result-meta">nulls {stats.nulls}</span>
+        <span class="fp-result-meta">min {stats.min ?? 'NULL'}</span>
+        <span class="fp-result-meta">max {stats.max ?? 'NULL'}</span>
+        <span class="fp-result-meta">avg {stats.avg ?? 'NULL'}</span>
+        <span class="fp-result-meta">sum {stats.sum ?? 'NULL'}</span>
+      </div>
+    {/if}
+
     {#if result.rows.length === 0}
       <div class="fp-result-empty">{t('result.noRows')}</div>
     {:else}
@@ -81,7 +126,18 @@
           <thead>
             <tr>
               {#each result.fields as field (field.name)}
-                <th title={field.name}>{field.name}</th>
+                <th title={field.name}>
+                  <button
+                    type="button"
+                    style="border:0;background:transparent;color:inherit;font:inherit;padding:0;cursor:pointer;text-align:left;width:100%;font-weight:{selectedColumn ===
+                    field.name
+                      ? '600'
+                      : 'inherit'}"
+                    onclick={() => selectColumn(field.name)}
+                  >
+                    {field.name}
+                  </button>
+                </th>
               {/each}
             </tr>
           </thead>

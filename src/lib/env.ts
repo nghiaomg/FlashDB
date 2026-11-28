@@ -15,6 +15,13 @@ export function envLabel(config: ConnectionConfig): string {
   return config.envLabel || environmentLabel(config.env);
 }
 
+const HEX_COLOR = /^#[0-9a-fA-F]{3,8}$/;
+
+/** Returns a persisted color only when it is a plain hex value; never interpolate arbitrary CSS. */
+export function safeHexColor(value: unknown): string | undefined {
+  return typeof value === 'string' && HEX_COLOR.test(value) ? value : undefined;
+}
+
 export function envColor(config: ConnectionConfig): string {
-  return config.color || ENV_COLOR[config.env] || ENV_COLOR.local;
+  return safeHexColor(config.color) ?? ENV_COLOR[config.env] ?? ENV_COLOR.local;
 }

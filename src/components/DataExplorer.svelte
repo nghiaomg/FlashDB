@@ -8,6 +8,7 @@
   import AddRowDialog from './AddRowDialog.svelte';
   import CsvImportDialog from './CsvImportDialog.svelte';
   import FilterBuilderDialog from './FilterBuilderDialog.svelte';
+  import RichCellDrawer from './RichCellDrawer.svelte';
   import { bridge } from '@/lib/bridge';
   import { store } from '@/lib/store';
   import { exportCsv, exportJson } from '@/lib/exporters';
@@ -59,30 +60,31 @@
   let isSql = $derived(dialect.kind === 'sql');
   let isDocument = $derived(dialect.kind === 'document');
   let isKeyValue = $derived(dialect.kind === 'keyvalue');
+  let erTitle = $derived(t('erDiagram.title'));
 
   let primaryKeys = $state<string[]>([]);
   let columns = $state<ColumnInfo[]>([]);
   let rows = $state<Record<string, unknown>[]>([]);
   let fields = $state<QueryField[]>([]);
   let total = $state<number | null>(null);
-  let page = $state(tabState?.page ?? 0);
-  let pageSize = $state(tabState?.pageSize ?? initialLimit);
-  let filter = $state(tabState?.dataFilter ?? '');
-  let debouncedFilter = $state(tabState?.dataFilter ?? '');
-  let sortColumn = $state<string | null>(tabState?.sortColumn ?? null);
-  let sortDir = $state<'ASC' | 'DESC' | null>(tabState?.sortDir ?? null);
+  let page = $state(untrack(() => tabState?.page ?? 0));
+  let pageSize = $state(untrack(() => tabState?.pageSize ?? initialLimit));
+  let filter = $state(untrack(() => tabState?.dataFilter ?? ''));
+  let debouncedFilter = $state(untrack(() => tabState?.dataFilter ?? ''));
+  let sortColumn = $state<string | null>(untrack(() => tabState?.sortColumn ?? null));
+  let sortDir = $state<'ASC' | 'DESC' | null>(untrack(() => tabState?.sortDir ?? null));
   let loading = $state(true);
   let error = $state<string | null>(null);
   let pageInput = $state('');
 
   let filterBuilderOpen = $state(false);
-  let advancedGroups = $state<FilterGroup[]>(tabState?.advancedFilterGroups ?? []);
+  let advancedGroups = $state<FilterGroup[]>(untrack(() => tabState?.advancedFilterGroups ?? []));
   let advancedOuterConjunction = $state<'AND' | 'OR'>(
-    tabState?.advancedFilterOuterConjunction ?? 'AND'
+    untrack(() => tabState?.advancedFilterOuterConjunction ?? 'AND')
   );
-  let advancedSql = $state<string | undefined>(tabState?.advancedFilterSql);
-  let advancedLabel = $state(tabState?.advancedFilterLabel ?? '');
-  let advancedJoins = $state<JoinConfig[]>(tabState?.advancedFilterJoins ?? []);
+  let advancedSql = $state<string | undefined>(untrack(() => tabState?.advancedFilterSql));
+  let advancedLabel = $state(untrack(() => tabState?.advancedFilterLabel ?? ''));
+  let advancedJoins = $state<JoinConfig[]>(untrack(() => tabState?.advancedFilterJoins ?? []));
   let joinedColsCache = $state<Record<string, ColumnInfo[]>>({});
 
   let pending = $state<Map<string, Map<string, CellEdit>>>(new Map());
@@ -94,6 +96,11 @@
   let applying = $state(false);
   let addRowOpen = $state(false);
   let csvImportOpen = $state(false);
+  let richCell = $state<{
+    columnName: string;
+    columnType: string;
+    value: unknown;
+  } | null>(null);
 
   let exportMenuOpen = $state(false);
   let exportMenuX = $state(0);
@@ -614,6 +621,12 @@
     exportMenuOpen = true;
   }
 
+  function openErDiagram(): void {
+    window.dispatchEvent(
+      new CustomEvent('flashdb:open-er-diagram', { detail: { schema, table } })
+    );
+  }
+
   function exportRows(format: 'csv' | 'json') {
     exportMenuOpen = false;
     if (rows.length === 0) return;
@@ -744,6 +757,17 @@
         >
           <Icon name="filter" size={14} />
         </button>
+      </Tip>
+    {/if}
+
+    {#if isSql}
+      <Tip text={erTitle}>
+        <button
+          class="fp-btn soft sm"
+          onclick={openErDiagram}
+          title={erTitle}
+          aria-label={erTitle}
+        >ER</button>
       </Tip>
     {/if}
 
@@ -927,10 +951,18 @@
                 onCancelEdit={cancelEdit}
                 getCompleteRowObj={() => getCompleteRowObj(row, rk)}
                 allFields={fields}
+                {primaryKeys}
                 {schema}
                 {table}
                 {dialect}
                 onDeleteRow={canEdit ? () => void handleDeleteRow(row, rk) : undefined}
+                onOpenRichCell={() => {
+                  richCell = {
+                    columnName: field.name,
+                    columnType: columns.find((column) => column.column_name === field.name)?.data_type ?? '',
+                    value: pendingEdit ? pendingEdit.newValue : row[field.name],
+                  };
+                }}
               />
             {/each}
           </tr>
@@ -1072,4 +1104,13 @@
   initialSortColumn={sortColumn}
   initialSortDir={sortDir}
   onApply={handleApplyAdvancedFilter}
+/>
+
+<RichCellDrawer
+  open={richCell !== null}
+  columnName={richCell?.columnName ?? ''}
+  columnType={richCell?.columnType ?? ''}
+  value={richCell?.value}
+  readonly={true}
+  onClose={() => (richCell = null)}
 />

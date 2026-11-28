@@ -133,7 +133,6 @@
     border: 1px solid var(--gray-a5);
     border-radius: 6px;
     background: var(--color-panel-solid);
-    box-shadow: var(--shadow-dialog);
     padding: 6px;
     display: flex;
     flex-direction: column;

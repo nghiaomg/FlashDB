@@ -377,7 +377,7 @@ body.resizing-y * {
 .fp-tabnav button[data-active='true'] {
   background: var(--color-panel-solid);
   color: var(--gray-12);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+  border-bottom: 2px solid var(--accent-9);
 }
 .fp-tabnav button:hover:not([data-active='true']) {
   color: var(--gray-12);
@@ -771,7 +771,8 @@ body.resizing-y * {
 }
 .fp-editor:focus {
   border-color: var(--accent-8);
-  box-shadow: var(--focus-ring);
+  outline: 2px solid var(--accent-8);
+  outline-offset: -1px;
 }
 .fp-editor-wrap {
   flex: 1;
@@ -1016,14 +1017,14 @@ body.resizing-y * {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+  transition: border-color 0.12s ease;
 }
 .fp-plan-node:hover {
   border-color: var(--accent-8);
 }
 .fp-plan-node[data-selected='true'] {
   border-color: var(--accent-9);
-  box-shadow: 0 0 0 1px var(--accent-9);
+  outline: 1px solid var(--accent-9);
 }
 .fp-plan-node[data-severity='danger'] {
   border-left: 3px solid var(--red-9);
@@ -1511,7 +1512,7 @@ body.resizing-y * {
 }
 .fp-live-dot[data-on='true'] {
   background: var(--green-9);
-  box-shadow: 0 0 0 3px var(--green-a3);
+  border: 2px solid var(--green-a3);
   animation: fp-pulse 1.6s ease-in-out infinite;
 }
 @keyframes fp-pulse {
