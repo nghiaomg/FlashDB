@@ -6,6 +6,9 @@
   "description": "Minimal multi-engine database GUI client — Tauri 2 + Svelte 5",
   "author": "FlashDB",
   "license": "MIT",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsx scripts/generate-version.ts && npm run i18n:check && npm run check && vite build",
