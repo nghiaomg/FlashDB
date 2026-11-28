@@ -32,7 +32,7 @@ jobs:
             os: ubuntu-22.04
             bundles: appimage,deb
           - name: macos
-            os: macos-13
+            os: macos-latest
             bundles: app,dmg
 
     steps:
