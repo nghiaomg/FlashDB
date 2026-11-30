@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
+  import Dialog from './ui/Dialog.svelte';
   import Tip from './ui/Tip.svelte';
   import Menu from './ui/Menu.svelte';
   import DataCell from './DataCell.svelte';
@@ -9,6 +10,12 @@
   import CsvImportDialog from './CsvImportDialog.svelte';
   import FilterBuilderDialog from './FilterBuilderDialog.svelte';
   import RichCellDrawer from './RichCellDrawer.svelte';
+  import MongoExplainVisualizer from './MongoExplainVisualizer.svelte';
+  import BsonDocumentEditor from './BsonDocumentEditor.svelte';
+  import PgStorageHealthPanel from './PgStorageHealthPanel.svelte';
+  import DataChartDrawer from './DataChartDrawer.svelte';
+  import DataProfileBenchDrawer from './DataProfileBenchDrawer.svelte';
+  import ScriptPluginDrawer from './ScriptPluginDrawer.svelte';
   import { bridge } from '@/lib/bridge';
   import { store } from '@/lib/store';
   import { exportCsv, exportJson } from '@/lib/exporters';
@@ -158,6 +165,13 @@
     pending = next;
     richCell = null;
   }
+
+  let explainOpen = $state(false);
+  let bsonOpen = $state(false);
+  let storageOpen = $state(false);
+  let chartOpen = $state(false);
+  let profileOpen = $state(false);
+  let scriptOpen = $state(false);
 
   let exportMenuOpen = $state(false);
   let exportMenuX = $state(0);
@@ -828,6 +842,16 @@
       </Tip>
     {/if}
 
+    {#if isDocument}
+      <button class="fp-btn soft sm" onclick={() => (explainOpen = true)}>SQL</button>
+      <button class="fp-btn soft sm" onclick={() => (bsonOpen = true)}>JSON</button>
+    {/if}
+    {#if isSql}
+      <button class="fp-btn soft sm" onclick={() => (storageOpen = true)}>PG</button>
+    {/if}
+    <button class="fp-btn soft sm" onclick={() => (chartOpen = true)}>Chart</button>
+    <button class="fp-btn soft sm" onclick={() => (profileOpen = true)}>Profile</button>
+    <button class="fp-btn soft sm" onclick={() => (scriptOpen = true)}>Script</button>
     {#if isSql}
       <Tip text={erTitle}>
         <button
@@ -1176,4 +1200,55 @@
   readonly={richCell?.editable === false}
   onSave={saveRichCell}
   onClose={() => (richCell = null)}
+/>
+
+<Dialog
+  open={explainOpen && isDocument}
+  onClose={() => (explainOpen = false)}
+  title={t('common.sql')}
+  width={820}
+>
+  <MongoExplainVisualizer rawExplain={null} collection={table} />
+</Dialog>
+
+<Dialog
+  open={bsonOpen && isDocument}
+  onClose={() => (bsonOpen = false)}
+  title={t('common.sql')}
+  width={720}
+>
+  <BsonDocumentEditor value={rows[0] ?? {}} readonly={true} />
+</Dialog>
+
+<Dialog
+  open={storageOpen && isSql}
+  onClose={() => (storageOpen = false)}
+  title={t('common.name')}
+  width={820}
+>
+  <PgStorageHealthPanel {connectionId} {schema} />
+</Dialog>
+
+<DataChartDrawer
+  open={chartOpen}
+  columns={fields.map((field) => field.name)}
+  rows={rows}
+  title={table}
+  onClose={() => (chartOpen = false)}
+/>
+
+<DataProfileBenchDrawer
+  open={profileOpen}
+  {connectionId}
+  columns={fields.map((field) => field.name)}
+  {rows}
+  onClose={() => (profileOpen = false)}
+/>
+
+<ScriptPluginDrawer
+  open={scriptOpen}
+  columns={fields.map((field) => field.name)}
+  {rows}
+  onApplyRows={(_nextColumns, nextRows) => (rows = nextRows)}
+  onClose={() => (scriptOpen = false)}
 />

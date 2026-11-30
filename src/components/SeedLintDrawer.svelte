@@ -36,6 +36,7 @@
   const SEED_LABEL = 'seed'.toUpperCase();
   const LINT_LABEL = 'lint'.toUpperCase();
   const FIX_LABEL = 'fix'.toUpperCase();
+  const FK_LABEL = 'fk'.toUpperCase();
 
   function asSeedTables(value: SeedTableSpec[]): SeedTableSpec[] {
     return value.map((table) => ({ ...table, columns: table.columns.map((column) => ({ ...column })) }));
@@ -146,7 +147,7 @@
         </div>
       </div>
       <div class="m62-meta">
-        <span>FK: {order.order.join(' -> ') || t('common.null')}</span>
+        <span>{FK_LABEL} {order.order.join(' -> ') || t('common.null')}</span>
         {#if order.hasCycle}<span class="m62-error">WARN</span>{/if}
       </div>
       <div class="m62-preview">

@@ -10,6 +10,7 @@
   import SnippetDialog from '@/components/SnippetDialog.svelte';
   import Dialog from '@/components/ui/Dialog.svelte';
   import CommandPalette from '@/components/CommandPalette.svelte';
+  import CommandPaletteModal from '@/components/CommandPaletteModal.svelte';
   import BackupRestoreDialog from '@/components/BackupRestoreDialog.svelte';
   import LogsPanel from '@/components/LogsPanel.svelte';
   import QueryHistoryPanel from '@/components/QueryHistoryPanel.svelte';
@@ -17,7 +18,6 @@
   import WorkspaceToolsDialog from '@/components/WorkspaceToolsDialog.svelte';
   import SnippetErDrawer from '@/components/SnippetErDrawer.svelte';
   import BackupHealthDialog from '@/components/BackupHealthDialog.svelte';
-  import QueryGuardBar from '@/components/QueryGuardBar.svelte';
   import DataImportDialog from '@/components/DataImportDialog.svelte';
   import DiffCompareDialog from '@/components/DiffCompareDialog.svelte';
   import ServerMonitorDialog from '@/components/ServerMonitorDialog.svelte';
@@ -35,7 +35,19 @@
   import MigrationImpactDialog from '@/components/MigrationImpactDialog.svelte';
   import DataProfileBenchDrawer from '@/components/DataProfileBenchDrawer.svelte';
   import MultiEnvAuditDrawer from '@/components/MultiEnvAuditDrawer.svelte';
+  import VisualQueryBuilderDialog from '@/components/VisualQueryBuilderDialog.svelte';
+  import PgAdvancedSuiteDialog from '@/components/PgAdvancedSuiteDialog.svelte';
+  import MultiEngineOpsDrawer from '@/components/MultiEngineOpsDrawer.svelte';
+  import ScriptPluginDrawer from '@/components/ScriptPluginDrawer.svelte';
+  import SeedLintDrawer from '@/components/SeedLintDrawer.svelte';
   import type { PaletteCommand } from '@/components/CommandPalette.svelte';
+  import {
+    emptyWorkspaceSession,
+    restoreWorkspaceSession,
+    serializeWorkspaceSession,
+    type PaletteAction,
+    type WorkspaceSession,
+  } from '@/lib/workspaceState';
   import SnippetsPanel from '@/components/SnippetsPanel.svelte';
   import QueryTab from '@/components/QueryTab.svelte';
   import TableTab from '@/components/TableTab.svelte';
@@ -85,6 +97,7 @@
   let snippetDefaultSql = $state('');
   let snippetPickerOpen = $state(false);
   let paletteOpen = $state(false);
+  let paletteV2Open = $state(false);
   let backupDialogOpen = $state(false);
   let logsOpen = $state(false);
   let historyOpen = $state(false);
@@ -133,7 +146,12 @@
     | 'profile'
     | 'multi-env'
     | 'snippet-er'
-    | 'backup-health';
+    | 'backup-health'
+    | 'visual'
+    | 'pg-advanced'
+    | 'multi-engine'
+    | 'script'
+    | 'seed-lint';
 
   const TOOL_BUTTONS: { id: WorkspaceTool; label: string }[] = [
     { id: 'guard', label: 'Guard' },
@@ -156,6 +174,11 @@
     { id: 'multi-env', label: 'Multi-Env' },
     { id: 'snippet-er', label: 'Snippets' },
     { id: 'backup-health', label: 'Backup' },
+    { id: 'visual', label: 'Visual' },
+    { id: 'pg-advanced', label: 'PG' },
+    { id: 'multi-engine', label: 'NoSQL' },
+    { id: 'script', label: 'Script' },
+    { id: 'seed-lint', label: 'Lint' },
   ];
 
   function openTool(tool: WorkspaceTool) {
@@ -168,6 +191,41 @@
     const tab = activeTab();
     if (tab?.kind === 'query') updateQuerySql(tab.id, appendSql(tab.sql, sql));
     activeTool = null;
+  }
+
+  const SESSION_KEY = 'flashdb:workspace-session';
+
+  function saveSession(): void {
+    const session: WorkspaceSession = {
+      version: 1,
+      activeConnectionId: activeId,
+      activeTabId: tabsState.activeId,
+      tabs: tabsState.items.map((tab) => ({
+        id: tab.id,
+        kind: tab.kind,
+        title: tab.title,
+        connectionId: activeId ?? undefined,
+        schema: tab.kind === 'table' ? tab.schema : undefined,
+        table: tab.kind === 'table' ? tab.table : undefined,
+        sql: tab.kind === 'query' ? tab.sql : undefined,
+      })),
+      split: { enabled: false, orientation: 'vertical', ratio: 0.5 },
+    };
+    localStorage.setItem(SESSION_KEY, serializeWorkspaceSession(session));
+  }
+
+  function restoreSession(): void {
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (!raw) return;
+    const session = restoreWorkspaceSession(raw);
+    if (session.activeConnectionId && connectionsState.items.some((item) => item.id === session.activeConnectionId)) {
+      void setActiveConnection(session.activeConnectionId);
+    }
+    for (const tab of session.tabs) {
+      if (tab.kind === 'query') openQueryTabWithSql(tab.sql ?? '', tab.title);
+      else if (tab.kind === 'table' && tab.schema && tab.table) openTable(tab.schema, tab.table);
+      else if (tab.kind === 'diagnostics') openDiagnosticsTab();
+    }
   }
 
   const paletteCommands = $derived<PaletteCommand[]>([
@@ -258,10 +316,42 @@
     })),
   ]);
 
+  const paletteActions = $derived<PaletteAction[]>([
+    ...paletteCommands.map((command) => ({
+      id: command.id,
+      label: command.label,
+      kind: 'command' as const,
+      description: command.hint,
+    })),
+    ...TOOL_BUTTONS.map((tool) => ({
+      id: `tool-${tool.id}`,
+      label: tool.label,
+      kind: 'tool' as const,
+    })),
+    { id: 'session-save', label: t('common.saveChanges'), kind: 'command' as const },
+    { id: 'session-restore', label: t('backupRestore.execute'), kind: 'command' as const },
+  ]);
+
+  function runPaletteAction(action: PaletteAction): void {
+    if (action.id === 'session-save') {
+      saveSession();
+    } else if (action.id === 'session-restore') {
+      restoreSession();
+    } else if (action.id.startsWith('tool-')) {
+      openTool(action.id.slice(5) as WorkspaceTool);
+    } else {
+      const command = paletteCommands.find((item) => item.id === action.id);
+      command?.run();
+    }
+    paletteV2Open = false;
+  }
+
+
   function handleGlobalKeydown(event: KeyboardEvent) {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       paletteOpen = !paletteOpen;
+      paletteV2Open = paletteOpen;
     }
   }
 
@@ -496,6 +586,13 @@
 
         <div class="fp-main">
           <div class="fp-tools-strip" aria-label={t('workspaceTools.title')}>
+            <button
+              class="fp-btn xs ghost"
+              onclick={() => (paletteV2Open = true)}
+              aria-label={t('commandPalette.title')}
+            >
+              <Icon name="search" size={12} />
+            </button>
             {#each TOOL_BUTTONS as tool (tool.id)}
               <button
                 class="fp-btn xs"
@@ -508,15 +605,6 @@
               </button>
             {/each}
           </div>
-          {#if activeQueryTab}
-            <QueryGuardBar
-              sql={activeQueryTab.sql}
-              dialect={activeDialect}
-              isProduction={activeConn?.env === 'prod'}
-              onFormat={(next) => updateQuerySql(activeQueryTab.id, next)}
-              onExecute={(next) => updateQuerySql(activeQueryTab.id, next)}
-            />
-          {/if}
           <TabBar
             tabs={tabsState.items}
             activeId={tabsState.activeId}
@@ -832,6 +920,47 @@
       database={activeConn?.database ?? ''}
       tables={activeTable ? [activeTable] : []}
       onClose={() => (activeTool = null)}
+    />
+
+    <VisualQueryBuilderDialog
+      open={activeTool === 'visual'}
+      dialect={activeDialect}
+      tables={[]}
+      onInsertQuery={insertSql}
+      onClose={() => (activeTool = null)}
+    />
+
+    <PgAdvancedSuiteDialog
+      open={activeTool === 'pg-advanced'}
+      onClose={() => (activeTool = null)}
+    />
+
+    <MultiEngineOpsDrawer
+      open={activeTool === 'multi-engine'}
+      connectionId={activeId ?? ''}
+      engine={activeConn?.driver === 'mongodb' || activeConn?.driver === 'mysql' || activeConn?.driver === 'redis' ? activeConn.driver : 'mongodb'}
+      onClose={() => (activeTool = null)}
+    />
+
+    <ScriptPluginDrawer
+      open={activeTool === 'script'}
+      columns={emptyColumns}
+      rows={emptyRows}
+      onClose={() => (activeTool = null)}
+    />
+
+    <SeedLintDrawer
+      open={activeTool === 'seed-lint'}
+      connectionId={activeId ?? ''}
+      sampleSql={activeQueryTab?.sql ?? ''}
+      onClose={() => (activeTool = null)}
+    />
+
+    <CommandPaletteModal
+      open={paletteV2Open}
+      items={paletteActions}
+      onClose={() => (paletteV2Open = false)}
+      onRun={runPaletteAction}
     />
 
     <CommandPalette

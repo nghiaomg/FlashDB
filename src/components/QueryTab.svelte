@@ -22,7 +22,11 @@
     getSchemaContext,
     schemaForTable,
   } from '@/stores/schema.svelte';
-  import { kindOf } from '@/stores/connections.svelte';
+  import { connectionsState, kindOf } from '@/stores/connections.svelte';
+  import QueryGuardBar from './QueryGuardBar.svelte';
+  import AiCopilotDrawer from './AiCopilotDrawer.svelte';
+  import VisualQueryBuilderDialog from './VisualQueryBuilderDialog.svelte';
+  import SnippetErDrawer from './SnippetErDrawer.svelte';
   import {
     normalizeLegacyHistory,
     recordQueryHistory,
@@ -94,6 +98,10 @@
   let suggestionIndex = $state(0);
   let suggestionsOpen = $state(false);
   let completionRange = $state({ start: 0, end: 0 });
+  let aiOpen = $state(false);
+  let visualOpen = $state(false);
+  let snippetErOpen = $state(false);
+  let lastError = $state('');
 
   function caretOffset(root: HTMLElement): number {
     const selection = window.getSelection();
@@ -337,6 +345,18 @@
     onUpdateSql?.(formatted);
     dismissCompletions();
   }
+
+  function insertGeneratedSql(next: string): void {
+    if (!next.trim()) return;
+    applySql(`${sql.trimEnd()}\n\n${next.trim()}`);
+    aiOpen = false;
+    visualOpen = false;
+    snippetErOpen = false;
+  }
+
+  let isProduction = $derived(
+    connectionsState.items.find((item) => item.id === connectionId)?.env === 'prod'
+  );
 
   function clearEditor() {
     sql = '';
@@ -592,6 +612,18 @@
 
   <div class="fp-query-body">
     <div class="fp-query-editor-col">
+      <QueryGuardBar
+        {sql}
+        {dialect}
+        {isProduction}
+        onFormat={applySql}
+        onExecute={applySql}
+      />
+      <div style="display:flex;gap:4px;flex-wrap:wrap;padding:4px 0">
+        <button class="fp-btn xs ghost" onclick={() => (aiOpen = true)}>AI</button>
+        <button class="fp-btn xs ghost" onclick={() => (visualOpen = true)}>Visual</button>
+        <button class="fp-btn xs ghost" onclick={() => (snippetErOpen = true)}>Snippets</button>
+      </div>
       <div
         class="fp-editor"
         style="flex:0 0 auto;max-height:42%"
@@ -910,3 +942,30 @@
     {/if}
   </div>
 </div>
+
+<AiCopilotDrawer
+  open={aiOpen}
+  {dialect}
+  currentQuery={sql}
+  lastError={lastError}
+  onInsertQuery={insertGeneratedSql}
+  onClose={() => (aiOpen = false)}
+/>
+
+<VisualQueryBuilderDialog
+  open={visualOpen}
+  {dialect}
+  tables={[]}
+  onInsertQuery={insertGeneratedSql}
+  onClose={() => (visualOpen = false)}
+/>
+
+<SnippetErDrawer
+  open={snippetErOpen}
+  {dialect}
+  initialAfterSql={sql}
+  tables={[]}
+  relations={[]}
+  onInsertQuery={insertGeneratedSql}
+  onClose={() => (snippetErOpen = false)}
+/>
