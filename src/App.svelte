@@ -15,6 +15,26 @@
   import QueryHistoryPanel from '@/components/QueryHistoryPanel.svelte';
   import ErDiagramView from '@/components/ErDiagramView.svelte';
   import WorkspaceToolsDialog from '@/components/WorkspaceToolsDialog.svelte';
+  import SnippetErDrawer from '@/components/SnippetErDrawer.svelte';
+  import BackupHealthDialog from '@/components/BackupHealthDialog.svelte';
+  import QueryGuardBar from '@/components/QueryGuardBar.svelte';
+  import DataImportDialog from '@/components/DataImportDialog.svelte';
+  import DiffCompareDialog from '@/components/DiffCompareDialog.svelte';
+  import ServerMonitorDialog from '@/components/ServerMonitorDialog.svelte';
+  import NoSqlBuilderDialog from '@/components/NoSqlBuilderDialog.svelte';
+  import MongoCompassDrawer from '@/components/MongoCompassDrawer.svelte';
+  import PgAdminDesignerDialog from '@/components/PgAdminDesignerDialog.svelte';
+  import CrossDbSeedDialog from '@/components/CrossDbSeedDialog.svelte';
+  import OpsAutomationDrawer from '@/components/OpsAutomationDrawer.svelte';
+  import DataPrivacyXlsxDrawer from '@/components/DataPrivacyXlsxDrawer.svelte';
+  import MongoExplainVisualizer from '@/components/MongoExplainVisualizer.svelte';
+  import BsonDocumentEditor from '@/components/BsonDocumentEditor.svelte';
+  import PgStorageHealthPanel from '@/components/PgStorageHealthPanel.svelte';
+  import AiCopilotDrawer from '@/components/AiCopilotDrawer.svelte';
+  import DataChartDrawer from '@/components/DataChartDrawer.svelte';
+  import MigrationImpactDialog from '@/components/MigrationImpactDialog.svelte';
+  import DataProfileBenchDrawer from '@/components/DataProfileBenchDrawer.svelte';
+  import MultiEnvAuditDrawer from '@/components/MultiEnvAuditDrawer.svelte';
   import type { PaletteCommand } from '@/components/CommandPalette.svelte';
   import SnippetsPanel from '@/components/SnippetsPanel.svelte';
   import QueryTab from '@/components/QueryTab.svelte';
@@ -34,6 +54,7 @@
   } from '@/stores/connections.svelte';
   import {
     tabsState,
+    activeTab,
     addQueryTab,
     closeTab,
     openDiagnosticsTab,
@@ -53,6 +74,7 @@
   } from '@/stores/snippets.svelte';
   import { initTheme, themeState, toggleTheme } from '@/stores/theme.svelte';
   import { isSqlDriver } from '@/lib/dialect';
+  import { dialectFor } from '@/lib/dialect';
   import type { ConnectionConfig, Snippet } from '@/types';
 
   let ready = $state(false);
@@ -68,6 +90,7 @@
   let historyOpen = $state(false);
   let erDiagramOpen = $state(false);
   let toolsOpen = $state(false);
+  let activeTool = $state<string | null>(null);
   let showSnippets = $state(true);
   let sidebarWidth = $state(280);
   let sidebarEl = $state<HTMLDivElement | null>(null);
@@ -80,6 +103,72 @@
     tabsState.items.find((tab) => tab.id === tabsState.activeId) ?? null
   );
   const activeQueryTab = $derived(currentTab?.kind === 'query' ? currentTab : null);
+  const activeDialect = $derived(dialectFor(activeConn?.driver));
+  const activeSchema = $derived(
+    currentTab?.kind === 'table'
+      ? currentTab.schema
+      : activeDialect.defaultSchema(activeConn ?? undefined)
+  );
+  const activeTable = $derived(currentTab?.kind === 'table' ? currentTab.table : '');
+  const emptyColumns = $derived<string[]>([]);
+  const emptyRows = $derived<Record<string, unknown>[]>([]);
+
+  type WorkspaceTool =
+    | 'guard'
+    | 'import'
+    | 'diff'
+    | 'server'
+    | 'nosql'
+    | 'mongo-compass'
+    | 'pg-admin'
+    | 'seed'
+    | 'ops'
+    | 'xlsx'
+    | 'mongo-explain'
+    | 'bson'
+    | 'storage'
+    | 'ai'
+    | 'chart'
+    | 'migrate'
+    | 'profile'
+    | 'multi-env'
+    | 'snippet-er'
+    | 'backup-health';
+
+  const TOOL_BUTTONS: { id: WorkspaceTool; label: string }[] = [
+    { id: 'guard', label: 'Guard' },
+    { id: 'import', label: 'Import' },
+    { id: 'diff', label: 'Diff' },
+    { id: 'server', label: 'Monitor' },
+    { id: 'nosql', label: 'NoSQL' },
+    { id: 'mongo-compass', label: 'ER' },
+    { id: 'pg-admin', label: 'DDL' },
+    { id: 'seed', label: 'Seed' },
+    { id: 'ops', label: 'Ops' },
+    { id: 'xlsx', label: 'XLSX' },
+    { id: 'mongo-explain', label: 'SQL' },
+    { id: 'bson', label: 'JSON' },
+    { id: 'storage', label: 'PII' },
+    { id: 'ai', label: 'AI' },
+    { id: 'chart', label: 'Chart' },
+    { id: 'migrate', label: 'Migrate' },
+    { id: 'profile', label: 'Profile' },
+    { id: 'multi-env', label: 'Multi-Env' },
+    { id: 'snippet-er', label: 'Snippets' },
+    { id: 'backup-health', label: 'Backup' },
+  ];
+
+  function openTool(tool: WorkspaceTool) {
+    activeTool = activeTool === tool ? null : tool;
+  }
+
+  function insertSql(sql: string) {
+    if (!sql.trim()) return;
+    if (!activeQueryTab) addQueryTab();
+    const tab = activeTab();
+    if (tab?.kind === 'query') updateQuerySql(tab.id, appendSql(tab.sql, sql));
+    activeTool = null;
+  }
 
   const paletteCommands = $derived<PaletteCommand[]>([
     {
@@ -406,6 +495,28 @@
         </div>
 
         <div class="fp-main">
+          <div class="fp-tools-strip" aria-label={t('workspaceTools.title')}>
+            {#each TOOL_BUTTONS as tool (tool.id)}
+              <button
+                class="fp-btn xs"
+                class:soft={activeTool === tool.id}
+                class:ghost={activeTool !== tool.id}
+                disabled={!activeId}
+                onclick={() => openTool(tool.id)}
+              >
+                {tool.label}
+              </button>
+            {/each}
+          </div>
+          {#if activeQueryTab}
+            <QueryGuardBar
+              sql={activeQueryTab.sql}
+              dialect={activeDialect}
+              isProduction={activeConn?.env === 'prod'}
+              onFormat={(next) => updateQuerySql(activeQueryTab.id, next)}
+              onExecute={(next) => updateQuerySql(activeQueryTab.id, next)}
+            />
+          {/if}
           <TabBar
             tabs={tabsState.items}
             activeId={tabsState.activeId}
@@ -557,6 +668,172 @@
       connection={activeConn}
     />
 
+    <MultiEnvAuditDrawer
+      open={activeTool === 'multi-env'}
+      connections={connectionsState.items.map((item) => ({ id: item.id, name: item.name }))}
+      initialSql={activeQueryTab?.sql ?? ''}
+      onClose={() => (activeTool = null)}
+    />
+
+    <DataImportDialog
+      open={activeTool === 'import'}
+      onClose={() => (activeTool = null)}
+      connectionId={activeId ?? ''}
+      connection={activeConn}
+      schema={activeSchema}
+      table={activeTable}
+    />
+
+    <DiffCompareDialog
+      open={activeTool === 'diff'}
+      onClose={() => (activeTool = null)}
+      connectionId={activeId ?? ''}
+      connection={activeConn}
+    />
+
+    <ServerMonitorDialog
+      open={activeTool === 'server'}
+      onClose={() => (activeTool = null)}
+      connectionId={activeId ?? ''}
+      connection={activeConn}
+    />
+
+    <NoSqlBuilderDialog
+      open={activeTool === 'nosql'}
+      connectionId={activeId ?? ''}
+      kind={activeConn?.driver === 'redis' ? 'redis' : 'mongodb'}
+      onClose={() => (activeTool = null)}
+    />
+
+    <MongoCompassDrawer
+      open={activeTool === 'mongo-compass'}
+      connectionId={activeId ?? ''}
+      database={activeConn?.database ?? ''}
+      collection={activeTable}
+      sampleDocs={emptyRows}
+      onClose={() => (activeTool = null)}
+    />
+
+    <PgAdminDesignerDialog
+      open={activeTool === 'pg-admin'}
+      connectionId={activeId ?? ''}
+      schema={activeSchema}
+      table={activeTable}
+      onClose={() => (activeTool = null)}
+    />
+
+    <CrossDbSeedDialog
+      open={activeTool === 'seed'}
+      connectionId={activeId ?? ''}
+      dialect={activeDialect}
+      defaultSchema={activeSchema}
+      defaultTable={activeTable}
+      onInsertSql={insertSql}
+      onClose={() => (activeTool = null)}
+    />
+
+    <OpsAutomationDrawer
+      open={activeTool === 'ops'}
+      connectionId={activeId ?? ''}
+      onClose={() => (activeTool = null)}
+    />
+
+    <DataPrivacyXlsxDrawer
+      open={activeTool === 'xlsx'}
+      connectionId={activeId ?? ''}
+      dialect={activeDialect}
+      defaultSchema={activeSchema}
+      defaultTable={activeTable}
+      columns={emptyColumns}
+      rows={emptyRows}
+      onClose={() => (activeTool = null)}
+    />
+
+    <Dialog
+      open={activeTool === 'mongo-explain'}
+      onClose={() => (activeTool = null)}
+      title={t('common.sql')}
+      width={820}
+    >
+      <MongoExplainVisualizer rawExplain={null} collection={activeTable} />
+    </Dialog>
+
+    <Dialog
+      open={activeTool === 'bson'}
+      onClose={() => (activeTool = null)}
+      title={t('common.sql')}
+      width={720}
+    >
+      <BsonDocumentEditor value={{}} readonly={true} />
+    </Dialog>
+
+    <Dialog
+      open={activeTool === 'storage'}
+      onClose={() => (activeTool = null)}
+      title={t('common.name')}
+      width={820}
+    >
+      <PgStorageHealthPanel connectionId={activeId ?? ''} schema={activeSchema} />
+    </Dialog>
+
+    <AiCopilotDrawer
+      open={activeTool === 'ai'}
+      dialect={activeDialect}
+      schemaSummary={''}
+      currentQuery={activeQueryTab?.sql ?? ''}
+      lastError={''}
+      onInsertQuery={insertSql}
+      onClose={() => (activeTool = null)}
+    />
+
+    <DataChartDrawer
+      open={activeTool === 'chart'}
+      columns={emptyColumns}
+      rows={emptyRows}
+      title={activeTable}
+      onClose={() => (activeTool = null)}
+    />
+
+    <MigrationImpactDialog
+      open={activeTool === 'migrate'}
+      targetConnectionId={activeId ?? ''}
+      sourceEngine={activeDialect}
+      targetEngine={activeDialect}
+      defaultTable={activeTable}
+      columns={[]}
+      rows={emptyRows}
+      onClose={() => (activeTool = null)}
+    />
+
+    <DataProfileBenchDrawer
+      open={activeTool === 'profile'}
+      connectionId={activeId ?? ''}
+      columns={emptyColumns}
+      rows={emptyRows}
+      initialSql={activeQueryTab?.sql ?? 'SELECT 1'}
+      onClose={() => (activeTool = null)}
+    />
+
+    <SnippetErDrawer
+      open={activeTool === 'snippet-er'}
+      dialect={activeDialect}
+      initialBeforeSql={''}
+      initialAfterSql={activeQueryTab?.sql ?? ''}
+      tables={[]}
+      relations={[]}
+      onInsertQuery={insertSql}
+      onClose={() => (activeTool = null)}
+    />
+
+    <BackupHealthDialog
+      open={activeTool === 'backup-health'}
+      connectionId={activeId ?? ''}
+      engine={activeDialect}
+      database={activeConn?.database ?? ''}
+      tables={activeTable ? [activeTable] : []}
+      onClose={() => (activeTool = null)}
+    />
+
     <CommandPalette
       open={paletteOpen}
       commands={paletteCommands}
@@ -569,6 +846,13 @@
   .fp-resizer-wrap {
     display: flex;
     flex: 0 0 4px;
+  }
+  .fp-tools-strip {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--gray-a4);
   }
   button.fp-sidebar-resizer-x {
     border: 0;

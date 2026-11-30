@@ -100,7 +100,64 @@
     columnName: string;
     columnType: string;
     value: unknown;
+    rowKey?: string;
+    oldValue?: unknown;
+    editable?: boolean;
   } | null>(null);
+
+  function isComplexCell(value: unknown): 'json' | 'hex' | null {
+    if (value !== null && typeof value === 'object') return 'json';
+    if (typeof value === 'string') {
+      const text = value.trim();
+      if (/^[{[]/.test(text)) return 'json';
+      if (/^(\\x|0x)[0-9a-f]+$/i.test(text)) return 'hex';
+    }
+    return null;
+  }
+
+  let complexCell = $derived.by(() => {
+    for (let index = 0; index < rows.length; index += 1) {
+      const rk = rowKeyFor(rows[index], index);
+      for (const field of fields) {
+        const value = pending.get(rk)?.get(field.name)?.newValue ?? rows[index][field.name];
+        const kind = isComplexCell(value);
+        if (kind) return { rk, column: field.name, value, kind };
+      }
+    }
+    return null;
+  });
+
+  function openRichCellFor(rk: string, column: string, value: unknown): void {
+    richCell = {
+      columnName: column,
+      columnType: columns.find((item) => item.column_name === column)?.data_type ?? '',
+      value,
+      rowKey: rk,
+      oldValue: value,
+      editable: canEdit && !primaryKeys.includes(column),
+    };
+  }
+
+  function saveRichCell(nextValue: unknown): void {
+    const current = richCell;
+    if (!current?.rowKey || !current.editable) return;
+    const oid = oidByColumn.get(current.columnName) ?? 0;
+    const next = new Map(pending);
+    const rowMap = new Map(next.get(current.rowKey) ?? []);
+    if (valuesEqual(nextValue, current.oldValue)) {
+      rowMap.delete(current.columnName);
+    } else {
+      rowMap.set(current.columnName, {
+        oldValue: current.oldValue,
+        newValue: nextValue,
+        dataTypeID: oid,
+      });
+    }
+    if (rowMap.size === 0) next.delete(current.rowKey);
+    else next.set(current.rowKey, rowMap);
+    pending = next;
+    richCell = null;
+  }
 
   let exportMenuOpen = $state(false);
   let exportMenuX = $state(0);
@@ -760,6 +817,17 @@
       </Tip>
     {/if}
 
+    {#if complexCell}
+      <Tip text={t('data.openRichCell')}>
+        <button
+          class="fp-btn soft sm"
+          style="text-transform:uppercase"
+          onclick={() => openRichCellFor(complexCell.rk, complexCell.column, complexCell.value)}
+          aria-label={t('data.openRichCell')}
+        >{complexCell.kind}</button>
+      </Tip>
+    {/if}
+
     {#if isSql}
       <Tip text={erTitle}>
         <button
@@ -956,13 +1024,7 @@
                 {table}
                 {dialect}
                 onDeleteRow={canEdit ? () => void handleDeleteRow(row, rk) : undefined}
-                onOpenRichCell={() => {
-                  richCell = {
-                    columnName: field.name,
-                    columnType: columns.find((column) => column.column_name === field.name)?.data_type ?? '',
-                    value: pendingEdit ? pendingEdit.newValue : row[field.name],
-                  };
-                }}
+                onOpenRichCell={() => openRichCellFor(rk, field.name, pendingEdit ? pendingEdit.newValue : row[field.name])}
               />
             {/each}
           </tr>
@@ -1111,6 +1173,7 @@
   columnName={richCell?.columnName ?? ''}
   columnType={richCell?.columnType ?? ''}
   value={richCell?.value}
-  readonly={true}
+  readonly={richCell?.editable === false}
+  onSave={saveRichCell}
   onClose={() => (richCell = null)}
 />

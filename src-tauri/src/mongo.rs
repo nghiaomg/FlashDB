@@ -1,4 +1,5 @@
 use crate::db::{self, ConnectionConfig, Field, QueryOutput};
+use crate::types::TlsSettings;
 use mongodb::bson::{doc, to_bson, Bson, Document};
 use mongodb::options::{ClientOptions, FindOptions};
 use mongodb::{Client, Database};
@@ -16,11 +17,55 @@ fn driver_error<E: std::fmt::Display>(error: E) -> String {
 pub struct MongoSession {
     client: Client,
     default_database: String,
+    tls_bundle: Option<std::path::PathBuf>,
+}
+
+impl Drop for MongoSession {
+    fn drop(&mut self) {
+        if let Some(path) = self.tls_bundle.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// MongoDB expects a single certificate/key bundle; combine the two PEM files
+/// into a private temporary file that is removed when the session is dropped.
+fn mtls_bundle(tls: &TlsSettings) -> Result<Option<std::path::PathBuf>, String> {
+    if !tls.requires_client_certificate() {
+        return Ok(None);
+    }
+    let cert = std::fs::read(&tls.client_cert_path)
+        .map_err(|_| "client certificate could not be read".to_string())?;
+    let key = std::fs::read(&tls.client_key_path)
+        .map_err(|_| "client key could not be read".to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "flashdb-mongo-mtls-{}-{}.pem",
+        std::process::id(),
+        stamp
+    ));
+    let mut combined = cert;
+    combined.push(b'\n');
+    combined.extend_from_slice(&key);
+    std::fs::write(&path, combined)
+        .map_err(|_| "client certificate bundle could not be written".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(Some(path))
 }
 
 impl MongoSession {
     pub async fn open(config: &ConnectionConfig) -> Result<MongoSession, String> {
-        let uri = mongo_uri(config)?;
+        let tls = TlsSettings::from_config(config);
+        tls.validate()?;
+        let tls_bundle = mtls_bundle(&tls)?;
+        let uri = mongo_uri(config, &tls, tls_bundle.as_deref())?;
         let mut options = ClientOptions::parse(&uri).await.map_err(driver_error)?;
         if options.app_name.is_none() {
             options.app_name = Some("FlashDB".to_string());
@@ -40,6 +85,7 @@ impl MongoSession {
         Ok(MongoSession {
             client,
             default_database,
+            tls_bundle,
         })
     }
 
@@ -425,17 +471,37 @@ fn first_json_key(text: &str) -> Option<String> {
     None
 }
 
-fn mongo_uri(config: &ConnectionConfig) -> Result<String, String> {
+fn mongo_uri(
+    config: &ConnectionConfig,
+    tls: &TlsSettings,
+    bundle: Option<&std::path::Path>,
+) -> Result<String, String> {
     let use_srv = config
         .option("srv")
         .map(|value| value.eq_ignore_ascii_case("true") || value == "1")
         .unwrap_or(false);
     let ssl_enabled = config.tls_policy() != crate::db::TlsPolicy::Disabled;
     // Blocks TLS-downgrade options and percent-encodes all option values.
-    let params = db::sanitize_uri_options(config, ssl_enabled)?
+    let mut params = db::sanitize_uri_options(config, ssl_enabled)?
         .into_iter()
         .filter(|(key, _)| !key.eq_ignore_ascii_case("srv"))
         .collect::<Vec<_>>();
+    if tls.requests_tls()
+        && !params
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("tls"))
+    {
+        params.push(("tls".to_string(), "true".to_string()));
+    }
+    if !tls.ca_cert_path.is_empty() {
+        params.push(("tlsCAFile".to_string(), db::uri_encode(&tls.ca_cert_path)));
+    }
+    if let Some(path) = bundle {
+        params.push((
+            "tlsCertificateKeyFile".to_string(),
+            db::uri_encode(&path.to_string_lossy()),
+        ));
+    }
     let mut uri = String::from(if use_srv {
         "mongodb+srv://"
     } else {
@@ -1073,7 +1139,7 @@ mod tests {
             ssl: Some(crate::db::SslSetting::Bool(true)),
             ..Default::default()
         };
-        let uri = mongo_uri(&config).unwrap();
+        let uri = mongo_uri(&config, &TlsSettings::from_config(&config), None).unwrap();
         assert!(uri.starts_with("mongodb://user:p%40ss@db.local:27017/app?"));
         assert!(uri.contains("tls=true"));
     }
@@ -1087,7 +1153,7 @@ mod tests {
             ssl: Some(crate::db::SslSetting::Bool(true)),
             ..Default::default()
         };
-        let uri = mongo_uri(&config).unwrap();
+        let uri = mongo_uri(&config, &TlsSettings::from_config(&config), None).unwrap();
         assert!(uri.contains("db.local%3Ftls%3Dfalse"));
         assert!(uri.contains("tls=true"));
 
@@ -1095,7 +1161,7 @@ mod tests {
             "tlsAllowInvalidCertificates".to_string(),
             "true".to_string(),
         );
-        assert!(mongo_uri(&config).is_err());
+        assert!(mongo_uri(&config, &TlsSettings::from_config(&config), None).is_err());
     }
 
     #[test]

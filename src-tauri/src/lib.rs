@@ -2,8 +2,11 @@ mod commands;
 mod db;
 mod drivers;
 mod mongo;
+mod native_ops;
 mod redis_driver;
+mod ssh_tunnel;
 mod store;
+mod types;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,6 +18,8 @@ pub struct AppState {
     /// In-flight query cancel senders keyed by connection id: (generation, sender).
     pub cancellations: tokio::sync::Mutex<HashMap<String, (u64, tokio::sync::oneshot::Sender<()>)>>,
     pub cancel_seq: std::sync::atomic::AtomicU64,
+    /// In-flight queries tracked by query id, independent of connection-level cancellation.
+    pub active_queries: Arc<native_ops::ActiveQueryRegistry>,
 }
 
 /// Only local application origins may be navigated to. External origins are blocked so a
@@ -56,6 +61,7 @@ pub fn run() {
                 conns: Default::default(),
                 cancellations: Default::default(),
                 cancel_seq: Default::default(),
+                active_queries: Arc::new(native_ops::ActiveQueryRegistry::new()),
             });
 
             if let Some(window) = app.get_webview_window("main") {
@@ -93,6 +99,15 @@ pub fn run() {
             commands::query_run_batch,
             commands::query_transaction,
             commands::query_cancel,
+            commands::run_native_db_cli,
+            commands::register_running_query,
+            commands::cancel_running_query,
+            commands::list_running_queries,
+            commands::upsert_scheduled_task,
+            commands::list_scheduled_tasks,
+            commands::list_due_scheduled_tasks,
+            commands::mark_scheduled_task_run,
+            commands::remove_scheduled_task,
             commands::schema_databases,
             commands::schema_schemas,
             commands::schema_tables,

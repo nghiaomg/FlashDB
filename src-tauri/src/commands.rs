@@ -1,5 +1,6 @@
 use crate::db::{ConnectionConfig, QueryOutput};
 use crate::drivers::Conn;
+use crate::native_ops::{self, CliResult, NativeCliRequest, ScheduledTask};
 use crate::AppState;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -225,10 +226,7 @@ pub async fn connection_connect(state: State<'_, AppState>, id: String) -> Resul
         let old = connections.insert(id.clone(), Arc::new(conn));
         drop(old);
     }
-    state
-        .store
-        .set("activeConnectionId", json!(id.clone()))
-        .map_err(|error| error)?;
+    state.store.set("activeConnectionId", json!(id.clone()))?;
     Ok(json!({ "ok": true, "serverVersion": version }))
 }
 
@@ -237,10 +235,7 @@ pub async fn connection_disconnect(state: State<'_, AppState>, id: String) -> Re
     let removed = state.conns.lock().await.remove(&id);
     drop(removed);
     if state.store.get("activeConnectionId").as_str() == Some(id.as_str()) {
-        state
-            .store
-            .set("activeConnectionId", Value::Null)
-            .map_err(|error| error)?;
+        state.store.set("activeConnectionId", Value::Null)?;
     }
     Ok(true)
 }
@@ -403,6 +398,71 @@ pub async fn query_cancel(
     connection_id: Option<String>,
 ) -> Result<bool, String> {
     Ok(query_cancel_from_state(&state, connection_id).await)
+}
+
+#[tauri::command]
+pub async fn run_native_db_cli(request: NativeCliRequest) -> Result<CliResult, String> {
+    native_ops::run_native_db_cli(request).await
+}
+
+#[tauri::command]
+pub async fn register_running_query(
+    state: State<'_, AppState>,
+    query_id: String,
+    connection_id: String,
+    backend_pid: Option<i32>,
+) -> Result<bool, String> {
+    state
+        .active_queries
+        .register(query_id, connection_id, backend_pid)
+        .await?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn cancel_running_query(
+    state: State<'_, AppState>,
+    query_id: String,
+) -> Result<bool, String> {
+    Ok(state.active_queries.cancel(&query_id).await)
+}
+
+#[tauri::command]
+pub async fn list_running_queries(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    Ok(state.active_queries.ids().await)
+}
+
+#[tauri::command]
+pub fn upsert_scheduled_task(
+    state: State<'_, AppState>,
+    task: ScheduledTask,
+) -> Result<bool, String> {
+    native_ops::upsert_scheduled_task(&state.store, task)?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn list_scheduled_tasks(state: State<'_, AppState>) -> Vec<ScheduledTask> {
+    native_ops::list_scheduled_tasks(&state.store)
+}
+
+#[tauri::command]
+pub fn list_due_scheduled_tasks(state: State<'_, AppState>, now_ms: i64) -> Vec<ScheduledTask> {
+    native_ops::due_scheduled_tasks(&state.store, now_ms)
+}
+
+#[tauri::command]
+pub fn mark_scheduled_task_run(
+    state: State<'_, AppState>,
+    id: String,
+    now_ms: i64,
+) -> Result<bool, String> {
+    native_ops::mark_task_run(&state.store, &id, now_ms)
+}
+
+#[tauri::command]
+pub fn remove_scheduled_task(state: State<'_, AppState>, id: String) -> Result<bool, String> {
+    native_ops::remove_scheduled_task(&state.store, &id)
 }
 
 #[tauri::command]
@@ -696,6 +756,7 @@ mod tests {
                 conns: Default::default(),
                 cancellations: Default::default(),
                 cancel_seq: Default::default(),
+                active_queries: Arc::new(crate::native_ops::ActiveQueryRegistry::new()),
             },
             path,
         )
@@ -823,7 +884,7 @@ mod tests {
 
     #[tokio::test]
     async fn store_set_propagates_disk_errors_through_command_layer() {
-        let (state, path) = test_state("cmd-write-error");
+        let (_state, path) = test_state("cmd-write-error");
         std::fs::write(&path, "blocker").expect("blocker fixture");
         let store = Store::open(path.join("flashdb.json")).expect("test store");
         let error_state = AppState {
@@ -831,6 +892,7 @@ mod tests {
             conns: Default::default(),
             cancellations: Default::default(),
             cancel_seq: Default::default(),
+            active_queries: Arc::new(crate::native_ops::ActiveQueryRegistry::new()),
         };
         let result = store_set_on_state(&error_state, "preferences.theme", json!("dark"));
         assert!(

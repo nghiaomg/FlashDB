@@ -6,3 +6,4 @@ src/version.ts
 .build-count
 *.log
 .DS_Store
+tmp/

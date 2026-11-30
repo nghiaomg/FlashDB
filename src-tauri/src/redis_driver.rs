@@ -1,6 +1,7 @@
 use crate::db::{self, ConnectionConfig, Field, QueryOutput};
+use crate::types::TlsSettings;
 use redis::aio::ConnectionManager;
-use redis::{cmd, Value as RedisValue};
+use redis::{cmd, ClientTlsConfig, TlsCertificates, Value as RedisValue};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -22,8 +23,39 @@ pub struct RedisSession {
 
 impl RedisSession {
     pub async fn open(config: &ConnectionConfig) -> Result<RedisSession, String> {
+        let tls = TlsSettings::from_config(config);
+        tls.validate()?;
         let url = redis_url(config)?;
-        let client = redis::Client::open(url).map_err(driver_error)?;
+        let client = if tls.ca_cert_path.is_empty() && !tls.requires_client_certificate() {
+            redis::Client::open(url).map_err(driver_error)?
+        } else {
+            let root_cert = if tls.ca_cert_path.is_empty() {
+                None
+            } else {
+                Some(
+                    std::fs::read(&tls.ca_cert_path)
+                        .map_err(|_| "CA certificate could not be read".to_string())?,
+                )
+            };
+            let client_tls = if tls.requires_client_certificate() {
+                Some(ClientTlsConfig {
+                    client_cert: std::fs::read(&tls.client_cert_path)
+                        .map_err(|_| "client certificate could not be read".to_string())?,
+                    client_key: std::fs::read(&tls.client_key_path)
+                        .map_err(|_| "client key could not be read".to_string())?,
+                })
+            } else {
+                None
+            };
+            redis::Client::build_with_tls(
+                url,
+                TlsCertificates {
+                    client_tls,
+                    root_cert,
+                },
+            )
+            .map_err(driver_error)?
+        };
         let timeout = Duration::from_millis(config.connection_timeout_millis.unwrap_or(5000));
         let conn = tokio::time::timeout(timeout, ConnectionManager::new(client))
             .await

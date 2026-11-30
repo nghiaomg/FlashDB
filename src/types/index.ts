@@ -19,6 +19,18 @@ export interface ConnectionConfig {
   connectionTimeoutMillis?: number;
   statementTimeout?: number;
   options?: Record<string, string>;
+  sshEnabled?: boolean;
+  sshHost?: string;
+  sshPort?: number;
+  sshUser?: string;
+  sshAuthMethod?: string;
+  sshPassword?: string;
+  sshPrivateKeyPath?: string;
+  sshPassphrase?: string;
+  sslMode?: string;
+  caCertPath?: string;
+  clientCertPath?: string;
+  clientKeyPath?: string;
 }
 
 export interface QueryField {

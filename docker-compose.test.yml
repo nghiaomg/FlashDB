@@ -1,0 +1,64 @@
+name: flashdb-integration-test
+
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: flashdb
+      POSTGRES_PASSWORD: flashdb
+      POSTGRES_DB: flashdb_test
+    ports:
+      - "55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U flashdb -d flashdb_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: flashdb
+      MYSQL_DATABASE: flashdb_test
+      MYSQL_USER: flashdb
+      MYSQL_PASSWORD: flashdb
+    ports:
+      - "33306:3306"
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pflashdb"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mongo:
+    image: mongo:8
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: flashdb
+      MONGO_INITDB_ROOT_PASSWORD: flashdb
+      MONGO_INITDB_DATABASE: flashdb_test
+    ports:
+      - "27117:27017"
+    tmpfs:
+      - /data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7.4
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "16379:6379"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

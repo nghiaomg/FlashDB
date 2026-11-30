@@ -14,6 +14,7 @@
     "build": "tsx scripts/generate-version.ts && npm run i18n:check && npm run check && vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "i18n:check": "tsx scripts/i18n-check.ts",
+    "test:engines": "tsx scripts/test-engines.ts",
     "preview": "vite preview",
     "version": "tsx scripts/generate-version.ts",
     "tauri": "tauri",

@@ -38,6 +38,18 @@
     color: undefined,
     connectionTimeoutMillis: 5000,
     statementTimeout: 30000,
+    sshEnabled: false,
+    sshHost: '',
+    sshPort: 22,
+    sshUser: '',
+    sshAuthMethod: 'password',
+    sshPassword: '',
+    sshPrivateKeyPath: '',
+    sshPassphrase: '',
+    sslMode: 'disable',
+    caCertPath: '',
+    clientCertPath: '',
+    clientKeyPath: '',
   };
 
   function makeId() {
@@ -425,6 +437,70 @@
                   (form.connectionTimeoutMillis = parseInt(event.currentTarget.value, 10) || 5000)}
               />
             </div>
+          </div>
+
+          <label class="fp-conn-sec" title="SSH">
+            <input type="checkbox" bind:checked={form.sshEnabled} />
+            <span>SSH</span>
+          </label>
+          {#if form.sshEnabled}
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <label class="fp-field">
+                <span>{t('connectionDialog.host')}</span>
+                <input class="fp-input" bind:value={form.sshHost} />
+              </label>
+              <label class="fp-field">
+                <span>{t('connectionDialog.port')}</span>
+                <input class="fp-input" type="number" bind:value={form.sshPort} />
+              </label>
+              <label class="fp-field">
+                <span>{t('connectionDialog.user')}</span>
+                <input class="fp-input" bind:value={form.sshUser} />
+              </label>
+              <label class="fp-field">
+                <span>{t('common.type')}</span>
+                <select class="fp-select" bind:value={form.sshAuthMethod}>
+                  <option value="password">{t('connectionDialog.password')}</option>
+                  <option value="key">KEY</option>
+                </select>
+              </label>
+              <label class="fp-field">
+                <span>{t('connectionDialog.password')}</span>
+                <input class="fp-input" type="password" bind:value={form.sshPassword} />
+              </label>
+              <label class="fp-field">
+                <span>KEY</span>
+                <input class="fp-input" bind:value={form.sshPrivateKeyPath} />
+              </label>
+              <label class="fp-field">
+                <span>KEY</span>
+                <input class="fp-input" type="password" bind:value={form.sshPassphrase} />
+              </label>
+            </div>
+          {/if}
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+            <label class="fp-field">
+              <span>TLS</span>
+              <select class="fp-select" bind:value={form.sslMode}>
+                <option value="disable">{t('connectionDialog.sslDisabled')}</option>
+                <option value="require">{t('connectionDialog.sslRequire')}</option>
+                <option value="verify-ca">CA</option>
+                <option value="verify-full">mTLS</option>
+              </select>
+            </label>
+            <label class="fp-field">
+              <span>CA</span>
+              <input class="fp-input" bind:value={form.caCertPath} />
+            </label>
+            <label class="fp-field">
+              <span>mTLS</span>
+              <input class="fp-input" bind:value={form.clientCertPath} />
+            </label>
+            <label class="fp-field">
+              <span>mTLS</span>
+              <input class="fp-input" type="password" bind:value={form.clientKeyPath} />
+            </label>
           </div>
         {:else}
           <div class="fp-field" style="width:180px">

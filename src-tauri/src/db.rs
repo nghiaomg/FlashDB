@@ -87,6 +87,38 @@ pub struct ConnectionConfig {
     pub statement_timeout: Option<u64>,
     #[serde(default)]
     pub options: BTreeMap<String, String>,
+
+    // SSH bastion (all optional for backward compatibility with existing profiles).
+    #[serde(default)]
+    pub ssh_enabled: bool,
+    #[serde(default)]
+    pub ssh_host: String,
+    #[serde(default = "default_ssh_port")]
+    pub ssh_port: u16,
+    #[serde(default)]
+    pub ssh_user: String,
+    #[serde(default)]
+    pub ssh_auth_method: String,
+    #[serde(default)]
+    pub ssh_password: String,
+    #[serde(default)]
+    pub ssh_private_key_path: String,
+    #[serde(default)]
+    pub ssh_passphrase: String,
+
+    // TLS / mutual TLS certificate paths.
+    #[serde(default)]
+    pub ssl_mode: String,
+    #[serde(default)]
+    pub ca_cert_path: String,
+    #[serde(default)]
+    pub client_cert_path: String,
+    #[serde(default)]
+    pub client_key_path: String,
+}
+
+fn default_ssh_port() -> u16 {
+    22
 }
 
 /// Deliberately manual: derived `Debug` would print `password` in logs/panics.
@@ -110,7 +142,27 @@ impl fmt::Debug for ConnectionConfig {
             .field("connectionTimeoutMillis", &self.connection_timeout_millis)
             .field("statementTimeout", &self.statement_timeout)
             .field("options", &self.options)
+            .field("sshEnabled", &self.ssh_enabled)
+            .field("sshHost", &self.ssh_host)
+            .field("sshPort", &self.ssh_port)
+            .field("sshUser", &self.ssh_user)
+            .field("sshAuthMethod", &self.ssh_auth_method)
+            .field("sshPassword", &secret(&self.ssh_password))
+            .field("sshPrivateKeyPath", &self.ssh_private_key_path)
+            .field("sshPassphrase", &secret(&self.ssh_passphrase))
+            .field("sslMode", &self.ssl_mode)
+            .field("caCertPath", &self.ca_cert_path)
+            .field("clientCertPath", &self.client_cert_path)
+            .field("clientKeyPath", &self.client_key_path)
             .finish()
+    }
+}
+
+fn secret(value: &str) -> &'static str {
+    if value.is_empty() {
+        ""
+    } else {
+        "[REDACTED]"
     }
 }
 
@@ -172,6 +224,18 @@ impl Default for ConnectionConfig {
             connection_timeout_millis: None,
             statement_timeout: None,
             options: BTreeMap::new(),
+            ssh_enabled: false,
+            ssh_host: String::new(),
+            ssh_port: 22,
+            ssh_user: String::new(),
+            ssh_auth_method: String::new(),
+            ssh_password: String::new(),
+            ssh_private_key_path: String::new(),
+            ssh_passphrase: String::new(),
+            ssl_mode: String::new(),
+            ca_cert_path: String::new(),
+            client_cert_path: String::new(),
+            client_key_path: String::new(),
         }
     }
 }
