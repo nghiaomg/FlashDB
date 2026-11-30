@@ -2,7 +2,7 @@
   import Dialog from './ui/Dialog.svelte';
   import Icon from './Icon.svelte';
   import Tip from './ui/Tip.svelte';
-  import { bridge } from '@/lib/bridge';
+  import { bridge, type NativeScheduledTask } from '@/lib/bridge';
   import { t } from '@/lib/i18n';
   import {
     buildScheduledBackupQuery,
@@ -72,7 +72,93 @@
     })
   );
 
-  function addTask(): void {
+  let persistError = $state('');
+  let loaded = $state(false);
+
+  interface PersistedPayload {
+    sql: string;
+    connectionId: string;
+    alertRule?: ScheduledTask['alertRule'];
+  }
+
+  function decodePayload(payload: string): PersistedPayload {
+    try {
+      const parsed: unknown = JSON.parse(payload);
+      if (parsed && typeof parsed === 'object') {
+        const record = parsed as Record<string, unknown>;
+        return {
+          sql: typeof record.sql === 'string' ? record.sql : payload,
+          connectionId: typeof record.connectionId === 'string' ? record.connectionId : connectionId,
+          alertRule: record.alertRule as ScheduledTask['alertRule'],
+        };
+      }
+    } catch {
+      // Plain SQL payloads from older sessions remain valid.
+    }
+    return { sql: payload, connectionId };
+  }
+
+  function toNative(task: ScheduledTask): NativeScheduledTask {
+    const payload: PersistedPayload = {
+      sql: task.sql,
+      connectionId: task.connectionId,
+      alertRule: task.alertRule,
+    };
+    return {
+      id: task.id,
+      name: task.name,
+      payload: JSON.stringify(payload),
+      dueAtMs: task.nextRunAt ? Date.parse(task.nextRunAt) : Date.now() + task.intervalSeconds * 1000,
+      intervalMs: task.intervalSeconds * 1000,
+      enabled: task.enabled,
+      lastRunMs: task.lastRunAt ? Date.parse(task.lastRunAt) : null,
+    };
+  }
+
+  function fromNative(native: NativeScheduledTask): ScheduledTask {
+    const decoded = decodePayload(native.payload);
+    return {
+      id: native.id,
+      name: native.name,
+      connectionId: decoded.connectionId || connectionId,
+      sql: decoded.sql,
+      intervalSeconds: Math.max(5, Math.round((native.intervalMs ?? 300_000) / 1000)),
+      enabled: native.enabled ?? true,
+      alertRule: decoded.alertRule,
+      lastRunAt: native.lastRunMs ? new Date(native.lastRunMs).toISOString() : undefined,
+      nextRunAt: new Date(native.dueAtMs).toISOString(),
+    };
+  }
+
+  async function loadTasks(): Promise<void> {
+    if (loaded) return;
+    loaded = true;
+    persistError = '';
+    try {
+      const stored = await bridge.scheduler.list();
+      tasks = stored.map(fromNative);
+    } catch (error) {
+      persistError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  $effect(() => {
+    if (open) void loadTasks();
+    if (!open) loaded = false;
+  });
+
+  async function persist(task: ScheduledTask): Promise<boolean> {
+    try {
+      const ok = await bridge.scheduler.upsert(toNative(task));
+      if (!ok) persistError = 'persist failed';
+      return ok;
+    } catch (error) {
+      persistError = error instanceof Error ? error.message : String(error);
+      return false;
+    }
+  }
+
+  async function addTask(): Promise<void> {
     if (!taskName.trim() || !taskSql.trim()) return;
     const now = Date.now();
     const task: ScheduledTask = {
@@ -84,12 +170,13 @@
       enabled: true,
       nextRunAt: computeNextRunAt(null, taskInterval, now),
     };
+    if (!(await persist(task))) return;
     tasks = [...tasks, task];
     taskName = '';
   }
 
-  function toggleTask(id: string): void {
-    tasks = tasks.map((task) =>
+  async function toggleTask(id: string): Promise<void> {
+    const next = tasks.map((task) =>
       task.id === id
         ? {
             ...task,
@@ -100,26 +187,44 @@
           }
         : task
     );
+    const updated = next.find((task) => task.id === id);
+    if (updated && (await persist(updated))) tasks = next;
+  }
+
+  async function removeTask(id: string): Promise<void> {
+    try {
+      const ok = await bridge.scheduler.remove(id);
+      if (!ok) {
+        persistError = 'remove failed';
+        return;
+      }
+      tasks = tasks.filter((task) => task.id !== id);
+    } catch (error) {
+      persistError = error instanceof Error ? error.message : String(error);
+    }
+  }
+
+  async function markTaskRun(task: ScheduledTask, resultOk: boolean): Promise<void> {
+    const now = new Date().toISOString();
+    const updated: ScheduledTask = {
+      ...task,
+      lastRunAt: now,
+      nextRunAt: computeNextRunAt(now, task.intervalSeconds),
+      lastStatus: resultOk ? 'ok' : 'err',
+    };
+    tasks = tasks.map((item) => (item.id === task.id ? updated : item));
+    await persist(updated);
   }
 
   async function runTask(task: ScheduledTask): Promise<void> {
     if (!connectionId) return;
     const result = await bridge.query.run(connectionId, task.sql);
-    const now = new Date().toISOString();
-    tasks = tasks.map((item) =>
-      item.id === task.id
-        ? { ...item, lastRunAt: now, nextRunAt: computeNextRunAt(now, item.intervalSeconds), lastStatus: result.ok ? 'ok' : 'err' }
-        : item
-    );
+    await markTaskRun(task, result.ok);
     if (task.alertRule) {
-      const verdict = evaluateAlertRule(task.alertRule, result.ok ? result.rows : [], result.ok ? result.fields.map((f) => f.name) : []);
+      const verdict = evaluateAlertRule(task.alertRule, result.ok ? result.rows : [], result.ok ? result.fields.map((field) => field.name) : []);
       if (verdict.triggered) {
         events = [
-          {
-            id: `event-${Date.now().toString(36)}`,
-            taskId: task.id,
-            reasonCode: verdict.reasonCode,
-          },
+          { id: `event-${Date.now().toString(36)}`, taskId: task.id, reasonCode: verdict.reasonCode },
           ...events,
         ];
       }
@@ -180,16 +285,22 @@
         </select>
         <input class="fp-input sm" bind:value={alertColumn} />
         <input class="fp-input sm" bind:value={alertValue} />
-        <button class="fp-btn sm solid" onclick={addTask}>{t('common.saveChanges')}</button>
+        <button class="fp-btn sm solid" onclick={() => void addTask()}>{t('common.saveChanges')}</button>
         <span class="fp-result-meta">Cron {snapshotQuery()}</span>
       </div>
+      {#if persistError}<div class="fp-error">{persistError}</div>{/if}
       {#each tasks as task (task.id)}
         <div style="display:flex;gap:6px;align-items:center;border-bottom:1px solid var(--gray-a4);padding:4px 0">
           <span style="flex:1">{task.name} | {task.intervalSeconds}</span>
           <span class="fp-result-meta">{task.lastStatus ?? ''}</span>
-          <button class="fp-btn sm soft" onclick={() => toggleTask(task.id)}>{task.enabled ? 'no' : 'yes'}</button>
+          <button class="fp-btn sm soft" onclick={() => void toggleTask(task.id)}>{task.enabled ? 'no' : 'yes'}</button>
+          <Tip text={t('common.clear')}>
+            <button class="fp-icon-btn sm danger" onclick={() => void removeTask(task.id)} aria-label={t('common.clear')}>
+              <Icon name="trash" size={12} />
+            </button>
+          </Tip>
           <Tip text={t('common.refresh')}>
-            <button class="fp-icon-btn sm" onclick={() => runTask(task)} aria-label={t('common.refresh')}>
+            <button class="fp-icon-btn sm" onclick={() => void runTask(task)} aria-label={t('common.refresh')}>
               <Icon name="play" size={12} />
             </button>
           </Tip>

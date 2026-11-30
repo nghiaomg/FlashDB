@@ -35,6 +35,33 @@
   import { t, tp, te } from '@/lib/i18n';
   import type { ColumnInfo, QueryField, TableTabState } from '@/types';
 
+  type ActiveResultPayload = {
+    columns: string[];
+    rows: Record<string, unknown>[];
+    connectionId: string;
+    sql: string;
+    executedAt: number;
+    sourceLabel?: string;
+  };
+  type ActiveResultSlot = {
+    set?: (payload: ActiveResultPayload) => void;
+    value?: ActiveResultPayload;
+    current?: ActiveResultPayload;
+  };
+  type ActiveResultModule = {
+    activeResult?: ActiveResultSlot;
+    activeResultState?: ActiveResultSlot;
+    setActiveResult?: (payload: ActiveResultPayload) => void;
+    publishActiveResult?: (payload: ActiveResultPayload) => void;
+  };
+
+  // The shared store is created in M64. Load it lazily so this component stays
+  // type-safe whether or not the module has landed yet.
+  const activeResultLoaders = import.meta.glob<ActiveResultModule>(
+    '/src/lib/stores/activeResult.svelte.ts'
+  );
+  const ACTIVE_RESULT_PATH = '/src/lib/stores/activeResult.svelte.ts';
+
   let {
     connectionId,
     schema,
@@ -403,6 +430,42 @@
     return () => clearTimeout(timer);
   });
 
+  async function publishActiveResult(
+    columnNames: string[],
+    resultRows: Record<string, unknown>[]
+  ): Promise<void> {
+    const loader = activeResultLoaders[ACTIVE_RESULT_PATH];
+    if (!loader) return;
+    const sourceSql = isSql
+      ? `SELECT * FROM ${dialect.quoteQualified(schema, table)} LIMIT ${resultRows.length}`
+      : `${table}.find()`;
+    const payload: ActiveResultPayload = {
+      columns: columnNames,
+      rows: resultRows,
+      connectionId,
+      sql: sourceSql,
+      executedAt: Date.now(),
+      sourceLabel: table,
+    };
+    try {
+      const module = await loader();
+      if (module.setActiveResult) {
+        module.setActiveResult(payload);
+      } else if (module.publishActiveResult) {
+        module.publishActiveResult(payload);
+      } else {
+        const slot = module.activeResult ?? module.activeResultState;
+        if (slot?.set) slot.set(payload);
+        else if (slot) {
+          slot.value = payload;
+          slot.current = payload;
+        }
+      }
+    } catch {
+      // The shared result store is optional tooling; browsing must still work.
+    }
+  }
+
   async function load() {
     const token = ++requestSeq;
     loading = true;
@@ -478,6 +541,10 @@
       columns = freshColumns;
       fields = previewRes.fields;
       rows = previewRes.rows;
+      void publishActiveResult(
+        previewRes.fields.map((field) => field.name),
+        previewRes.rows
+      );
       if (countRes.ok) total = countRes.total ?? null;
     } catch (err) {
       if (token === requestSeq) error = errorMessage(err);

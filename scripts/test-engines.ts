@@ -7,6 +7,9 @@ async function main(): Promise<void> {
 
   const loadModule = (path: string): Promise<Record<string, unknown>> => import(path);
 
+  const bridge = await loadModule('../src/lib/bridge');
+
+
   const qg = await import('../src/lib/queryGuard');
   const seed = (await loadModule('../src/lib/seedGenerator')) as unknown as {
     generateSeedRows: (cols: { name: string; dataType: string }[], count: number, value: number) => Record<string, unknown>[];
@@ -284,6 +287,51 @@ async function main(): Promise<void> {
     const masked = masking.detectSensitiveColumns(['email', 'password']);
     eq(masked.email, 'email', 'pii email');
     eq(masked.password, 'credential', 'pii credential');
+  });
+
+  group('[M65] native ops bridge contract', () => {
+    const bridgeMod = bridge as {
+      NATIVE_COMMAND_NAMES: readonly string[];
+      buildNativeCliPayload: (request: { binary: string; args?: string[]; env?: Record<string, string>; timeoutMs?: number; password?: string }) => Record<string, unknown>;
+      buildScheduledTaskPayload: (task: { id: string; name: string; payload: string; dueAtMs: number; intervalMs?: number | null; enabled?: boolean; lastRunMs?: number | null }) => Record<string, unknown>;
+      bridge: {
+        native: Record<string, unknown>;
+        scheduler: Record<string, unknown>;
+        query: Record<string, unknown>;
+      };
+    };
+    eq(bridgeMod.NATIVE_COMMAND_NAMES.length, 9, 'nine native commands');
+    ok(bridgeMod.NATIVE_COMMAND_NAMES.includes('run_native_db_cli'), 'cli command name');
+    ok(bridgeMod.NATIVE_COMMAND_NAMES.includes('register_running_query'), 'register command name');
+    ok(bridgeMod.NATIVE_COMMAND_NAMES.includes('cancel_running_query'), 'cancel command name');
+    ok(bridgeMod.NATIVE_COMMAND_NAMES.includes('list_running_queries'), 'list command name');
+    ok(bridgeMod.NATIVE_COMMAND_NAMES.includes('upsert_scheduled_task'), 'upsert command name');
+    ok(bridgeMod.NATIVE_COMMAND_NAMES.includes('list_due_scheduled_tasks'), 'due command name');
+    ok(bridgeMod.NATIVE_COMMAND_NAMES.includes('mark_scheduled_task_run'), 'mark command name');
+    ok(bridgeMod.NATIVE_COMMAND_NAMES.includes('remove_scheduled_task'), 'remove command name');
+    const cli = bridgeMod.buildNativeCliPayload({ binary: 'pg_dump', args: ['-f', 'x'], timeoutMs: 1000, password: 'p' });
+    eq(cli.binary, 'pg_dump', 'cli binary');
+    eq(cli.timeout_ms, 1000, 'cli timeout snake case');
+    eq(cli.password, 'p', 'cli password payload');
+    ok(Array.isArray(cli.args), 'cli args array');
+    ok(typeof cli.env === 'object' && cli.env !== null, 'cli env object');
+    const minimal = bridgeMod.buildNativeCliPayload({ binary: 'duckdb' });
+    ok(!('password' in minimal), 'no password key when absent');
+    ok(!('timeout_ms' in minimal), 'no timeout key when absent');
+    const task = bridgeMod.buildScheduledTaskPayload({ id: 't', name: 'n', payload: 'SELECT 1', dueAtMs: 5, intervalMs: 10, lastRunMs: 4 });
+    eq(task.due_at_ms, 5, 'task due snake case');
+    eq(task.interval_ms, 10, 'task interval snake case');
+    eq(task.last_run_ms, 4, 'task last run snake case');
+    const minimalTask = bridgeMod.buildScheduledTaskPayload({ id: 't', name: 'n', payload: '', dueAtMs: 1 });
+    ok(!('interval_ms' in minimalTask), 'no interval when absent');
+    ok(typeof bridgeMod.bridge.native.runDbCli === 'function', 'native wrapper present');
+    ok(typeof bridgeMod.bridge.query.registerRunning === 'function', 'register wrapper present');
+    ok(typeof bridgeMod.bridge.query.cancelRunning === 'function', 'cancel wrapper present');
+    ok(typeof bridgeMod.bridge.query.listRunning === 'function', 'list wrapper present');
+    ok(typeof bridgeMod.bridge.scheduler.upsert === 'function', 'scheduler upsert present');
+    ok(typeof bridgeMod.bridge.scheduler.listDue === 'function', 'scheduler due present');
+    ok(typeof bridgeMod.bridge.scheduler.markRun === 'function', 'scheduler mark present');
+    ok(typeof bridgeMod.bridge.scheduler.remove === 'function', 'scheduler remove present');
   });
 
   console.log('ALL ENGINE SUITES PASSED: ' + total + ' assertions across ' + groups.length + ' modules');

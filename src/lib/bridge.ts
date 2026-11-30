@@ -171,6 +171,69 @@ function downloadInBrowser(fileName: string, content: string, mimeType: string):
   }, 0);
 }
 
+export interface NativeCliRequest {
+  binary: string;
+  args?: string[];
+  env?: Record<string, string>;
+  timeoutMs?: number;
+  password?: string;
+}
+
+export interface CliResult {
+  ok: boolean;
+  exitCode?: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export interface NativeScheduledTask {
+  id: string;
+  name: string;
+  payload: string;
+  dueAtMs: number;
+  intervalMs?: number | null;
+  enabled?: boolean;
+  lastRunMs?: number | null;
+}
+
+export const NATIVE_COMMAND_NAMES = [
+  'run_native_db_cli',
+  'register_running_query',
+  'cancel_running_query',
+  'list_running_queries',
+  'upsert_scheduled_task',
+  'list_scheduled_tasks',
+  'list_due_scheduled_tasks',
+  'mark_scheduled_task_run',
+  'remove_scheduled_task',
+] as const;
+
+/** Build the snake_case IPC payload for `run_native_db_cli`. */
+export function buildNativeCliPayload(request: NativeCliRequest): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    binary: request.binary,
+    args: request.args ?? [],
+    env: request.env ?? {},
+  };
+  if (request.timeoutMs !== undefined) payload.timeout_ms = request.timeoutMs;
+  if (request.password !== undefined) payload.password = request.password;
+  return payload;
+}
+
+/** Build the snake_case IPC payload for a persistent scheduled task. */
+export function buildScheduledTaskPayload(task: NativeScheduledTask): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    id: task.id,
+    name: task.name,
+    payload: task.payload,
+    due_at_ms: task.dueAtMs,
+  };
+  if (task.intervalMs !== undefined) payload.interval_ms = task.intervalMs;
+  if (task.enabled !== undefined) payload.enabled = task.enabled;
+  if (task.lastRunMs !== undefined) payload.last_run_ms = task.lastRunMs;
+  return payload;
+}
+
 export const bridge = {
   store: {
     get: (key: string): Promise<any> =>
@@ -256,6 +319,24 @@ export const bridge = {
         : Promise.resolve(false);
       return track(request, { action: 'cancel', level: 'query', startedAt, connectionId });
     },
+    registerRunning: (
+      queryId: string,
+      connectionId: string,
+      backendPid?: number
+    ): Promise<boolean> => {
+      if (!isDesktop) return Promise.resolve(false);
+      return call<boolean>('register_running_query', {
+        query_id: queryId,
+        connection_id: connectionId,
+        backend_pid: backendPid ?? null,
+      });
+    },
+    cancelRunning: (queryId: string): Promise<boolean> => {
+      if (!isDesktop) return Promise.resolve(false);
+      return call<boolean>('cancel_running_query', { query_id: queryId });
+    },
+    listRunning: (): Promise<string[]> =>
+      isDesktop ? call('list_running_queries') : Promise.resolve([]),
     explain: (connectionId: string, sql: string): Promise<{ ok: boolean; plan?: unknown; error?: string }> =>
       isDesktop ? call('query_explain', { connectionId, sql }) : Promise.reject(new Error(backendMessages.desktopOnly)),
     runBatch: (connectionId: string, statements: string[]): Promise<BatchResult> => {
@@ -361,6 +442,32 @@ export const bridge = {
     ): Promise<{ ok: boolean; total?: number; error?: string }> =>
       isDesktop
         ? call('schema_count', { connectionId, schema, table, whereClause: where, joinClause })
+        : Promise.reject(new Error(backendMessages.desktopOnly)),
+  },
+
+  native: {
+    runDbCli: (request: NativeCliRequest): Promise<CliResult> =>
+      isDesktop
+        ? call<CliResult>('run_native_db_cli', buildNativeCliPayload(request))
+        : Promise.reject(new Error(backendMessages.desktopOnly)),
+  },
+
+  scheduler: {
+    upsert: (task: NativeScheduledTask): Promise<boolean> =>
+      isDesktop
+        ? call<boolean>('upsert_scheduled_task', buildScheduledTaskPayload(task))
+        : Promise.reject(new Error(backendMessages.desktopOnly)),
+    list: (): Promise<NativeScheduledTask[]> =>
+      isDesktop ? call('list_scheduled_tasks') : Promise.resolve([]),
+    listDue: (nowMs: number): Promise<NativeScheduledTask[]> =>
+      isDesktop ? call('list_due_scheduled_tasks', { now_ms: nowMs }) : Promise.resolve([]),
+    markRun: (id: string, nowMs: number): Promise<boolean> =>
+      isDesktop
+        ? call<boolean>('mark_scheduled_task_run', { id, now_ms: nowMs })
+        : Promise.reject(new Error(backendMessages.desktopOnly)),
+    remove: (id: string): Promise<boolean> =>
+      isDesktop
+        ? call<boolean>('remove_scheduled_task', { id })
         : Promise.reject(new Error(backendMessages.desktopOnly)),
   },
 

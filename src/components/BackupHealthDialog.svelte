@@ -1,6 +1,7 @@
 <script lang="ts">
   import Dialog from './ui/Dialog.svelte';
-  import { bridge } from '@/lib/bridge';
+  import { bridge, type CliResult, type NativeCliRequest } from '@/lib/bridge';
+  import { connectionsState } from '@/stores/connections.svelte';
   import { dialectFor, type SqlDialect } from '@/lib/dialect';
   import { t, tp, te } from '@/lib/i18n';
   import type { QueryResult } from '@/types';
@@ -79,6 +80,72 @@
 
   let probeResult = $state<QueryResult | null>(null);
   let busy = $state(false);
+  let cliResult = $state<CliResult | null>(null);
+  let cliError = $state('');
+  let cliRunning = $state(false);
+  let cliMode = $state<'dump' | 'restore'>('dump');
+  let dumpPath = $state('backup.dump');
+
+  const CLI_LABEL = 'cli'.toUpperCase();
+  const STDOUT_LABEL = 'stdout'.toUpperCase();
+  const STDERR_LABEL = 'stderr'.toUpperCase();
+  const EXIT_LABEL = 'exit'.toUpperCase();
+  const LONG_FLAG = '--';
+
+  function nativeRequest(): NativeCliRequest | null {
+    const config = connectionsState.items.find((item) => item.id === connectionId);
+    const host = config?.host || 'localhost';
+    const port = config?.port || 5432;
+    const user = config?.user || 'postgres';
+    const target = dbName || database || config?.database || 'postgres';
+    if (engineId === 'postgres') {
+      return {
+        binary: cliMode === 'restore' ? 'pg_restore' : 'pg_dump',
+        args: ['-h', host, '-p', String(port), '-U', user, '-d', target, '-f', dumpPath],
+        password: config?.password || undefined,
+        timeoutMs: 30_000,
+      };
+    }
+    if (engineId === 'mysql') {
+      if (cliMode === 'restore') return null;
+      return {
+        binary: 'mysqldump',
+        args: ['-h', host, '-P', String(port), '-u', user, '-r', dumpPath, target],
+        password: config?.password || undefined,
+        timeoutMs: 30_000,
+      };
+    }
+    if (engineId === 'mongodb') {
+      return {
+        binary: cliMode === 'restore' ? 'mongorestore' : 'mongodump',
+        args: [`${LONG_FLAG}host`, `${host}:${port}`, `${LONG_FLAG}db`, target, cliMode === 'restore' ? dumpPath : `${LONG_FLAG}out=${dumpPath}`],
+        timeoutMs: 30_000,
+      };
+    }
+    if (engineId === 'duckdb') {
+      return { binary: 'duckdb', args: [dumpPath || ':memory:', '-c', 'SELECT 1'], timeoutMs: 30_000 };
+    }
+    return null;
+  }
+
+  async function runNativeCli(): Promise<void> {
+    if (cliRunning) return;
+    cliError = '';
+    cliResult = null;
+    const request = nativeRequest();
+    if (!request) {
+      cliError = 'unsupported cli';
+      return;
+    }
+    cliRunning = true;
+    try {
+      cliResult = await bridge.native.runDbCli(request);
+    } catch (error) {
+      cliError = error instanceof Error ? error.message : String(error);
+    } finally {
+      cliRunning = false;
+    }
+  }
 
   $effect(() => {
     if (!open) return;
@@ -231,6 +298,37 @@
         </ol>
       {:else}
         <div class="m55-error">{t('backupRestore.noPlan')}</div>
+      {/if}
+
+      <div class="m55-section" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <span style="text-transform:uppercase">{CLI_LABEL}</span>
+        <select class="fp-select sm" bind:value={cliMode} aria-label={CLI_LABEL}>
+          <option value="dump">dump</option>
+          <option value="restore">restore</option>
+        </select>
+        <input class="fp-input sm" bind:value={dumpPath} aria-label={CLI_LABEL} />
+        <button class="fp-btn sm solid" disabled={cliRunning} onclick={() => void runNativeCli()}>
+          {t('query.run')}
+        </button>
+      </div>
+      {#if cliError}<div class="m55-error">{cliError}</div>{/if}
+      {#if cliResult}
+        <div class="m55-meta">
+          <span class="fp-badge" data-valid={cliResult.ok ? 'true' : 'false'}>
+            {cliResult.ok ? 'OK' : 'ERR'}
+          </span>
+          <span>{EXIT_LABEL}: {cliResult.exitCode ?? 0}</span>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div>
+            <div class="fp-sublabel" style="text-transform:uppercase">{STDOUT_LABEL}</div>
+            <pre class="m55-sql" style="max-height:180px;overflow:auto">{cliResult.stdout}</pre>
+          </div>
+          <div>
+            <div class="fp-sublabel" style="text-transform:uppercase">{STDERR_LABEL}</div>
+            <pre class="m55-sql" style="max-height:180px;overflow:auto">{cliResult.stderr}</pre>
+          </div>
+        </div>
       {/if}
 
       <div class="m55-section">{t('backupRestore.dryRun')}</div>

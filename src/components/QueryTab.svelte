@@ -4,8 +4,7 @@
   import Tip from './ui/Tip.svelte';
   import ResultView from './ResultView.svelte';
   import QueryPlanVisualizer from './QueryPlanVisualizer.svelte';
-  import { bridge } from '@/lib/bridge';
-  import { store } from '@/lib/store';
+  import { bridge } from '@/lib/bridge';  import { store } from '@/lib/store';
   import { formatSqlText, splitSqlStatements } from '@/lib/sqlFormat';
   import { formatRelativeTime } from '@/lib/format';
   import { dialectFor } from '@/lib/dialect';
@@ -40,6 +39,36 @@
     QueryTabModel,
     RenameHistoryEntry,
   } from '@/types';
+
+  type ActiveResultPayload = {
+    columns: string[];
+    rows: Record<string, unknown>[];
+    connectionId: string;
+    sql: string;
+    executedAt: number;
+  };
+  type ActiveResultSlot = {
+    set?: (payload: ActiveResultPayload) => void;
+    value?: ActiveResultPayload;
+    current?: ActiveResultPayload;
+  };
+  type ActiveResultModule = {
+    activeResult?: ActiveResultSlot;
+    activeResultState?: ActiveResultSlot;
+    setActiveResult?: (payload: ActiveResultPayload) => void;
+    publishActiveResult?: (payload: ActiveResultPayload) => void;
+  };
+
+  // The shared store is created in parallel (M64). Load it lazily so this component
+  // stays type-safe whether or not the module has landed yet.
+  const activeResultLoaders = import.meta.glob<ActiveResultModule>(
+    '/src/lib/stores/activeResult.svelte.ts'
+  );
+  const ACTIVE_RESULT_PATH = '/src/lib/stores/activeResult.svelte.ts';
+
+  function newQueryId(): string {
+    return `query-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
 
   let {
     tab,
@@ -102,6 +131,67 @@
   let visualOpen = $state(false);
   let snippetErOpen = $state(false);
   let lastError = $state('');
+  let activeQueryId = $state<string | null>(null);
+  let canceling = $state(false);
+
+  async function registerRunningQuery(queryId: string): Promise<void> {
+    try {
+      await bridge.query.registerRunning(queryId, connectionId);
+    } catch {
+      // Registration is best-effort; the query itself must still run.
+    }
+  }
+
+  async function releaseRunningQuery(queryId: string): Promise<void> {
+    try {
+      await bridge.query.cancelRunning(queryId);
+    } catch {
+      // Cleanup is best-effort; the backend registry also expires on process exit.
+    }
+  }
+
+  async function cancelActiveQuery(): Promise<void> {
+    const queryId = activeQueryId;
+    if (!queryId || canceling) return;
+    canceling = true;
+    try {
+      await bridge.query.cancelRunning(queryId);
+    } catch {
+      // A failed cancel request must not break the editor.
+    } finally {
+      canceling = false;
+    }
+  }
+
+  async function publishActiveResult(source: QueryResult | null): Promise<void> {
+    if (!source?.ok) return;
+    const loader = activeResultLoaders[ACTIVE_RESULT_PATH];
+    if (!loader) return;
+    const payload: ActiveResultPayload = {
+      columns: source.fields.map((field) => field.name),
+      rows: source.rows,
+      connectionId,
+      sql,
+      executedAt: Date.now(),
+    };
+    try {
+      const module = await loader();
+      if (module.setActiveResult) {
+        module.setActiveResult(payload);
+      } else if (module.publishActiveResult) {
+        module.publishActiveResult(payload);
+      } else {
+        const slot = module.activeResult ?? module.activeResultState;
+        if (slot?.set) slot.set(payload);
+        else if (slot) {
+          slot.value = payload;
+          slot.current = payload;
+        }
+      }
+    } catch {
+      // The shared store is optional while M64 is being landed.
+    }
+  }
 
   function caretOffset(root: HTMLElement): number {
     const selection = window.getSelection();
@@ -264,6 +354,9 @@
     if (isSql && statements.length === 0) return;
 
     running = true;
+    const queryId = newQueryId();
+    activeQueryId = queryId;
+    await registerRunningQuery(queryId);
     result = null;
     results = [];
     activeStatement = 0;
@@ -277,6 +370,7 @@
       if (!isSql || statements.length === 1) {
         const res = await bridge.query.run(connectionId, text);
         result = res;
+        void publishActiveResult(res);
         await saveHistory(text, {
           durationMs: performance.now() - startedAt,
           rowCount: res.ok ? res.rowCount : undefined,
@@ -288,6 +382,7 @@
         if (res.ok) {
           results = res.results ?? [];
           activeStatement = 0;
+          void publishActiveResult(results[0] ?? null);
           await saveHistory(text, {
             durationMs: performance.now() - startedAt,
             rowCount: results.reduce((total, item) => total + (item.ok ? item.rowCount : 0), 0),
@@ -313,6 +408,8 @@
       });
     } finally {
       running = false;
+      activeQueryId = null;
+      void releaseRunningQuery(queryId);
     }
   }
 
@@ -320,6 +417,9 @@
     const text = sql.trim();
     if (!text || running) return;
     running = true;
+    const queryId = newQueryId();
+    activeQueryId = queryId;
+    await registerRunningQuery(queryId);
     explainError = '';
     try {
       const res = await bridge.query.explain(connectionId, text);
@@ -335,6 +435,8 @@
       explainError = te(errorMessage(error));
     } finally {
       running = false;
+      activeQueryId = null;
+      void releaseRunningQuery(queryId);
     }
   }
 
@@ -545,6 +647,11 @@
   }
 
   let activeResult = $derived(results[activeStatement] ?? null);
+
+  $effect(() => {
+    const selected = results[activeStatement] ?? null;
+    if (selected) void publishActiveResult(selected);
+  });
 </script>
 
 <div class="fp-query">
@@ -559,6 +666,19 @@
         {t('query.run')}
       </button>
     </Tip>
+    {#if running && activeQueryId}
+      <Tip text={t('query.running')}>
+        <button
+          class="fp-btn soft"
+          onclick={cancelActiveQuery}
+          disabled={canceling}
+          aria-label={t('common.cancel')}
+        >
+          <Icon name="square" size={13} />
+          {t('common.cancel')}
+        </button>
+      </Tip>
+    {/if}
     {#if isSql}
       <Tip text={t('query.explainTooltip')}>
         <button class="fp-btn soft" onclick={runExplain} disabled={running}>
