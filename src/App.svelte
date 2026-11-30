@@ -40,6 +40,7 @@
   import MultiEngineOpsDrawer from '@/components/MultiEngineOpsDrawer.svelte';
   import ScriptPluginDrawer from '@/components/ScriptPluginDrawer.svelte';
   import SeedLintDrawer from '@/components/SeedLintDrawer.svelte';
+  import { activeResultState } from '@/lib/stores/activeResult.svelte';
   import type { PaletteCommand } from '@/components/CommandPalette.svelte';
   import {
     emptyWorkspaceSession,
@@ -123,8 +124,11 @@
       : activeDialect.defaultSchema(activeConn ?? undefined)
   );
   const activeTable = $derived(currentTab?.kind === 'table' ? currentTab.table : '');
-  const emptyColumns = $derived<string[]>([]);
-  const emptyRows = $derived<Record<string, unknown>[]>([]);
+  const emptyColumns = $derived(activeResultState.columns);
+  const emptyRows = $derived(activeResultState.rows);
+  const visualTables = $derived(
+    activeResultState.columns.map((name) => ({ id: name, name, alias: name }))
+  );
 
   type WorkspaceTool =
     | 'guard'
@@ -214,19 +218,37 @@
     localStorage.setItem(SESSION_KEY, serializeWorkspaceSession(session));
   }
 
-  function restoreSession(): void {
+  async function restoreSession(): Promise<void> {
     const raw = localStorage.getItem(SESSION_KEY);
     if (!raw) return;
     const session = restoreWorkspaceSession(raw);
-    if (session.activeConnectionId && connectionsState.items.some((item) => item.id === session.activeConnectionId)) {
-      void setActiveConnection(session.activeConnectionId);
+    if (
+      session.activeConnectionId &&
+      connectionsState.items.some((item) => item.id === session.activeConnectionId)
+    ) {
+      await setActiveConnection(session.activeConnectionId);
+      await tick();
     }
+    tabsState.items = [];
+    tabsState.activeId = null;
     for (const tab of session.tabs) {
       if (tab.kind === 'query') openQueryTabWithSql(tab.sql ?? '', tab.title);
       else if (tab.kind === 'table' && tab.schema && tab.table) openTable(tab.schema, tab.table);
       else if (tab.kind === 'diagnostics') openDiagnosticsTab();
     }
+    tabsState.activeId =
+      session.activeTabId && tabsState.items.some((tab) => tab.id === session.activeTabId)
+        ? session.activeTabId
+        : tabsState.items[0]?.id ?? null;
   }
+
+  $effect(() => {
+    if (!ready) return;
+    void activeId;
+    void tabsState.items;
+    void tabsState.activeId;
+    saveSession();
+  });
 
   const paletteCommands = $derived<PaletteCommand[]>([
     {
@@ -336,7 +358,7 @@
     if (action.id === 'session-save') {
       saveSession();
     } else if (action.id === 'session-restore') {
-      restoreSession();
+      void restoreSession();
     } else if (action.id.startsWith('tool-')) {
       openTool(action.id.slice(5) as WorkspaceTool);
     } else {
@@ -405,6 +427,11 @@
       await loadSnippets();
     } catch {
       // Snippets are optional; the panel can stay empty.
+    }
+    try {
+      await restoreSession();
+    } catch {
+      // A malformed session leaves the starter workspace intact.
     }
     try {
       const width = await store.getSidebarWidth();
@@ -878,7 +905,7 @@
       open={activeTool === 'chart'}
       columns={emptyColumns}
       rows={emptyRows}
-      title={activeTable}
+      title={activeResultState.sourceLabel || activeTable}
       onClose={() => (activeTool = null)}
     />
 
@@ -898,7 +925,7 @@
       connectionId={activeId ?? ''}
       columns={emptyColumns}
       rows={emptyRows}
-      initialSql={activeQueryTab?.sql ?? 'SELECT 1'}
+      initialSql={activeResultState.sql || activeQueryTab?.sql || 'SELECT 1'}
       onClose={() => (activeTool = null)}
     />
 
@@ -925,7 +952,7 @@
     <VisualQueryBuilderDialog
       open={activeTool === 'visual'}
       dialect={activeDialect}
-      tables={[]}
+      tables={visualTables}
       onInsertQuery={insertSql}
       onClose={() => (activeTool = null)}
     />
