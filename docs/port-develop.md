@@ -33,7 +33,7 @@ Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao 
 - [ ] So sánh dữ liệu và schema (xong, mở từ command palette); phân tích ảnh hưởng migration
 - [x] Sơ đồ ER (đọc khóa ngoại thật)
 - [ ] Giám sát server (xong), sức khỏe lưu trữ PostgreSQL
-- [ ] Sao lưu/khôi phục và kiểm tra sức khỏe bản sao lưu
+- [ ] Sao lưu/khôi phục (xong cho SQL, kèm pg_dump/pg_restore; chưa có MongoDB/Redis, định dạng JSON) và kiểm tra sức khỏe bản sao lưu
 - [ ] Công cụ quản trị PostgreSQL (designer, advanced suite)
 - [ ] MongoDB: công cụ kiểu Compass, sửa tài liệu BSON, biểu đồ EXPLAIN, NoSQL builder
 - [ ] Thao tác nâng cao MongoDB/MySQL/Redis

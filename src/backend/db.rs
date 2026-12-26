@@ -586,7 +586,7 @@ pub fn leading_keyword(sql: &str) -> Option<String> {
     }
 }
 
-pub fn split_sql_statements(sql: &str) -> Vec<String> {
+pub fn split_sql_statements(driver: Driver, sql: &str) -> Vec<String> {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
     let mut start = 0usize;
@@ -595,9 +595,15 @@ pub fn split_sql_statements(sql: &str) -> Vec<String> {
         let c = chars[i];
         if c == '\'' || c == '"' {
             let quote = c;
+            // Only MySQL, and PostgreSQL's E'…' strings, escape with `\`.
+            let escaped = quote == '\''
+                && (driver == Driver::MySql
+                    || (i > 0
+                        && matches!(chars[i - 1], 'e' | 'E')
+                        && (i < 2 || !(chars[i - 2].is_alphanumeric() || chars[i - 2] == '_'))));
             i += 1;
             while i < chars.len() {
-                if chars[i] == '\\' && quote == '\'' {
+                if chars[i] == '\\' && escaped {
                     i += 2;
                     continue;
                 }
@@ -1244,12 +1250,21 @@ mod tests {
     }
 
     #[test]
+    fn a_backslash_escapes_a_quote_only_where_the_engine_says_so() {
+        let sql = r"SELECT 'C:\'; SELECT 2";
+        assert_eq!(split_sql_statements(Driver::Postgres, sql).len(), 2);
+        assert_eq!(split_sql_statements(Driver::MySql, sql).len(), 1);
+        let escaped = r"SELECT E'a\';b'; SELECT 2";
+        assert_eq!(split_sql_statements(Driver::Postgres, escaped).len(), 2);
+    }
+
+    #[test]
     fn split_sql_statements_handles_quotes_and_comments() {
         let sql = "SELECT ';' AS x; -- a; comment\nSELECT 2; /* block; */ SELECT 3";
-        assert_eq!(split_sql_statements(sql).len(), 3);
+        assert_eq!(split_sql_statements(Driver::Postgres, sql).len(), 3);
         let function =
             "CREATE FUNCTION f() RETURNS void AS $$ BEGIN; END; $$ LANGUAGE plpgsql; SELECT 1;";
-        let parts = split_sql_statements(function);
+        let parts = split_sql_statements(Driver::Postgres, function);
         assert_eq!(parts.len(), 2);
         assert!(parts[0].contains("BEGIN; END;"));
         assert_eq!(leading_keyword(&parts[0]).as_deref(), Some("CREATE"));

@@ -20,6 +20,7 @@ pub enum PaletteAction {
     Compare,
     ErDiagram,
     SchemaLint,
+    Backup,
     Connect(String),
     OpenTable(String, String),
 }
@@ -126,6 +127,7 @@ impl AppView {
             command(PaletteAction::Compare, "diff.title", &workspace),
             command(PaletteAction::ErDiagram, "er.title", &workspace),
             command(PaletteAction::SchemaLint, "lint.title", &workspace),
+            command(PaletteAction::Backup, "backup.title", &workspace),
             command(
                 PaletteAction::ToggleTheme,
                 "commandPalette.toggleTheme",
@@ -207,6 +209,7 @@ impl AppView {
             PaletteAction::Compare => self.open_diff(window, cx),
             PaletteAction::ErDiagram => self.open_er_diagram(window, cx),
             PaletteAction::SchemaLint => self.open_schema_lint(window, cx),
+            PaletteAction::Backup => self.open_backup(window, cx),
             PaletteAction::Connect(id) => self.connect(id, cx),
             PaletteAction::OpenTable(schema, table) => self.open_table(schema, table, window, cx),
         }

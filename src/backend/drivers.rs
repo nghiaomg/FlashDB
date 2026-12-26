@@ -659,7 +659,7 @@ fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String> {
 }
 
 async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutput, String> {
-    let statements = db::split_sql_statements(sql);
+    let statements = db::split_sql_statements(Driver::Postgres, sql);
     if statements.is_empty() {
         return Ok(QueryOutput::default());
     }
@@ -750,7 +750,7 @@ async fn pg_transaction(
 }
 
 async fn run_mysql_locked(conn: &mut mysql_async::Conn, sql: &str) -> Result<QueryOutput, String> {
-    let statements = db::split_sql_statements(sql);
+    let statements = db::split_sql_statements(Driver::MySql, sql);
     if statements.is_empty() {
         return Ok(QueryOutput::default());
     }
@@ -928,7 +928,7 @@ async fn duckdb_transaction(
 }
 
 fn run_duckdb(conn: &duckdb::Connection, sql: &str) -> Result<QueryOutput, String> {
-    let statements = db::split_sql_statements(sql);
+    let statements = db::split_sql_statements(Driver::DuckDb, sql);
     if statements.is_empty() {
         return Ok(QueryOutput::default());
     }

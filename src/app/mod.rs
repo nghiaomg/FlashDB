@@ -3,6 +3,7 @@
 //! Each feature lives in its own submodule as an `impl AppView` block.
 
 mod add_row;
+mod backup_dialog;
 mod completion;
 mod connection_form;
 mod csv_import;

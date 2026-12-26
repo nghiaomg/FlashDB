@@ -352,6 +352,7 @@ async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext
         super::AppView::open_diff,
         super::AppView::open_er_diagram,
         super::AppView::open_schema_lint,
+        super::AppView::open_backup,
     ] {
         app.update(cx, |view, window, cx| open(view, window, cx));
         app.in_window(cx, |window, cx| {

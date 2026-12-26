@@ -4,6 +4,7 @@
 use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ForeignKey {
@@ -88,10 +89,12 @@ pub async fn load(
 ) -> Result<Snapshot, String> {
     let mut snapshot = Snapshot::default();
     let schemas = service::schema_schemas(backend, connection_id).await;
-    'schemas: for schema in rows(schemas)? {
-        let Some(schema) = schema.as_str().map(str::to_string) else {
-            continue;
-        };
+    // DuckDB names `main` once per attached catalog.
+    let schemas: BTreeSet<String> = rows(schemas)?
+        .iter()
+        .filter_map(|schema| schema.as_str().map(str::to_string))
+        .collect();
+    'schemas: for schema in schemas {
         for row in rows(service::schema_tables(backend, connection_id, &schema).await)? {
             if text(&row, "table_type").contains("VIEW") {
                 continue;

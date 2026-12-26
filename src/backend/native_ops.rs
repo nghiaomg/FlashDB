@@ -177,6 +177,12 @@ pub async fn run_native_db_cli(request: NativeCliRequest) -> Result<CliResult, S
     let mut command = tokio::process::Command::new(&request.binary);
     command.args(&request.args);
     command.env_clear();
+    // Windows programs cannot open sockets without it.
+    if cfg!(windows)
+        && let Some(root) = std::env::var_os("SystemRoot")
+    {
+        command.env("SystemRoot", root);
+    }
     for (key, value) in &request.env {
         command.env(key, value);
     }

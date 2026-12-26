@@ -142,7 +142,7 @@ pub fn lint(driver: Driver, tables: &[TableInfo], sql: &str) -> Vec<Finding> {
     for table in tables {
         lint_table(driver, table, &mut found);
     }
-    for statement in split_sql_statements(sql) {
+    for statement in split_sql_statements(driver, sql) {
         lint_query(&statement, &mut found);
     }
     found.sort_by_key(|finding| finding.severity);
