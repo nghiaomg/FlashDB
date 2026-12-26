@@ -55,7 +55,11 @@ pub fn query_history(store: &Store) -> Vec<QueryHistoryEntry> {
 }
 
 /// Newest first, one entry per SQL text, at most [`HISTORY_LIMIT`] entries.
+/// A statement that spells out a password is not kept.
 pub fn push_query_history(store: &Store, entry: QueryHistoryEntry) {
+    if activity::holds_password(&entry.sql) {
+        return;
+    }
     let mut history = query_history(store);
     record_run(&mut history, entry, HISTORY_LIMIT);
     save(store, "preferences.queryHistory", &history);

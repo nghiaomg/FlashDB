@@ -114,10 +114,28 @@ fn mask_json(value: &mut Value) {
     }
 }
 
-/// `statement` as it may be stored.
-pub fn sanitize(statement: &str) -> String {
-    let text = statement.trim();
-    let mut clean = match serde_json::from_str::<Value>(text) {
+/// Whether the statement spells out a password. Such a statement is kept out
+/// of the query history: masked there, running it again would set the mask.
+pub fn holds_password(statement: &str) -> bool {
+    let named = words(statement).any(|word| {
+        [
+            "password",
+            "passwd",
+            "pwd",
+            "identified",
+            "requirepass",
+            "masterauth",
+        ]
+        .iter()
+        .any(|part| word.contains(part))
+            || word == "auth"
+            || word == "setuser"
+    });
+    named && !statement.contains(MASK) && mask(statement.trim()).contains(MASK)
+}
+
+fn mask(text: &str) -> String {
+    match serde_json::from_str::<Value>(text) {
         Ok(mut value) if value.is_object() => {
             mask_json(&mut value);
             value.to_string()
@@ -138,7 +156,12 @@ pub fn sanitize(statement: &str) -> String {
             }
         }
         _ => text.to_string(),
-    };
+    }
+}
+
+/// `statement` as it may be stored.
+pub fn sanitize(statement: &str) -> String {
+    let mut clean = mask(statement.trim());
     if let Some((end, _)) = clean.char_indices().nth(MAX_TEXT) {
         clean.truncate(end);
         clean.push('…');
@@ -252,6 +275,15 @@ mod tests {
         }
         assert_eq!(sanitize("SELECT 'x' FROM t"), "SELECT 'x' FROM t");
         assert!(!sanitize_error("bad value \"hunter2\"", "SET password = 1").contains("hunter2"));
+    }
+
+    #[test]
+    fn only_statements_with_a_password_stay_out_of_history() {
+        assert!(holds_password("alter role a password 'hunter2'"));
+        assert!(holds_password("AUTH hunter2"));
+        assert!(holds_password(r#"{"createUser":"a","pwd":"hunter2"}"#));
+        assert!(!holds_password("SELECT password FROM users"));
+        assert!(!holds_password("SELECT * FROM tokens WHERE name = 'x'"));
     }
 
     #[test]
