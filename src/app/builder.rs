@@ -12,7 +12,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use std::collections::HashMap;
@@ -39,38 +38,6 @@ pub struct QueryBuilder {
     limit: Entity<InputState>,
     next_key: u64,
     _limit_events: Subscription,
-}
-
-/// A button whose menu picks one of `options`.
-fn chooser(
-    id: impl Into<ElementId>,
-    label: String,
-    options: Vec<String>,
-    this: &Entity<QueryBuilder>,
-    pick: impl Fn(&mut QueryBuilder, usize, &mut Context<QueryBuilder>) + 'static,
-) -> impl IntoElement {
-    let this = this.clone();
-    let pick = std::rc::Rc::new(pick);
-    Button::new(id)
-        .outline()
-        .small()
-        .label(label)
-        .dropdown_menu(move |menu, _, _| {
-            options.iter().enumerate().fold(
-                menu.scrollable(true).max_h(px(320.)),
-                |menu, (index, option)| {
-                    let (this, pick) = (this.clone(), pick.clone());
-                    menu.item(
-                        PopupMenuItem::new(option.clone()).on_click(move |_, _, cx| {
-                            this.update(cx, |this, cx| {
-                                pick(this, index, cx);
-                                cx.notify();
-                            });
-                        }),
-                    )
-                },
-            )
-        })
 }
 
 fn heading(text: String, cx: &App) -> Div {
@@ -261,7 +228,7 @@ impl QueryBuilder {
                     )
                     .child(div().w(px(130.)).child(self.spec.alias(table)))
                     .child("ON")
-                    .child(chooser(
+                    .child(ui::chooser(
                         ("builder-left", index),
                         left,
                         left_labels,
@@ -269,7 +236,7 @@ impl QueryBuilder {
                         move |this, at, _| this.spec.joins[index].left = lefts.get(at).cloned(),
                     ))
                     .child("=")
-                    .child(chooser(
+                    .child(ui::chooser(
                         ("builder-right", index),
                         right,
                         right_labels,
@@ -382,7 +349,7 @@ impl QueryBuilder {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(chooser(
+                    .child(ui::chooser(
                         ("builder-filter-column", key),
                         self.label(&row.column),
                         labels,
@@ -394,7 +361,7 @@ impl QueryBuilder {
                             }
                         },
                     ))
-                    .child(chooser(
+                    .child(ui::chooser(
                         ("builder-operator", key),
                         operator.to_string(),
                         OPERATORS.iter().map(|o| o.to_string()).collect(),
@@ -454,7 +421,7 @@ impl Render for QueryBuilder {
                     .gap_2()
                     .items_center()
                     .child("FROM")
-                    .child(chooser(
+                    .child(ui::chooser(
                         "builder-from",
                         from,
                         names.clone(),
@@ -462,7 +429,7 @@ impl Render for QueryBuilder {
                         |this, at, cx| this.restart(at, cx),
                     ))
                     .children(started.then(|| {
-                        chooser(
+                        ui::chooser(
                             "builder-join",
                             format!("+ {}", i18n::t("builder.join")),
                             names,
@@ -497,7 +464,7 @@ impl Render for QueryBuilder {
                         .gap_2()
                         .items_center()
                         .child("ORDER BY")
-                        .child(chooser(
+                        .child(ui::chooser(
                             "builder-order",
                             order
                                 .as_ref()

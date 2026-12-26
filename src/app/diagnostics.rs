@@ -707,6 +707,20 @@ impl DiagnosticsTab {
                 ));
         }
 
+        if tool == Tool::Roles
+            && let Some(connection) = self.connection_id.clone()
+        {
+            toolbar = toolbar.child(
+                Button::new(("diag-new-role", id))
+                    .primary()
+                    .small()
+                    .label(i18n::t("pg.createRole"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_role_form(connection.clone(), id, window, cx)
+                    })),
+            );
+        }
+
         let kinds = (tool == Tool::Objects).then(|| {
             h_flex()
                 .flex_wrap()

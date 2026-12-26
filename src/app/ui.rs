@@ -2,7 +2,8 @@
 
 use super::AppView;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::button::Button;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, v_flex};
 use gpui_kit::*;
 
@@ -61,4 +62,37 @@ pub fn tune_theme(cx: &mut App) {
     theme.font_size = px(15.);
     theme.mono_font_size = px(13.);
     theme.table_head_foreground = theme.foreground.opacity(0.75);
+}
+
+/// A button that opens a list; `pick` gets the chosen index.
+pub fn chooser<T: 'static>(
+    id: impl Into<ElementId>,
+    label: String,
+    options: Vec<String>,
+    this: &Entity<T>,
+    pick: impl Fn(&mut T, usize, &mut Context<T>) + 'static,
+) -> AnyElement {
+    let this = this.clone();
+    let pick = std::rc::Rc::new(pick);
+    Button::new(id)
+        .outline()
+        .small()
+        .label(label)
+        .dropdown_menu(move |menu, _, _| {
+            options.iter().enumerate().fold(
+                menu.scrollable(true).max_h(px(320.)),
+                |menu, (index, option)| {
+                    let (this, pick) = (this.clone(), pick.clone());
+                    menu.item(
+                        PopupMenuItem::new(option.clone()).on_click(move |_, _, cx| {
+                            this.update(cx, |this, cx| {
+                                pick(this, index, cx);
+                                cx.notify();
+                            });
+                        }),
+                    )
+                },
+            )
+        })
+        .into_any_element()
 }

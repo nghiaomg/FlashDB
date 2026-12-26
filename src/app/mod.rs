@@ -23,6 +23,7 @@ mod home;
 mod mongo_tools;
 mod multi_env;
 mod palette;
+mod pg_forms;
 mod plan_view;
 mod profile_dialog;
 mod query_guard;

@@ -2,7 +2,7 @@
 //! script opens in a query tab; nothing runs from here.
 
 use super::{AppView, ui};
-use crate::domain::pg_admin::{ColumnSpec, create_index, create_table};
+use crate::domain::pg_admin::{ColumnSpec, ON_DELETE, create_index, create_table};
 use crate::i18n;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -16,6 +16,8 @@ struct ColumnRow {
     name: Entity<InputState>,
     data_type: Entity<InputState>,
     default: Entity<InputState>,
+    references: Entity<InputState>,
+    on_delete: &'static str,
     not_null: bool,
     primary_key: bool,
     unique: bool,
@@ -82,6 +84,8 @@ impl TableDesigner {
             name: input(name, &i18n::t("admin.columnName"), window, cx),
             data_type: input(data_type, &i18n::t("admin.columnType"), window, cx),
             default: input("", "DEFAULT", window, cx),
+            references: input("", "REFERENCES table(id)", window, cx),
+            on_delete: "",
             not_null: false,
             primary_key,
             unique: false,
@@ -98,6 +102,8 @@ impl TableDesigner {
                 name: text(&row.name),
                 data_type: text(&row.data_type),
                 default: text(&row.default),
+                references: text(&row.references),
+                on_delete: row.on_delete,
                 not_null: row.not_null,
                 primary_key: row.primary_key,
                 unique: row.unique,
@@ -143,6 +149,7 @@ impl TableDesigner {
 
 impl Render for TableDesigner {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity();
         let rows: Vec<Div> = self
             .columns
             .iter()
@@ -152,6 +159,8 @@ impl Render for TableDesigner {
                     row.name.clone(),
                     row.data_type.clone(),
                     row.default.clone(),
+                    row.references.clone(),
+                    row.on_delete,
                     row.not_null,
                     row.primary_key,
                     row.unique,
@@ -160,13 +169,45 @@ impl Render for TableDesigner {
             .collect::<Vec<_>>()
             .into_iter()
             .map(
-                |(key, name, data_type, default, not_null, primary_key, unique)| {
+                |(
+                    key,
+                    name,
+                    data_type,
+                    default,
+                    references,
+                    on_delete,
+                    not_null,
+                    primary_key,
+                    unique,
+                )| {
                     h_flex()
                         .gap_2()
                         .items_center()
                         .child(div().flex_1().child(Input::new(&name).small()))
                         .child(div().w(px(140.)).child(Input::new(&data_type).small()))
-                        .child(div().w(px(130.)).child(Input::new(&default).small()))
+                        .child(div().w(px(110.)).child(Input::new(&default).small()))
+                        .child(div().w(px(190.)).child(Input::new(&references).small()))
+                        .child(
+                            div().w(px(110.)).child(ui::chooser(
+                                ("designer-on-delete", key),
+                                if on_delete.is_empty() {
+                                    "ON DELETE".to_string()
+                                } else {
+                                    on_delete.to_string()
+                                },
+                                ON_DELETE
+                                    .map(|a| if a.is_empty() { "—" } else { a }.to_string())
+                                    .to_vec(),
+                                &entity,
+                                move |this: &mut Self, index, _| {
+                                    if let Some(row) =
+                                        this.columns.iter_mut().find(|r| r.key == key)
+                                    {
+                                        row.on_delete = ON_DELETE[index];
+                                    }
+                                },
+                            )),
+                        )
                         .child(self.flag(key, Flag::NotNull, not_null, cx))
                         .child(self.flag(key, Flag::PrimaryKey, primary_key, cx))
                         .child(self.flag(key, Flag::Unique, unique, cx))
@@ -287,7 +328,7 @@ impl AppView {
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title(i18n::t("admin.newTable"))
-                .width(px(820.))
+                .width(px(1100.))
                 .child(form.clone())
         });
     }

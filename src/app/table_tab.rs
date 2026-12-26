@@ -242,9 +242,26 @@ impl TableTab {
                     move |this, window, cx| this.open_rename_column_dialog(id, window, cx),
                 ))
                 .when(postgres, |menu| {
-                    let connection = connection.clone();
-                    let (schema, table) = (schema.clone(), table.clone());
+                    let target = (connection.clone(), schema.clone(), table.clone());
+                    let grant_target = target.clone();
+                    let (connection, schema, table) = target.clone();
                     menu.item(ui::menu_item(
+                        &app,
+                        i18n::t("pg.alterTable"),
+                        move |this, window, cx| {
+                            let (connection, schema, table) = target.clone();
+                            this.open_alter_form(connection, schema, table, window, cx)
+                        },
+                    ))
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::t("pg.privileges"),
+                        move |this, window, cx| {
+                            let (connection, schema, table) = grant_target.clone();
+                            this.open_grant_form(connection, schema, table, window, cx)
+                        },
+                    ))
+                    .item(ui::menu_item(
                         &app,
                         i18n::t("admin.newIndex"),
                         move |this, window, cx| {
