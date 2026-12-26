@@ -10,7 +10,7 @@ use crate::backend::db::{
 };
 use crate::backend::prefs;
 use crate::backend::service::{self, PreviewRequest};
-use crate::domain::export::{rows_to_csv, rows_to_json};
+use crate::domain::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::domain::sql_builders::{
     ColumnInfo, FieldRef, FilterGroup, JoinConfig, build_delete_sql, build_filter_groups_sql,
     build_joins_clause, build_row_updates,
@@ -295,6 +295,13 @@ impl TableTab {
                     .small()
                     .label(i18n::t("result.exportJson"))
                     .on_click(cx.listener(move |this, _, _, cx| this.export_table(id, false, cx))),
+            )
+            .child(
+                Button::new(("table-xlsx", id))
+                    .ghost()
+                    .small()
+                    .label(i18n::t("result.exportXlsx"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.export_table_xlsx(id, cx))),
             );
 
         let status = match &self.error {
@@ -677,6 +684,27 @@ impl AppView {
             }
         };
         self.save_text_file(&file, content, cx);
+    }
+
+    fn export_table_xlsx(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(TabBody::Table(view)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            return;
+        };
+        let file = format!("{}.xlsx", view.table);
+        let delegate = view.grid.read(cx).delegate();
+        let names: Vec<String> = delegate.fields.iter().map(|f| f.name.clone()).collect();
+        match rows_to_xlsx(&delegate.rows, &names) {
+            Ok(bytes) => self.save_file(&file, bytes, cx),
+            Err(error) => {
+                self.set_status(error);
+                cx.notify();
+            }
+        }
     }
 
     /// Drops every staged change on the tab's grid.

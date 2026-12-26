@@ -8,7 +8,7 @@ use super::{AppView, TabBody, run_backend};
 use crate::backend::db::Driver;
 use crate::backend::prefs;
 use crate::backend::service;
-use crate::domain::export::{rows_to_csv, rows_to_json};
+use crate::domain::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::domain::result_stats::{ColumnStats, column_stats, to_markdown};
 use crate::domain::sql_format::format_sql;
 use crate::domain::workspace::{QueryHistoryEntry, now_millis};
@@ -143,6 +143,14 @@ impl QueryTab {
                     .label(i18n::t("result.exportJson"))
                     .disabled(self.plan.is_some())
                     .on_click(cx.listener(move |this, _, _, cx| this.export_tab(id, false, cx))),
+            )
+            .child(
+                Button::new(("export-xlsx", id))
+                    .ghost()
+                    .small()
+                    .label(i18n::t("result.exportXlsx"))
+                    .disabled(self.plan.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| this.export_tab_xlsx(id, cx))),
             )
             .child(
                 Button::new(("copy-tsv", id))
@@ -408,6 +416,21 @@ impl AppView {
             }
         };
         self.save_text_file(file, content, cx);
+    }
+
+    fn export_tab_xlsx(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(grid) = self.query_tab_mut(tab_id).map(|query| query.grid.clone()) else {
+            return;
+        };
+        let delegate = grid.read(cx).delegate();
+        let names: Vec<String> = delegate.fields.iter().map(|f| f.name.clone()).collect();
+        match rows_to_xlsx(&delegate.rows, &names) {
+            Ok(bytes) => self.save_file("query-result.xlsx", bytes, cx),
+            Err(error) => {
+                self.set_status(error);
+                cx.notify();
+            }
+        }
     }
 
     fn copy_tab_tsv(&mut self, tab_id: u64, cx: &mut Context<Self>) {

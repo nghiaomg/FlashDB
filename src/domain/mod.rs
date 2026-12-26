@@ -6,6 +6,7 @@ pub mod connection_url;
 pub mod dialect;
 pub mod export;
 pub mod format;
+pub mod import_formats;
 pub mod palette;
 pub mod pg_types;
 pub mod plan_analyzer;

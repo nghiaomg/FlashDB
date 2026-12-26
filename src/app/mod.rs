@@ -452,13 +452,18 @@ impl AppView {
 
     /// Writes text to a file the user picks in the native save dialog.
     pub fn save_text_file(&mut self, suggested: &str, content: String, cx: &mut Context<Self>) {
+        self.save_file(suggested, content.into_bytes(), cx);
+    }
+
+    /// Asks where to save, then writes the file.
+    pub fn save_file(&mut self, suggested: &str, content: Vec<u8>, cx: &mut Context<Self>) {
         let directory = dirs::download_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let picked = cx.prompt_for_new_path(&directory, Some(suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = picked.await {
-                let result = std::fs::write(&path, content.as_bytes());
+                let result = std::fs::write(&path, &content);
                 let _ = this.update(cx, |this, cx| {
                     let message = match result {
                         Ok(()) => format!("{} {}", i18n::t("result.copied"), path.display()),

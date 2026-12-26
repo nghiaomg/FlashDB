@@ -6,6 +6,7 @@ use super::{AppView, TabBody, run_backend};
 use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
 use crate::domain::dialect;
+use crate::domain::import_formats::{CsvData, read_table};
 use crate::domain::sql_builders::{ColumnInfo, format_column_value, is_auto_uuid_column};
 use crate::i18n;
 use gpui_kit::base::{Disableable as _, IndexPath};
@@ -20,55 +21,6 @@ use std::sync::Arc;
 
 /// Batch sizes offered in the dialog (statements per transaction).
 pub const BATCH_SIZES: [usize; 5] = [10, 50, 100, 250, 500];
-
-/// Parsed CSV: the header line and the data rows, cells trimmed.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct CsvData {
-    pub headers: Vec<String>,
-    pub rows: Vec<Vec<String>>,
-}
-
-/// Parses CSV text the way the Svelte importer did: blank lines are skipped,
-/// `""` inside quotes is a quote, and commas inside quotes do not split cells.
-/// Quoted fields spanning lines are not supported.
-pub fn parse_csv(text: &str) -> CsvData {
-    let mut records = text
-        .split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .filter(|line| !line.trim().is_empty())
-        .map(parse_record);
-    let headers = records.next().unwrap_or_default();
-    CsvData {
-        headers,
-        rows: records.collect(),
-    }
-}
-
-fn parse_record(line: &str) -> Vec<String> {
-    let mut cells = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '"' => {
-                if in_quotes && chars.peek() == Some(&'"') {
-                    current.push('"');
-                    chars.next();
-                } else {
-                    in_quotes = !in_quotes;
-                }
-            }
-            ',' if !in_quotes => {
-                cells.push(current.trim().to_string());
-                current.clear();
-            }
-            _ => current.push(ch),
-        }
-    }
-    cells.push(current.trim().to_string());
-    cells
-}
 
 /// Maps each CSV header to the table column with the same name (ignoring case),
 /// or to `None` when there is no such column.
@@ -239,8 +191,7 @@ impl CsvImportForm {
         }
     }
 
-    fn load_text(&mut self, name: String, text: &str, cx: &mut Context<Self>) {
-        let data = parse_csv(text);
+    fn load_data(&mut self, name: String, data: CsvData, cx: &mut Context<Self>) {
         if data.headers.is_empty() {
             self.error = Some(i18n::t("csvImport.emptyCsv").into());
             cx.notify();
@@ -256,7 +207,7 @@ impl CsvImportForm {
         cx.notify();
     }
 
-    /// Opens the system file picker and loads the chosen CSV file.
+    /// Opens the system file picker and loads the chosen file.
     fn choose_file(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -275,20 +226,14 @@ impl CsvImportForm {
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let is_csv = name.to_lowercase().ends_with(".csv");
-            let text = std::fs::read_to_string(&path);
-            let _ = this.update(cx, |form, cx| {
-                if !is_csv {
-                    form.error = Some(i18n::t("csvImport.dropCsv").into());
+            let data = std::fs::read(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|bytes| read_table(&name, &bytes));
+            let _ = this.update(cx, |form, cx| match data {
+                Ok(data) => form.load_data(name, data, cx),
+                Err(error) => {
+                    form.error = Some(error.into());
                     cx.notify();
-                    return;
-                }
-                match text {
-                    Ok(text) => form.load_text(name, &text, cx),
-                    Err(error) => {
-                        form.error = Some(error.to_string().into());
-                        cx.notify();
-                    }
                 }
             });
         })
@@ -719,9 +664,10 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{CsvData, build_statements, initial_mapping, parse_csv};
+    use super::{build_statements, initial_mapping};
     use crate::backend::db::Driver;
     use crate::domain::dialect;
+    use crate::domain::import_formats::{CsvData, parse_delimited};
     use crate::domain::sql_builders::ColumnInfo;
 
     fn column(name: &str, data_type: &str) -> ColumnInfo {
@@ -736,7 +682,7 @@ mod tests {
     #[test]
     fn parse_reads_headers_and_rows_with_quotes_and_crlf() {
         let text = "name,note\r\n\"Ana, B\",\"say \"\"hi\"\"\"\r\n\r\n  Bo  ,plain\r\n";
-        let data = parse_csv(text);
+        let data = parse_delimited(text, ',');
         assert_eq!(data.headers, vec!["name", "note"]);
         assert_eq!(
             data.rows,
@@ -749,7 +695,7 @@ mod tests {
 
     #[test]
     fn parse_of_blank_text_has_no_headers() {
-        assert_eq!(parse_csv("\n  \n"), CsvData::default());
+        assert_eq!(parse_delimited("\n  \n", ','), CsvData::default());
     }
 
     #[test]
