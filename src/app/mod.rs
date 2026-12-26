@@ -15,6 +15,7 @@ mod explorer;
 mod filter_builder;
 mod grid;
 mod history;
+mod home;
 mod palette;
 mod plan_view;
 mod profile_dialog;
@@ -342,6 +343,8 @@ impl AppView {
                     let version = version.split(" (").next().unwrap_or("").to_string();
                     this.set_status(format!("{name} · {version}"));
                     this.reload_schema_cache(&id, cx);
+                    // The start page lists the tables.
+                    this.schema_cache(&id, cx);
                     this.load_schemas(id, cx);
                 } else {
                     let message = Self::reply_error(&reply);
@@ -713,7 +716,7 @@ impl AppView {
                     }
                 }
             }
-            None => self.render_empty_state(cx).into_any_element(),
+            None => self.render_home(cx).into_any_element(),
         };
         v_flex()
             .flex_1()
@@ -723,63 +726,6 @@ impl AppView {
             .min_h_0()
             .child(self.render_tab_bar(cx))
             .child(div().flex_1().min_h_0().min_w_0().child(body))
-    }
-
-    fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let connected = self.active_connection.is_some();
-        let (title, description) = if connected {
-            (i18n::t("empty.pickTitle"), i18n::t("empty.pickDescription"))
-        } else {
-            (
-                i18n::t("empty.noConnectionTitle"),
-                i18n::t("empty.noConnectionDescription"),
-            )
-        };
-        let action = Button::new("empty-action")
-            .primary()
-            .map(|button| {
-                if connected {
-                    button
-                        .icon(ui::icon(IconName::SquareTerminal))
-                        .label(i18n::t("tabs.newQuery"))
-                } else {
-                    button
-                        .icon(ui::icon(IconName::Plus))
-                        .label(i18n::t("chat.addConnection"))
-                }
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if connected {
-                    this.new_query_tab(None, window, cx);
-                } else {
-                    this.open_connection_dialog(None, window, cx);
-                }
-            }));
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_8()
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(gpui_kit::component::Icon::new(IconName::Database).large()),
-            )
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .max_w(px(420.))
-                    .text_center()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(description),
-            )
-            .child(action)
     }
 
     /// Names the connection the visible tab runs against, which can differ from

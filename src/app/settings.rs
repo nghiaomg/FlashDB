@@ -138,6 +138,17 @@ fn note(text: String, cx: &App) -> Div {
         .child(text)
 }
 
+/// Two halves side by side, stacked when the window is too narrow.
+fn columns(left: impl IntoElement, right: impl IntoElement) -> Div {
+    let half = || div().flex_1().min_w(px(380.));
+    h_flex()
+        .flex_wrap()
+        .items_start()
+        .gap_4()
+        .child(half().child(left))
+        .child(half().child(right))
+}
+
 fn choice(id: &'static str, label: String, selected: bool) -> Button {
     Button::new(id)
         .outline()
@@ -338,12 +349,12 @@ impl AppView {
                 }))
         });
         let body = match page.section {
-            Section::General => self.render_general(cx),
+            Section::General => self.render_general(page, cx),
             Section::Agent => self.render_agent(page, cx),
             Section::Connections => self.render_connection_settings(cx),
             Section::Data => self.render_data(cx),
             Section::Shortcuts => render_shortcuts(cx),
-            Section::About => render_about(cx),
+            Section::About => self.render_about(cx),
         };
         let title = SECTIONS
             .iter()
@@ -383,7 +394,8 @@ impl AppView {
                     .overflow_y_scroll()
                     .child(
                         v_flex()
-                            .max_w(px(640.))
+                            .w_full()
+                            .max_w(px(1040.))
                             .mx_auto()
                             .p_6()
                             .gap_4()
@@ -404,7 +416,7 @@ impl AppView {
             )
     }
 
-    fn render_general(&self, cx: &mut Context<Self>) -> Div {
+    fn render_general(&self, page: &SettingsPage, cx: &mut Context<Self>) -> Div {
         let language = |id, label: &str, value: Language| {
             choice(id, label.to_string(), self.language == value).on_click(cx.listener(
                 move |this, _, _, cx| {
@@ -440,11 +452,68 @@ impl AppView {
                 IconName::Moon,
                 ColorScheme::Dark,
             ));
-        v_flex().gap_4().child(
-            card("settings.appearance", IconName::Palette, cx)
-                .child(row("settings.language", None, languages, cx))
-                .child(row("settings.theme", None, schemes, cx)),
-        )
+        let appearance = card("settings.appearance", IconName::Palette, cx)
+            .child(row("settings.language", None, languages, cx))
+            .child(row("settings.theme", None, schemes, cx));
+
+        // Where the other sections stand, with a way into each.
+        let config = page.config(cx);
+        let model = if config.is_ready() {
+            config.model().to_string()
+        } else {
+            i18n::t("settings.incomplete")
+        };
+        let saved = self.profiles.len().to_string();
+        let open = self.connected.len().to_string();
+        let chats = self.chat.history.len().to_string();
+        let queries = prefs::query_history(&self.backend.store).len().to_string();
+        let overview = card("settings.overview", IconName::LayoutDashboard, cx)
+            .child(self.summary_row(Section::Agent, model, cx))
+            .child(self.summary_row(
+                Section::Connections,
+                i18n::tv(
+                    "settings.connectionCount",
+                    &[("saved", saved), ("open", open)],
+                ),
+                cx,
+            ))
+            .child(self.summary_row(
+                Section::Data,
+                format!(
+                    "{} · {}",
+                    i18n::tv("settings.chatCount", &[("count", chats)]),
+                    i18n::tv("settings.queryCount", &[("count", queries)])
+                ),
+                cx,
+            ));
+        columns(appearance, overview)
+    }
+
+    /// One line of the overview: a section, what it holds, and a way in.
+    fn summary_row(&self, section: Section, text: String, cx: &mut Context<Self>) -> Div {
+        let Some((_, label, icon)) = SECTIONS.iter().find(|(entry, ..)| *entry == section) else {
+            return div();
+        };
+        h_flex()
+            .gap_3()
+            .items_center()
+            .child(ui::icon(*icon))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().child(i18n::t(label)))
+                    .child(note(text, cx)),
+            )
+            .child(
+                Button::new(("summary", section as usize))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::ChevronRight))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_settings(section, window, cx);
+                    })),
+            )
     }
 
     fn render_agent(&self, page: &SettingsPage, cx: &mut Context<Self>) -> Div {
@@ -541,11 +610,7 @@ impl AppView {
         let privacy = card("settings.privacy", IconName::ShieldCheck, cx)
             .child(note(i18n::t("chat.privacy"), cx))
             .child(note(i18n::t("settings.credentials"), cx));
-        v_flex()
-            .gap_4()
-            .child(model)
-            .child(behaviour)
-            .child(privacy)
+        columns(model, v_flex().gap_4().child(behaviour).child(privacy))
     }
 
     fn render_connection_settings(&self, cx: &mut Context<Self>) -> Div {
@@ -665,7 +730,24 @@ impl AppView {
         let file = card("settings.file", IconName::FileCog, cx)
             .child(div().text_xs().child(path))
             .child(note(i18n::t("settings.fileNote"), cx));
-        v_flex().gap_4().child(history).child(file)
+        columns(history, file)
+    }
+
+    fn render_about(&self, cx: &mut Context<Self>) -> Div {
+        let about = card("settings.about", IconName::Info, cx)
+            .child(div().child(format!("FlashDB {}", env!("CARGO_PKG_VERSION"))))
+            .child(note(i18n::t("settings.aboutText"), cx));
+        let databases = card("settings.databases", IconName::Database, cx).children(
+            [
+                "PostgreSQL",
+                "MySQL / MariaDB",
+                "DuckDB",
+                "MongoDB",
+                "Redis",
+            ]
+            .map(|name| div().child(name)),
+        );
+        columns(about, databases)
     }
 }
 
@@ -695,12 +777,4 @@ fn render_shortcuts(cx: &App) -> Div {
         list = list.child(row(label, None, keys, cx));
     }
     v_flex().child(list)
-}
-
-fn render_about(cx: &App) -> Div {
-    v_flex().child(
-        card("settings.about", IconName::Info, cx)
-            .child(div().child(format!("FlashDB {}", env!("CARGO_PKG_VERSION"))))
-            .child(note(i18n::t("settings.aboutText"), cx)),
-    )
 }

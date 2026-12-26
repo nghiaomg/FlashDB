@@ -136,6 +136,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "settings.aboutText",
         "A database client with a chat mode, written in Rust with GPUI.",
     ),
+    ("classic.tables", "Tables"),
+    ("classic.noTables", "No tables yet."),
+    ("classic.recent", "Recent queries"),
+    ("classic.noRecent", "Queries you run show up here."),
+    ("settings.overview", "Overview"),
+    (
+        "settings.connectionCount",
+        "{saved} saved, {open} connected",
+    ),
+    ("settings.databases", "Supported databases"),
     ("classic.export", "Export"),
     (
         "classic.runHint",

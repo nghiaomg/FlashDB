@@ -139,6 +139,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "settings.aboutText",
         "Ứng dụng quản lý database có chế độ chat, viết bằng Rust và GPUI.",
     ),
+    ("classic.tables", "Bảng"),
+    ("classic.noTables", "Chưa có bảng nào."),
+    ("classic.recent", "Truy vấn gần đây"),
+    ("classic.noRecent", "Truy vấn đã chạy sẽ hiện ở đây."),
+    ("settings.overview", "Tổng quan"),
+    (
+        "settings.connectionCount",
+        "{saved} đã lưu, {open} đang kết nối",
+    ),
+    ("settings.databases", "Cơ sở dữ liệu hỗ trợ"),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",
