@@ -4,7 +4,7 @@
 use super::grid::{RowsDelegate, fields_from_reply, rows_from_reply};
 use super::history::HistoryPanel;
 use super::plan_view::render_plan;
-use super::{AppView, TabBody, run_backend};
+use super::{AppView, TabBody, run_backend, ui};
 use crate::backend::db::Driver;
 use crate::backend::prefs;
 use crate::backend::service;
@@ -13,9 +13,11 @@ use crate::domain::result_stats::{ColumnStats, column_stats, to_markdown};
 use crate::domain::sql_format::format_sql;
 use crate::domain::workspace::{QueryHistoryEntry, now_millis};
 use crate::i18n;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -75,6 +77,42 @@ impl QueryTab {
     pub fn render(&self, id: u64, cx: &mut Context<AppView>) -> impl IntoElement {
         let running = self.running;
         let is_sql = self.driver.is_sql();
+        let has_rows = self.plan.is_none() && !self.grid.read(cx).delegate().fields.is_empty();
+        let app = cx.entity();
+        let export = Button::new(("export", id))
+            .outline()
+            .small()
+            .icon(ui::icon(IconName::Download))
+            .label(i18n::t("classic.export"))
+            .disabled(!has_rows)
+            .dropdown_menu(move |menu, _, _| {
+                menu.item(ui::menu_item(
+                    &app,
+                    i18n::t("result.exportCsv"),
+                    move |this, _, cx| this.export_tab(id, true, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.exportJson"),
+                    move |this, _, cx| this.export_tab(id, false, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.exportXlsx"),
+                    move |this, _, cx| this.export_tab_xlsx(id, cx),
+                ))
+                .separator()
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.copyTsv"),
+                    move |this, _, cx| this.copy_tab_tsv(id, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.copyMarkdown"),
+                    move |this, _, cx| this.copy_tab_markdown(id, cx),
+                ))
+            });
         let toolbar = h_flex()
             .gap_2()
             .items_center()
@@ -85,6 +123,7 @@ impl QueryTab {
                 Button::new(("run", id))
                     .primary()
                     .small()
+                    .icon(ui::icon(IconName::Play))
                     .label(i18n::t("query.run"))
                     .loading(running)
                     .disabled(running)
@@ -122,62 +161,35 @@ impl QueryTab {
                         this.format_tab_sql(id, window, cx);
                     })),
             )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if cfg!(target_os = "macos") {
+                        "Cmd + Enter"
+                    } else {
+                        "Ctrl + Enter"
+                    }),
+            )
             .child(div().flex_1())
             .child(
                 Button::new(("history-toggle", id))
-                    .outline()
+                    .ghost()
                     .small()
+                    .icon(ui::icon(IconName::Clock))
                     .label(i18n::t("query.history"))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_history(id, cx))),
-            )
-            .child(
-                Button::new(("export-csv", id))
-                    .ghost()
-                    .small()
-                    .label(i18n::t("result.exportCsv"))
-                    .disabled(self.plan.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| this.export_tab(id, true, cx))),
-            )
-            .child(
-                Button::new(("export-json", id))
-                    .ghost()
-                    .small()
-                    .label(i18n::t("result.exportJson"))
-                    .disabled(self.plan.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| this.export_tab(id, false, cx))),
-            )
-            .child(
-                Button::new(("export-xlsx", id))
-                    .ghost()
-                    .small()
-                    .label(i18n::t("result.exportXlsx"))
-                    .disabled(self.plan.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| this.export_tab_xlsx(id, cx))),
-            )
-            .child(
-                Button::new(("copy-tsv", id))
-                    .ghost()
-                    .small()
-                    .label(i18n::t("result.copyTsv"))
-                    .disabled(self.plan.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| this.copy_tab_tsv(id, cx))),
-            )
-            .child(
-                Button::new(("copy-markdown", id))
-                    .ghost()
-                    .small()
-                    .label(i18n::t("result.copyMarkdown"))
-                    .disabled(self.plan.is_some())
-                    .on_click(cx.listener(move |this, _, _, cx| this.copy_tab_markdown(id, cx))),
             )
             .child(
                 Button::new(("stats", id))
                     .ghost()
                     .small()
+                    .icon(ui::icon(IconName::ChartColumn))
                     .label(i18n::t("result.stats"))
-                    .disabled(self.plan.is_some())
+                    .disabled(!has_rows)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_stats(id, cx))),
-            );
+            )
+            .child(export);
 
         let status = match &self.error {
             Some(error) => div().text_color(cx.theme().danger).child(error.clone()),
@@ -203,8 +215,22 @@ impl QueryTab {
                 .children(lines.into_iter().map(|line| div().child(line)))
         });
 
+        // Before a run, and after a script without columns, say so instead of
+        // drawing an empty table.
         let result = match &self.plan {
             Some(plan) => render_plan(plan, cx).into_any_element(),
+            None if !has_rows => {
+                let text = if self.message.is_empty() {
+                    i18n::t("classic.runHint")
+                } else {
+                    self.message.to_string()
+                };
+                ui::placeholder(IconName::SquareTerminal, text, cx)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded_lg()
+                    .into_any_element()
+            }
             None => div()
                 .size_full()
                 .child(DataTable::new(&self.grid).stripe(true).bordered(true))
@@ -213,7 +239,7 @@ impl QueryTab {
 
         v_flex()
             .size_full()
-            .p_2()
+            .p_3()
             .gap_2()
             .child(Editor::new(&self.editor).h(px(190.)))
             .child(toolbar)

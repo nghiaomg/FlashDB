@@ -228,9 +228,14 @@ async fn renaming_a_column_targets_the_connection_of_its_table(cx: &mut TestAppC
     let app = TestApp::open(cx).await;
     let table_tab = app.staging_table_behind_production(cx);
 
+    // "Rename column" is the second entry of the tab's "more" menu.
     app.in_window(cx, |window, cx| {
         window.render_frame(cx);
-        window.click(("table-rename-column", table_tab), cx);
+        window.click(("table-more", table_tab), cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
     });
     app.confirm_rename(cx, "user_id");
 

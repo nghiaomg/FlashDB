@@ -2,13 +2,15 @@
 //! of the active connection, and the snippets panel. Port of `Sidebar.svelte`,
 //! `ConnectionList.svelte` and `SidebarTree.svelte`.
 
-use super::{AppView, parse_hex_color};
+use super::{AppView, TabBody, parse_hex_color, ui};
 use crate::backend::db::Driver;
 use crate::domain::dialect::driver_label;
 use crate::domain::profile::Environment;
 use crate::i18n;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -31,7 +33,7 @@ impl AppView {
             .bg(cx.theme().sidebar)
             .child(
                 h_flex()
-                    .h(px(34.))
+                    .h(px(38.))
                     .flex_shrink_0()
                     .px_2()
                     .items_center()
@@ -45,7 +47,7 @@ impl AppView {
                         Button::new("sidebar-add-connection")
                             .ghost()
                             .xsmall()
-                            .label("+")
+                            .icon(ui::icon(IconName::Plus))
                             .tooltip(i18n::t("sidebar.addConnection"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_connection_dialog(None, window, cx);
@@ -141,7 +143,44 @@ impl AppView {
         );
         let connect_id = id.clone();
         let edit_profile = profile.clone();
-        let delete_id = id.clone();
+
+        let app = cx.entity();
+        let menu_id = id.clone();
+        let menu = Button::new(SharedString::from(format!("menu-{id}")))
+            .ghost()
+            .xsmall()
+            .icon(ui::icon(IconName::Ellipsis))
+            .dropdown_menu(move |menu, _, _| {
+                let id = menu_id.clone();
+                let toggle = id.clone();
+                let delete = id.clone();
+                let edit = edit_profile.clone();
+                let label = if is_connected {
+                    "settings.disconnect"
+                } else {
+                    "settings.connect"
+                };
+                menu.item(ui::menu_item(&app, i18n::t(label), move |this, _, cx| {
+                    if is_connected {
+                        this.disconnect(toggle.clone(), cx);
+                    } else {
+                        this.connect(toggle.clone(), cx);
+                    }
+                }))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("connectionList.editConnection"),
+                    move |this, window, cx| {
+                        this.open_connection_dialog(Some(edit.clone()), window, cx);
+                    },
+                ))
+                .separator()
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("settings.delete"),
+                    move |this, _, cx| this.delete_profile(&delete, cx),
+                ))
+            });
 
         h_flex()
             .id(SharedString::from(format!("connection-{id}")))
@@ -151,6 +190,7 @@ impl AppView {
             .items_center()
             .rounded_md()
             .cursor_pointer()
+            .hover(|row| row.bg(cx.theme().muted))
             .when(is_active, |this| this.bg(cx.theme().secondary))
             .child(div().size(px(8.)).rounded_full().bg(accent).flex_shrink_0())
             .child(
@@ -158,44 +198,43 @@ impl AppView {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(profile.config.name.clone()),
+                        h_flex()
+                            .gap_1()
+                            .items_center()
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(profile.config.name.clone()),
+                            )
+                            .when(is_connected, |name| {
+                                name.child(
+                                    div()
+                                        .size(px(6.))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(cx.theme().success),
+                                )
+                            }),
                     )
                     .child(
                         div()
                             .text_xs()
                             .overflow_hidden()
                             .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_color(cx.theme().muted_foreground)
                             .child(subtitle),
                     ),
             )
-            .when(is_connected, |this| {
-                this.child(div().text_xs().text_color(cx.theme().success).child("●"))
-            })
             .child(
-                Button::new(SharedString::from(format!("edit-{id}")))
-                    .ghost()
-                    .xsmall()
-                    .label("✎")
-                    .tooltip(i18n::t("connectionList.editConnection"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.open_connection_dialog(Some(edit_profile.clone()), window, cx);
-                    })),
-            )
-            .child(
-                Button::new(SharedString::from(format!("delete-{id}")))
-                    .ghost()
-                    .xsmall()
-                    .label("×")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.delete_profile(&delete_id, cx);
-                    })),
+                // Opening the menu must not also pick the connection.
+                div()
+                    .id(SharedString::from(format!("menu-area-{id}")))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(menu),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.connected.contains(&connect_id) {
@@ -230,22 +269,29 @@ impl AppView {
             Some(schemas) => {
                 for schema in schemas {
                     let name = schema.name.clone();
+                    let chevron = if schema.expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    };
                     let toggle_name = name.clone();
                     rows.push(
                         h_flex()
                             .id(SharedString::from(format!("schema-{name}")))
-                            .px_2()
-                            .py_px()
+                            .mx_1()
+                            .px_1()
+                            .h(px(26.))
                             .gap_1()
                             .items_center()
+                            .rounded_md()
                             .cursor_pointer()
+                            .hover(|row| row.bg(cx.theme().muted))
                             .child(
                                 div()
-                                    .w(px(12.))
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(if schema.expanded { "▾" } else { "▸" }),
+                                    .child(ui::icon(chevron)),
                             )
-                            .child(div().child(name.clone()))
+                            .child(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_schema(toggle_name.clone(), cx);
                             }))
@@ -266,39 +312,69 @@ impl AppView {
                                     let table_name = table.clone();
                                     let rename_schema = name.clone();
                                     let rename_table = table.clone();
+                                    let group = SharedString::from(format!("row-{name}.{table}"));
+                                    let shown = self.tabs.iter().any(|tab| {
+                                        Some(tab.id) == self.active_tab
+                                            && matches!(&tab.body, TabBody::Table(view)
+                                                if view.schema == name && &view.table == table)
+                                    });
                                     rows.push(
                                         h_flex()
                                             .id(SharedString::from(format!("table-{name}.{table}")))
-                                            .pl(px(28.))
-                                            .pr_2()
-                                            .py_px()
-                                            .gap_1()
+                                            .group(group.clone())
+                                            .mx_1()
+                                            .pl(px(24.))
+                                            .pr_1()
+                                            .h(px(26.))
+                                            .gap_2()
                                             .items_center()
+                                            .rounded_md()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
                                             .cursor_pointer()
-                                            .child(div().flex_1().min_w_0().child(table.clone()))
+                                            .hover(|row| row.bg(cx.theme().muted))
+                                            .when(shown, |row| row.bg(cx.theme().secondary))
+                                            .child(
+                                                div()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child(ui::icon(IconName::Table2)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .child(table.clone()),
+                                            )
                                             .when(can_rename, |row| {
                                                 row.child(
-                                                    Button::new(SharedString::from(format!(
-                                                        "rename-{name}.{table}"
-                                                    )))
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .label("✎")
-                                                    .tooltip(i18n::t("explorer.renameTable"))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            // The rename must not also open the table.
-                                                            cx.stop_propagation();
-                                                            this.open_rename_table_dialog(
-                                                                rename_schema.clone(),
-                                                                rename_table.clone(),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    )),
+                                                    div()
+                                                        .invisible()
+                                                        .group_hover(group.clone(), |s| s.visible())
+                                                        .child(
+                                                            Button::new(SharedString::from(
+                                                                format!("rename-{name}.{table}"),
+                                                            ))
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .icon(ui::icon(IconName::Pencil))
+                                                            .tooltip(i18n::t(
+                                                                "explorer.renameTable",
+                                                            ))
+                                                            .on_click(cx.listener(
+                                                                move |this, _, window, cx| {
+                                                                    // The rename must not also open the table.
+                                                                    cx.stop_propagation();
+                                                                    this.open_rename_table_dialog(
+                                                                        rename_schema.clone(),
+                                                                        rename_table.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            )),
+                                                        ),
                                                 )
                                             })
                                             .on_click(cx.listener(move |this, _, window, cx| {

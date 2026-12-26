@@ -136,6 +136,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "settings.aboutText",
         "A database client with a chat mode, written in Rust with GPUI.",
     ),
+    ("classic.export", "Export"),
+    (
+        "classic.runHint",
+        "Write a query, then run it to see the results here.",
+    ),
+    ("classic.search", "Search commands and tables…"),
     ("chat.save", "Save"),
     ("common.cancel", "Cancel"),
     ("common.close", "Close"),

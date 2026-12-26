@@ -185,7 +185,8 @@ fn row_action_button(link: Option<TableLink>, row_ix: usize) -> impl IntoElement
         Button::new(("row-delete", row_ix))
             .ghost()
             .xsmall()
-            .label(i18n::t("data.deleteRow"))
+            .icon(super::ui::icon(gpui_kit::assets::IconName::Trash))
+            .tooltip(i18n::t("data.deleteRow"))
             .on_click(move |_, window, cx| {
                 if let Some(link) = &link {
                     let tab_id = link.tab_id;

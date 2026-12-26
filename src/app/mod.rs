@@ -29,6 +29,7 @@ mod snippets;
 mod table_tab;
 #[cfg(test)]
 mod tests;
+mod ui;
 
 use crate::backend::db::Driver;
 use crate::backend::prefs;
@@ -39,6 +40,7 @@ use crate::domain::workspace::{ColorScheme, Snippet};
 use crate::i18n::{self, Language};
 use diagnostics::DiagnosticsTab;
 use explorer::Explorer;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -200,6 +202,7 @@ impl AppView {
         if scheme == ColorScheme::Dark {
             Theme::change(ThemeMode::Dark, Some(window), cx);
         }
+        ui::tune_theme(cx);
         let profiles = prefs::connections(&backend.store);
         let snippets = prefs::snippets(&backend.store);
 
@@ -334,7 +337,9 @@ impl AppView {
                     this.connected.insert(id.clone());
                     this.active_connection = Some(id.clone());
                     this.follow_active_connection(cx);
-                    let version = reply["serverVersion"].as_str().unwrap_or("").to_string();
+                    // Without the build notes some servers append.
+                    let version = reply["serverVersion"].as_str().unwrap_or("");
+                    let version = version.split(" (").next().unwrap_or("").to_string();
                     this.set_status(format!("{name} · {version}"));
                     this.reload_schema_cache(&id, cx);
                     this.load_schemas(id, cx);
@@ -381,6 +386,7 @@ impl AppView {
             ColorScheme::Dark => ThemeMode::Dark,
         };
         Theme::change(mode, Some(window), cx);
+        ui::tune_theme(cx);
         prefs::set_theme(&self.backend.store, self.scheme);
         cx.notify();
     }
@@ -466,6 +472,12 @@ impl AppView {
             });
             body._editor_changes = Some(changes);
         }
+        // Ready to type, after whatever the editor starts with.
+        body.editor.update(cx, |editor, cx| {
+            let end = editor.value().len();
+            editor.set_selected_range(end..end, cx);
+            editor.focus(window, cx);
+        });
         self.tabs.push(Tab {
             id,
             title: title.into(),
@@ -622,33 +634,46 @@ impl AppView {
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let has_connection = self.active_connection.is_some();
+        let muted = cx.theme().muted_foreground;
         h_flex()
-            .h(px(34.))
+            .h(px(38.))
             .flex_shrink_0()
             .items_center()
-            .gap_1()
-            .px_2()
             .border_b_1()
             .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
             .overflow_x_hidden()
             .children(self.tabs.iter().map(|tab| {
                 let id = tab.id;
                 let active = self.active_tab == Some(id);
+                let kind = match tab.body {
+                    TabBody::Query(_) => IconName::SquareTerminal,
+                    TabBody::Table(_) => IconName::Table2,
+                    TabBody::Diagnostics(_) => IconName::Activity,
+                };
                 h_flex()
                     .id(("tab", id))
-                    .h(px(28.))
-                    .px_2()
+                    .h_full()
+                    .px_3()
                     .gap_2()
                     .items_center()
-                    .rounded_md()
+                    .border_r_1()
+                    .border_color(cx.theme().border)
                     .cursor_pointer()
-                    .when(active, |this| this.bg(cx.theme().secondary))
-                    .child(div().child(tab.title.clone()))
+                    .map(|tab| {
+                        if active {
+                            tab.bg(cx.theme().background)
+                        } else {
+                            tab.text_color(muted)
+                        }
+                    })
+                    .child(ui::icon(kind))
+                    .child(div().whitespace_nowrap().child(tab.title.clone()))
                     .child(
                         Button::new(("close-tab", id))
                             .ghost()
                             .xsmall()
-                            .label("×")
+                            .icon(ui::icon(IconName::X))
                             .tooltip(i18n::t("tabs.closeTab"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -658,15 +683,17 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(id, cx)))
             }))
             .child(
-                Button::new("new-query")
-                    .ghost()
-                    .xsmall()
-                    .label("+")
-                    .tooltip(i18n::t("tabs.newQuery"))
-                    .disabled(!has_connection)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.new_query_tab(None, window, cx)),
-                    ),
+                div().px_1().child(
+                    Button::new("new-query")
+                        .ghost()
+                        .small()
+                        .icon(ui::icon(IconName::Plus))
+                        .tooltip(i18n::t("tabs.newQuery"))
+                        .disabled(!has_connection)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.new_query_tab(None, window, cx)),
+                        ),
+                ),
             )
     }
 
@@ -699,20 +726,46 @@ impl AppView {
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, description) = if self.active_connection.is_none() {
+        let connected = self.active_connection.is_some();
+        let (title, description) = if connected {
+            (i18n::t("empty.pickTitle"), i18n::t("empty.pickDescription"))
+        } else {
             (
                 i18n::t("empty.noConnectionTitle"),
                 i18n::t("empty.noConnectionDescription"),
             )
-        } else {
-            (i18n::t("empty.pickTitle"), i18n::t("empty.pickDescription"))
         };
+        let action = Button::new("empty-action")
+            .primary()
+            .map(|button| {
+                if connected {
+                    button
+                        .icon(ui::icon(IconName::SquareTerminal))
+                        .label(i18n::t("tabs.newQuery"))
+                } else {
+                    button
+                        .icon(ui::icon(IconName::Plus))
+                        .label(i18n::t("chat.addConnection"))
+                }
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if connected {
+                    this.new_query_tab(None, window, cx);
+                } else {
+                    this.open_connection_dialog(None, window, cx);
+                }
+            }));
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
-            .gap_2()
+            .gap_3()
             .p_8()
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(gpui_kit::component::Icon::new(IconName::Database).large()),
+            )
             .child(
                 div()
                     .text_lg()
@@ -726,6 +779,7 @@ impl AppView {
                     .text_color(cx.theme().muted_foreground)
                     .child(description),
             )
+            .child(action)
     }
 
     /// Names the connection the visible tab runs against, which can differ from

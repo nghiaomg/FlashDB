@@ -188,7 +188,11 @@ impl AppView {
             dialog
                 .title(i18n::t("palette.title"))
                 .width(px(560.))
-                .child(div().h(px(360.)).child(List::new(&list)))
+                .child(
+                    div()
+                        .h(px(360.))
+                        .child(List::new(&list).search_placeholder(i18n::t("classic.search"))),
+                )
         });
         // After the dialog takes focus itself.
         window.defer(cx, move |window, cx| {

@@ -4,7 +4,7 @@
 
 use super::add_row::columns_from_reply;
 use super::grid::{RowsDelegate, TableLink, fields_from_reply, primary_key_names, rows_from_reply};
-use super::{AppView, TabBody, run_backend};
+use super::{AppView, TabBody, run_backend, ui};
 use crate::backend::db::{
     Driver, Field, quote_ident, quote_qualified, string_literal, supports_ilike, text_cast,
 };
@@ -17,10 +17,12 @@ use crate::domain::sql_builders::{
 };
 use crate::domain::workspace::{DeleteHistoryEntry, now_millis};
 use crate::i18n;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -187,13 +189,106 @@ impl TableTab {
             div().into_any_element()
         };
 
+        let app = cx.entity();
+        let export = Button::new(("table-export", id))
+            .outline()
+            .small()
+            .icon(ui::icon(IconName::Download))
+            .label(i18n::t("classic.export"))
+            .dropdown_menu(move |menu, _, _| {
+                menu.item(ui::menu_item(
+                    &app,
+                    i18n::t("result.exportCsv"),
+                    move |this, _, cx| this.export_table(id, true, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.exportJson"),
+                    move |this, _, cx| this.export_table(id, false, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.exportXlsx"),
+                    move |this, _, cx| this.export_table_xlsx(id, cx),
+                ))
+            });
+        let app = cx.entity();
+        let loading = self.loading;
+        let more = Button::new(("table-more", id))
+            .ghost()
+            .small()
+            .icon(ui::icon(IconName::Ellipsis))
+            .disabled(loading)
+            .dropdown_menu(move |menu, _, _| {
+                menu.item(ui::menu_item(
+                    &app,
+                    i18n::t("data.importCsv"),
+                    move |this, window, cx| this.open_csv_import(id, window, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("table.renameColumn"),
+                    move |this, window, cx| this.open_rename_column_dialog(id, window, cx),
+                ))
+            });
+
+        let header = h_flex()
+            .gap_2()
+            .items_center()
+            .flex_wrap()
+            .flex_shrink_0()
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{} /", self.schema)),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.table.clone()),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new(("page-prev", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::ChevronLeft))
+                    .disabled(!has_prev || self.loading)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.change_table_page(id, -1, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+            .child(
+                Button::new(("page-next", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::ChevronRight))
+                    .disabled(!has_next || self.loading)
+                    .on_click(cx.listener(move |this, _, _, cx| this.change_table_page(id, 1, cx))),
+            )
+            .child(export);
+
         let toolbar = h_flex()
             .gap_2()
             .items_center()
+            .flex_wrap()
             .flex_shrink_0()
             .child(
                 div()
-                    .w(px(260.))
+                    .w(px(280.))
+                    .flex_shrink_0()
                     .child(Input::new(&self.filter).small().cleanable(true)),
             )
             .child(
@@ -204,12 +299,12 @@ impl TableTab {
                     .disabled(self.loading)
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_table_filter(id, cx))),
             )
-            .child(div().flex_1())
             .when(self.driver.is_sql(), |row| {
                 row.child(
                     Button::new(("table-filter", id))
-                        .outline()
+                        .ghost()
                         .small()
+                        .icon(ui::icon(IconName::ListFilter))
                         .label(advanced_label)
                         .disabled(self.loading)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -225,91 +320,27 @@ impl TableTab {
                         .child(i18n::t("data.joinsCallout")),
                 )
             })
+            .child(div().flex_1())
+            .child(edit_controls)
             .when(can_add_row, |row| {
                 row.child(
                     Button::new(("table-add-row", id))
-                        .ghost()
+                        .outline()
                         .small()
+                        .icon(ui::icon(IconName::Plus))
                         .label(i18n::t("data.addRow"))
                         .disabled(self.loading)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_add_row(id, window, cx)
                         })),
                 )
-                .child(
-                    Button::new(("table-import-csv", id))
-                        .ghost()
-                        .small()
-                        .label(i18n::t("data.importCsv"))
-                        .disabled(self.loading)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_csv_import(id, window, cx)
-                        })),
-                )
-                .child(
-                    Button::new(("table-rename-column", id))
-                        .ghost()
-                        .small()
-                        .label(i18n::t("table.renameColumn"))
-                        .disabled(self.loading)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_rename_column_dialog(id, window, cx)
-                        })),
-                )
-            })
-            .child(edit_controls)
-            .child(
-                Button::new(("page-prev", id))
-                    .ghost()
-                    .small()
-                    .label("‹")
-                    .disabled(!has_prev || self.loading)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.change_table_page(id, -1, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .text_color(cx.theme().muted_foreground)
-                    .whitespace_nowrap()
-                    .child(label),
-            )
-            .child(
-                Button::new(("page-next", id))
-                    .ghost()
-                    .small()
-                    .label("›")
-                    .disabled(!has_next || self.loading)
-                    .on_click(cx.listener(move |this, _, _, cx| this.change_table_page(id, 1, cx))),
-            )
-            .child(
-                Button::new(("table-csv", id))
-                    .ghost()
-                    .small()
-                    .label(i18n::t("result.exportCsv"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.export_table(id, true, cx))),
-            )
-            .child(
-                Button::new(("table-json", id))
-                    .ghost()
-                    .small()
-                    .label(i18n::t("result.exportJson"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.export_table(id, false, cx))),
-            )
-            .child(
-                Button::new(("table-xlsx", id))
-                    .ghost()
-                    .small()
-                    .label(i18n::t("result.exportXlsx"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.export_table_xlsx(id, cx))),
-            );
+                .child(more)
+            });
 
-        let status = match &self.error {
-            Some(error) => div().text_color(cx.theme().danger).child(error.clone()),
-            None => div()
-                .text_color(cx.theme().muted_foreground)
-                .child(format!("{}.{}", self.schema, self.table)),
-        };
+        let error = self
+            .error
+            .as_ref()
+            .map(|error| div().text_color(cx.theme().danger).child(error.clone()));
 
         let hint = if self.error.is_some() || !has_fields {
             String::new()
@@ -321,21 +352,22 @@ impl TableTab {
 
         v_flex()
             .size_full()
-            .p_2()
+            .p_3()
             .gap_2()
+            .child(header)
             .child(toolbar)
-            .child(status)
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(hint),
-            )
+            .children(error)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .child(DataTable::new(&self.grid).stripe(true).bordered(true)),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(hint),
             )
     }
 }
