@@ -194,10 +194,13 @@ pub async fn query_explain(backend: &Backend, connection_id: &str, sql: &str) ->
         Ok(conn) => conn,
         Err(error) => return error,
     };
-    match conn.explain(sql).await {
-        Ok(plan) => json!({ "ok": true, "plan": plan }),
-        Err(error) => fail(error),
-    }
+    with_cancellation(backend, connection_id, async {
+        match conn.explain(sql).await {
+            Ok(plan) => json!({ "ok": true, "plan": plan }),
+            Err(error) => fail(error),
+        }
+    })
+    .await
 }
 
 pub async fn query_run_batch(
@@ -405,5 +408,34 @@ pub async fn schema_preview(
             })
         }
         Err(error) => fail(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backend() -> Backend {
+        let path = std::env::temp_dir().join(format!("flashdb-cancel-{}.json", std::process::id()));
+        Backend::new(Store::open(path).expect("test store"))
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_only_the_connection_it_names_and_only_once() {
+        let backend = backend();
+        assert!(!query_cancel(&backend, "a").await);
+
+        let slow = with_cancellation(&backend, "a", std::future::pending());
+        let cancel = async {
+            assert!(!query_cancel(&backend, "b").await);
+            assert!(query_cancel(&backend, "a").await);
+            assert!(!query_cancel(&backend, "a").await);
+        };
+        let (reply, ()) = tokio::join!(slow, cancel);
+        assert_eq!(reply, fail("Query canceled"));
+
+        let done = with_cancellation(&backend, "a", async { json!(1) }).await;
+        assert_eq!(done, json!(1));
+        assert!(backend.cancellations.lock().await.is_empty());
     }
 }

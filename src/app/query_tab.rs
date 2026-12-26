@@ -84,6 +84,15 @@ impl QueryTab {
                         this.run_query(id, sql, false, cx);
                     })),
             )
+            .when(running, |toolbar| {
+                toolbar.child(
+                    Button::new(("cancel", id))
+                        .outline()
+                        .small()
+                        .label(i18n::t("common.cancel"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.cancel_query(id, cx))),
+                )
+            })
             .child(
                 Button::new(("explain", id))
                     .outline()
@@ -318,6 +327,19 @@ impl AppView {
             move |this, reply, cx| {
                 this.apply_query_reply(tab_id, connection_id, sql, explain, reply, cx)
             },
+        );
+    }
+
+    /// Stops waiting for the query of a tab; its reply then arrives as "Query canceled".
+    pub fn cancel_query(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(connection_id) = self.tab_connection(tab_id) else {
+            return;
+        };
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::query_cancel(&backend, &connection_id).await },
+            |_, _, _| {},
         );
     }
 
