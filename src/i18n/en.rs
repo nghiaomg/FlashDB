@@ -383,6 +383,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "query.copied",
         "Query copied to clipboard. Transition callback missing.",
     ),
+    ("result.copyMarkdown", "Copy Markdown"),
+    ("result.stats", "Column stats"),
     ("result.copyTsv", "Copy as TSV"),
     ("result.copied", "Copied"),
     ("result.export", "Export"),

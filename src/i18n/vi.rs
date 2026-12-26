@@ -389,6 +389,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "query.copied",
         "Đã sao chép truy vấn vào clipboard. Thiếu callback chuyển tab.",
     ),
+    ("result.copyMarkdown", "Chép Markdown"),
+    ("result.stats", "Thống kê cột"),
     ("result.copyTsv", "Sao chép dạng TSV"),
     ("result.copied", "Đã sao chép"),
     ("result.export", "Xuất"),

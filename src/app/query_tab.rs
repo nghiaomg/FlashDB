@@ -9,6 +9,7 @@ use crate::backend::db::Driver;
 use crate::backend::prefs;
 use crate::backend::service;
 use crate::domain::export::{rows_to_csv, rows_to_json};
+use crate::domain::result_stats::{ColumnStats, column_stats, to_markdown};
 use crate::domain::sql_format::format_sql;
 use crate::domain::workspace::{QueryHistoryEntry, now_millis};
 use crate::i18n;
@@ -31,6 +32,7 @@ pub struct QueryTab {
     pub message: SharedString,
     pub error: Option<SharedString>,
     pub running: bool,
+    pub show_stats: bool,
 }
 
 impl QueryTab {
@@ -59,6 +61,7 @@ impl QueryTab {
             message: SharedString::default(),
             error: None,
             running: false,
+            show_stats: false,
         }
     }
 
@@ -145,6 +148,22 @@ impl QueryTab {
                     .label(i18n::t("result.copyTsv"))
                     .disabled(self.plan.is_some())
                     .on_click(cx.listener(move |this, _, _, cx| this.copy_tab_tsv(id, cx))),
+            )
+            .child(
+                Button::new(("copy-markdown", id))
+                    .ghost()
+                    .small()
+                    .label(i18n::t("result.copyMarkdown"))
+                    .disabled(self.plan.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| this.copy_tab_markdown(id, cx))),
+            )
+            .child(
+                Button::new(("stats", id))
+                    .ghost()
+                    .small()
+                    .label(i18n::t("result.stats"))
+                    .disabled(self.plan.is_some())
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_stats(id, cx))),
             );
 
         let status = match &self.error {
@@ -153,6 +172,23 @@ impl QueryTab {
                 .text_color(cx.theme().muted_foreground)
                 .child(self.message.clone()),
         };
+
+        let stats = (self.show_stats && self.plan.is_none()).then(|| {
+            let delegate = self.grid.read(cx).delegate();
+            let lines: Vec<String> = delegate
+                .fields
+                .iter()
+                .map(|field| stats_line(&field.name, &column_stats(&delegate.rows, &field.name)))
+                .collect();
+            v_flex()
+                .id("stats-scroll")
+                .max_h(px(140.))
+                .overflow_y_scroll()
+                .text_xs()
+                .font_family("monospace")
+                .text_color(cx.theme().muted_foreground)
+                .children(lines.into_iter().map(|line| div().child(line)))
+        });
 
         let result = match &self.plan {
             Some(plan) => render_plan(plan, cx).into_any_element(),
@@ -169,6 +205,7 @@ impl QueryTab {
             .child(Editor::new(&self.editor).h(px(190.)))
             .child(toolbar)
             .child(status)
+            .children(stats)
             .child(
                 h_flex()
                     .flex_1()
@@ -406,5 +443,44 @@ impl AppView {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.set_status(i18n::t("result.copied"));
         cx.notify();
+    }
+
+    fn query_tab_mut(&mut self, tab_id: u64) -> Option<&mut QueryTab> {
+        self.tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &mut tab.body {
+                TabBody::Query(query) => Some(query),
+                _ => None,
+            })
+    }
+
+    fn toggle_stats(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if let Some(query) = self.query_tab_mut(tab_id) {
+            query.show_stats = !query.show_stats;
+            cx.notify();
+        }
+    }
+
+    fn copy_tab_markdown(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(grid) = self.query_tab_mut(tab_id).map(|query| query.grid.clone()) else {
+            return;
+        };
+        let delegate = grid.read(cx).delegate();
+        let columns: Vec<String> = delegate.fields.iter().map(|f| f.name.clone()).collect();
+        let text = to_markdown(&columns, &delegate.rows, 100);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.set_status(i18n::t("result.copied"));
+        cx.notify();
+    }
+}
+
+fn stats_line(name: &str, stats: &ColumnStats) -> String {
+    let counts = format!("{name}: n {} · nulls {}", stats.total, stats.nulls);
+    match stats.numeric {
+        Some((min, max, sum, avg)) => {
+            format!("{counts} · min {min} · max {max} · avg {avg} · sum {sum}")
+        }
+        None => counts,
     }
 }
