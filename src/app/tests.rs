@@ -385,3 +385,14 @@ async fn comparing_pasted_schemas_fills_the_script(cx: &mut TestAppContext) {
         });
     });
 }
+
+#[gpui_kit::test]
+async fn shortcuts_work_before_anything_is_clicked(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    cx.update(super::bind_keys);
+    app.in_window(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.dispatch_keystroke(gpui_kit::Keystroke::parse("ctrl-k").expect("keystroke"), cx);
+        assert!(window.has_active_dialog(cx));
+    });
+}

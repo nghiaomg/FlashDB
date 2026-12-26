@@ -113,7 +113,9 @@ impl ErView {
                 for edge in &edges {
                     let at = |x: f32, y: f32| bounds.origin + point(px(x * zoom), px(y * zoom));
                     let (from, to) = (edge.from, edge.to);
-                    let (first, second) = if edge.self_reference {
+                    let (first, second) = if edge.stacked {
+                        ((from.0 + 48., from.1), (to.0 + 48., to.1))
+                    } else if edge.self_reference {
                         let top = from.1.min(to.1) - 22.;
                         ((from.0 + 64., top), (to.0 - 64., top))
                     } else {

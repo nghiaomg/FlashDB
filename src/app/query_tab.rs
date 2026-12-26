@@ -78,6 +78,8 @@ impl QueryTab {
         let toolbar = h_flex()
             .gap_2()
             .items_center()
+            // Narrow windows cannot fit every button on one line.
+            .flex_wrap()
             .flex_shrink_0()
             .child(
                 Button::new(("run", id))
@@ -221,6 +223,7 @@ impl QueryTab {
                 h_flex()
                     .flex_1()
                     .min_h_0()
+                    .items_stretch()
                     .gap_2()
                     .child(div().flex_1().min_w_0().min_h_0().child(result))
                     .when(self.history.open, |row| {

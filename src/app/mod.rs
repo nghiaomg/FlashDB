@@ -156,6 +156,8 @@ pub struct AppView {
     /// Table and column names per connection, for editor completion.
     schemas: std::collections::HashMap<String, completion::SharedSchema>,
     filter: Entity<InputState>,
+    /// Held while no input has focus, so that shortcuts still reach the window.
+    focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -187,6 +189,13 @@ impl AppView {
             }
         });
 
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        // Closing a tab or a dialog can remove whatever had focus.
+        let focus_lost = cx.on_focus_lost(window, |this: &mut Self, window, cx| {
+            window.focus(&this.focus, cx);
+        });
+
         Self {
             backend,
             profiles,
@@ -203,7 +212,8 @@ impl AppView {
             schemas: Default::default(),
             status: i18n::t("statusbar.disconnected").into(),
             filter,
-            _subscriptions: vec![filter_events],
+            focus,
+            _subscriptions: vec![filter_events, focus_lost],
         }
     }
 
@@ -617,6 +627,8 @@ impl AppView {
         };
         v_flex()
             .flex_1()
+            // The row around it centers its children; fill the height instead.
+            .h_full()
             .min_w_0()
             .min_h_0()
             .child(self.render_tab_bar(cx))
@@ -700,6 +712,7 @@ impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .key_context("FlashDB")
+            .track_focus(&self.focus)
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

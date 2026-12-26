@@ -24,6 +24,8 @@ pub struct Edge {
     /// Guessed from a `…_id` name rather than declared by the database.
     pub inferred: bool,
     pub self_reference: bool,
+    /// Both ends are in one column of boxes: the line loops round on the right.
+    pub stacked: bool,
 }
 
 #[derive(Debug, Default)]
@@ -105,9 +107,15 @@ pub fn layout(tables: &[TableInfo]) -> Diagram {
             };
             let (a, b) = (&diagram.nodes[from], &diagram.nodes[to]);
             let target_left = b.x + NODE_WIDTH <= a.x;
+            let stacked = from != to && a.x == b.x;
             diagram.edges.push(Edge {
                 from: anchor(a, row_of(table, column), !target_left),
-                to: anchor(b, row_of(&tables[to], &target_column), target_left),
+                to: anchor(
+                    b,
+                    row_of(&tables[to], &target_column),
+                    target_left || stacked,
+                ),
+                stacked,
                 inferred,
                 self_reference: from == to,
             });
@@ -160,6 +168,14 @@ mod tests {
         assert_eq!(diagram.edges[0].from.0, diagram.nodes[0].x + NODE_WIDTH);
         assert_eq!(diagram.edges[0].to.0, diagram.nodes[1].x);
         assert!(diagram.nodes[1].x > diagram.nodes[0].x);
+    }
+
+    #[test]
+    fn stacked_tables_are_joined_on_their_right_sides() {
+        let diagram = layout(&[table("a", &["c_id"]), table("b", &[]), table("c", &["id"])]);
+        let edge = &diagram.edges[0];
+        assert!(edge.stacked);
+        assert_eq!(edge.from.0, edge.to.0);
     }
 
     #[test]
