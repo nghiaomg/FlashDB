@@ -33,20 +33,16 @@ Tauri runtime.
 - **Light and dark themes.**
 - Settings persist as JSON in the platform config directory.
 
-### Feature status
+### Tools (Ctrl/Cmd+K)
 
-The GPUI port covers the core workflow above, including add row, CSV import,
-header sorting, row delete, the advanced filter builder (filter groups, sort
-order and joins), the PostgreSQL diagnostics tab (active queries, locks,
-slow queries, table sizes, unused indexes, cache hit rates, cancel and
-terminate, live refresh), the query history panel with its deleted-row and
-rename tabs (copy, reopen in the editor, and rollback statements), and table and column
-rename dialogs. The following features from the earlier Tauri build are
-**not yet ported**, and are tracked as follow-up work:
+- **Server monitor** for PostgreSQL, MySQL and Redis sessions.
+- **ER diagram** and **schema check**, using the database's own foreign keys.
+- **Compare** two schemas or row sets and run the generated SQL.
+- **Backup and restore** of SQL databases, and `pg_dump`/`pg_restore`.
+- **Profile** a result's columns and time a read-only query.
 
-- Rich EXPLAIN plan visualiser (the text plan tree is in place).
-- Drag-and-drop of a CSV file onto the import dialog (choosing a file works).
-- The newest/oldest sort toggle in the table toolbar.
+The port of the last Tauri build is still in progress;
+[docs/port-develop.md](docs/port-develop.md) lists what is left.
 
 ---
 
@@ -118,6 +114,12 @@ cargo run
 ```powershell
 cargo test
 ```
+
+Some tests need database servers and are skipped by default. Set
+`FLASHDB_TEST_PG` (user `postgres`, password `test`, database `shop`) and
+`FLASHDB_TEST_MYSQL` (user `flash`, password `test`, database `shop`) to their
+hosts and add `-- --include-ignored`. `.github/workflows/ci.yml` does this on
+Linux, and runs the other tests on Windows and macOS.
 
 ### Docker (Linux build and tests)
 

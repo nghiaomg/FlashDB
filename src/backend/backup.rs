@@ -37,6 +37,10 @@ struct Column {
     definition: String,
     json: bool,
     array: bool,
+    /// MySQL bytes, read and written as hex: as text they are mangled.
+    bytes: bool,
+    /// MySQL `BIT`, read and written as a number.
+    bits: bool,
     /// Fed by a sequence, which must be moved past the restored rows.
     sequence: bool,
 }
@@ -144,6 +148,7 @@ async fn describe_postgres(backend: &Backend, id: &str, table: &mut Table) -> Re
             json: matches!(kind.as_str(), "json" | "jsonb"),
             array: kind.ends_with("[]"),
             sequence: identity || serial,
+            ..Column::default()
         });
     }
     let constraints = query(
@@ -225,6 +230,26 @@ async fn describe(
             .await?;
             let computed: Vec<String> = computed.iter().map(|row| text(row, "name")).collect();
             table.columns.retain(|c| !computed.contains(&c.name));
+            for column in &mut table.columns {
+                let kind = table
+                    .info
+                    .columns
+                    .iter()
+                    .find(|(name, _)| *name == column.name)
+                    .map(|(_, kind)| kind.to_ascii_lowercase())
+                    .unwrap_or_default();
+                column.bits = kind == "bit";
+                column.bytes = [
+                    "binary",
+                    "blob",
+                    "geometry",
+                    "point",
+                    "linestring",
+                    "polygon",
+                ]
+                .iter()
+                .any(|part| kind.contains(part));
+            }
         }
         Driver::DuckDb => {
             let rows = query(
@@ -267,6 +292,8 @@ fn literal(driver: Driver, column: &Column, value: &Value) -> String {
     match value {
         Value::Null => "NULL".to_string(),
         value if column.json => string_literal(driver, &value.to_string()),
+        Value::String(hex) if column.bytes => format!("x'{hex}'"),
+        Value::String(number) if column.bits => number.clone(),
         value @ Value::Array(_) if column.array => string_literal(driver, &array_text(value)),
         value => value_to_sql_literal(driver, value, None),
     }
@@ -439,7 +466,16 @@ pub async fn export(
             let names: Vec<String> = table
                 .columns
                 .iter()
-                .map(|c| quote_ident(driver, &c.name))
+                .map(|c| {
+                    let name = quote_ident(driver, &c.name);
+                    if c.bytes {
+                        format!("HEX({name}) AS {name}")
+                    } else if c.bits {
+                        format!("{name} + 0 AS {name}")
+                    } else {
+                        name
+                    }
+                })
                 .collect();
             let name = quote_qualified(driver, &table.info.schema, &table.info.name);
             let sql = format!("SELECT {} FROM {name}", names.join(", "));
@@ -756,5 +792,71 @@ mod tests {
         let _ = std::fs::remove_file(dump);
         drop(backend);
         run_all(&admin, "pg", &["DROP DATABASE flashdb_copy WITH (FORCE)"]).await;
+    }
+
+    /// Set `FLASHDB_TEST_MYSQL` to a server with user `flash`, password
+    /// `test` and database `shop`.
+    #[tokio::test]
+    #[ignore = "needs a MySQL or MariaDB server"]
+    async fn mysql_round_trip_keeps_rows_keys_and_indexes() {
+        let config = ConnectionConfig {
+            id: "my".to_string(),
+            driver: Driver::MySql,
+            host: std::env::var("FLASHDB_TEST_MYSQL").expect("FLASHDB_TEST_MYSQL"),
+            port: 3306,
+            user: "flash".to_string(),
+            password: "test".to_string(),
+            database: "shop".to_string(),
+            ..ConnectionConfig::default()
+        };
+        let backend = connect("mysql", &config).await;
+        run_all(
+            &backend,
+            "my",
+            &[
+                "DROP TABLE IF EXISTS orders",
+                "DROP TABLE IF EXISTS users",
+                "CREATE TABLE users (id int AUTO_INCREMENT PRIMARY KEY, price decimal(10,2), \
+                 raw varbinary(8), at datetime(3), doc json, path varchar(20) UNIQUE, \
+                 flag bit(3), born date, spent time, twice decimal(10,2) AS (price * 2) STORED)",
+                "CREATE TABLE orders (id int PRIMARY KEY, user_id int, \
+                 FOREIGN KEY (user_id) REFERENCES users (id))",
+                "INSERT INTO users (price, raw, at, doc, path, flag, born, spent) VALUES \
+                 (9.50, x'00ff27', '2026-01-02 03:04:05.678', '{\"a\":\"b\"}', 'C:\\\\', \
+                 b'101', '2026-01-02', '-12:30:00')",
+                "INSERT INTO orders VALUES (1, 1)",
+            ],
+        )
+        .await;
+        let select = "SELECT id, price, hex(raw) AS raw, at, doc, path, flag + 0 AS flag, born, \
+                      spent, twice FROM users";
+        let before = query(&backend, "my", select).await.expect("before");
+
+        let snapshot = snapshot::load(&backend, "my", Driver::MySql, 1000)
+            .await
+            .expect("snapshot");
+        let orders = snapshot
+            .tables
+            .iter()
+            .find(|t| t.schema == "shop" && t.name == "orders")
+            .expect("orders");
+        assert_eq!(orders.primary_key, ["id"]);
+        assert_eq!(orders.foreign_keys.len(), 1);
+        assert!(orders.indexed.iter().any(|c| c == "user_id"));
+
+        let options = Options {
+            drop_first: true,
+            ..Options::default()
+        };
+        let backup = export(&backend, "my", &config, options)
+            .await
+            .expect("backup");
+        let (statements, _) = plan_restore(Driver::MySql, &backup.sql);
+        restore(&backend, "my", Driver::MySql, &statements)
+            .await
+            .unwrap_or_else(|error| panic!("{error}\n{}", backup.sql));
+        let after = query(&backend, "my", select).await.expect("after");
+        assert_eq!(after, before, "{}", backup.sql);
+        run_all(&backend, "my", &["DROP TABLE orders", "DROP TABLE users"]).await;
     }
 }
