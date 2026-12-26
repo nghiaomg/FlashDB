@@ -720,20 +720,21 @@ mod tests {
         assert!(sql.trim_end().ends_with("COMMIT;"), "{sql}");
     }
 
-    /// Needs a PostgreSQL server: set `FLASHPOSTGRE_TEST_PG` to its host
+    /// Needs a PostgreSQL server: set `FLASHDB_TEST_PG` to its host
     /// (user `postgres`, password `test`, database `shop`).
     #[test]
     #[ignore]
     fn rollback_restores_a_deleted_row_on_postgres() {
-        let host = std::env::var("FLASHPOSTGRE_TEST_PG").expect("FLASHPOSTGRE_TEST_PG");
-        let path =
-            std::env::temp_dir().join(format!("flashpostgre-pg-{}.json", std::process::id()));
-        let store = Store::open(path.clone());
-        store.set(
-            "connections",
-            json!([{"id": "pg", "name": "pg", "driver": "postgres", "host": host,
+        let host = std::env::var("FLASHDB_TEST_PG").expect("FLASHDB_TEST_PG");
+        let path = std::env::temp_dir().join(format!("flashdb-pg-{}.json", std::process::id()));
+        let store = Store::open(path.clone()).expect("test store");
+        store
+            .set(
+                "connections",
+                json!([{"id": "pg", "name": "pg", "driver": "postgres", "host": host,
                 "port": 5432, "database": "shop", "user": "postgres", "password": "test"}]),
-        );
+            )
+            .expect("save profile");
         let backend = Backend::new(store);
         crate::app::backend_runtime().block_on(async {
             let run = async |sql: &str| {

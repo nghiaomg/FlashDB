@@ -42,7 +42,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use table_tab::TableTab;
 
-actions!(flashpostgre, [NewQuery, RunQuery, CloseTab]);
+actions!(flashdb, [NewQuery, RunQuery, CloseTab]);
 
 /// Key bindings for the window-level actions.
 pub fn bind_keys(cx: &mut App) {
@@ -54,9 +54,9 @@ pub fn bind_keys(cx: &mut App) {
         ("ctrl-t", "ctrl-enter", "ctrl-w")
     };
     cx.bind_keys([
-        KeyBinding::new(new_query, NewQuery, Some("FlashPostgre")),
-        KeyBinding::new(run_query, RunQuery, Some("FlashPostgre")),
-        KeyBinding::new(close_tab, CloseTab, Some("FlashPostgre")),
+        KeyBinding::new(new_query, NewQuery, Some("FlashDB")),
+        KeyBinding::new(run_query, RunQuery, Some("FlashDB")),
+        KeyBinding::new(close_tab, CloseTab, Some("FlashDB")),
     ]);
 }
 
@@ -99,10 +99,24 @@ pub fn run_backend<E, T, Fut, Make, Apply>(
 
 /// Where the settings file lives: the same folder the Tauri build used.
 fn settings_path() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("dev.flashpostgre.app")
-        .join("flashpostgre.json")
+    let root = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    let path = root.join("dev.flashdb.app").join("flashdb.json");
+    adopt_old_settings(&root.join("dev.flashpostgre.app/flashpostgre.json"), &path);
+    path
+}
+
+/// The app was renamed from FlashPostgre: copy the old settings over once. The old file is kept.
+fn adopt_old_settings(old: &std::path::Path, new: &std::path::Path) {
+    if new.exists() || !old.exists() {
+        return;
+    }
+    let copied = new
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::copy(old, new));
+    if let Err(error) = copied {
+        eprintln!("failed to copy the old settings file: {error}");
+    }
 }
 
 pub enum TabBody {
@@ -137,7 +151,9 @@ pub struct AppView {
 
 impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_store(Store::open(settings_path()), window, cx)
+        let store = Store::open(settings_path())
+            .unwrap_or_else(|error| panic!("cannot open the settings file: {error}"));
+        Self::with_store(store, window, cx)
     }
 
     /// Builds the window over a given settings file.
@@ -464,7 +480,7 @@ impl AppView {
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(accent)
-                    .child("FlashPostgre"),
+                    .child("FlashDB"),
             )
             .child(div().flex_1())
             .child(
@@ -652,7 +668,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .key_context("FlashPostgre")
+            .key_context("FlashDB")
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

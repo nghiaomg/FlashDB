@@ -1,6 +1,8 @@
-use crate::backend::db::{self, ConnectionConfig, Driver, Field, QueryOutput};
+use crate::backend::db::{self, ConnectionConfig, Driver, Field, QueryOutput, SslSetting};
 use crate::backend::mongo::MongoSession;
 use crate::backend::redis_driver::RedisSession;
+use crate::backend::ssh_tunnel::{self, SshTunnel};
+use crate::backend::types::{SshTunnelSettings, TlsSettings};
 use mysql_async::prelude::Queryable;
 use serde_json::{Map, Value, json};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -8,7 +10,30 @@ use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_postgres::SimpleQueryMessage;
 
-pub enum Conn {
+/// All driver errors cross IPC; strip URI userinfo/passwords before returning.
+pub(crate) fn driver_error<E: std::fmt::Display>(error: E) -> String {
+    db::redact_credentials(&error.to_string())
+}
+
+fn read_cert(path: &str, kind: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|_| format!("{kind} certificate could not be read"))
+}
+
+fn native_tls_ca(path: &str) -> Result<native_tls::Certificate, String> {
+    let bytes = read_cert(path, "CA")?;
+    native_tls::Certificate::from_pem(&bytes)
+        .or_else(|_| native_tls::Certificate::from_der(&bytes))
+        .map_err(|_| "CA certificate is invalid".to_string())
+}
+
+fn native_tls_identity(tls: &TlsSettings) -> Result<native_tls::Identity, String> {
+    let cert = read_cert(&tls.client_cert_path, "client")?;
+    let key = read_cert(&tls.client_key_path, "client key")?;
+    native_tls::Identity::from_pkcs8(&cert, &key)
+        .map_err(|_| "client certificate/key pair is invalid".to_string())
+}
+
+enum ConnKind {
     Postgres(tokio_postgres::Client),
     MySql(AsyncMutex<mysql_async::Conn>),
     DuckDb(Arc<StdMutex<duckdb::Connection>>),
@@ -16,58 +41,85 @@ pub enum Conn {
     Redis(RedisSession),
 }
 
+/// A live database connection plus the optional bastion forwarder that keeps it reachable.
+pub struct Conn {
+    inner: ConnKind,
+    _tunnel: Option<Arc<SshTunnel>>,
+}
+
 impl Conn {
+    fn new(inner: ConnKind, tunnel: Option<Arc<SshTunnel>>) -> Conn {
+        Conn {
+            inner,
+            _tunnel: tunnel,
+        }
+    }
+
     pub fn driver(&self) -> Driver {
-        match self {
-            Conn::Postgres(_) => Driver::Postgres,
-            Conn::MySql(_) => Driver::MySql,
-            Conn::DuckDb(_) => Driver::DuckDb,
-            Conn::Mongo(_) => Driver::MongoDb,
-            Conn::Redis(_) => Driver::Redis,
+        match &self.inner {
+            ConnKind::Postgres(_) => Driver::Postgres,
+            ConnKind::MySql(_) => Driver::MySql,
+            ConnKind::DuckDb(_) => Driver::DuckDb,
+            ConnKind::Mongo(_) => Driver::MongoDb,
+            ConnKind::Redis(_) => Driver::Redis,
         }
     }
 
     pub async fn open(config: &ConnectionConfig) -> Result<Conn, String> {
-        let config = config.clone().normalized();
-        match config.driver {
-            Driver::Postgres => open_postgres(&config).await,
-            Driver::MySql => open_mysql(&config).await,
-            Driver::DuckDb => open_duckdb(&config),
-            Driver::MongoDb => MongoSession::open(&config).await.map(Conn::Mongo),
-            Driver::Redis => RedisSession::open(&config).await.map(Conn::Redis),
+        let mut config = config.clone().normalized();
+        let tls = TlsSettings::from_config(&config);
+        tls.validate()?;
+        if tls.requests_tls() && !config.ssl.as_ref().map(|s| s.is_enabled()).unwrap_or(false) {
+            config.ssl = Some(SslSetting::Mode(tls.mode.clone()));
         }
+        let mut tunnel = None;
+        if config.ssh_enabled {
+            let settings = SshTunnelSettings::from_config(&config);
+            let forward = ssh_tunnel::start_tunnel(&settings, &config.host, config.port).await?;
+            config.host = "127.0.0.1".to_string();
+            config.port = forward.local_addr.port();
+            tunnel = Some(Arc::new(forward));
+        }
+        let inner = match config.driver {
+            Driver::Postgres => open_postgres(&config).await?,
+            Driver::MySql => open_mysql(&config).await?,
+            Driver::DuckDb => open_duckdb(&config)?,
+            Driver::MongoDb => ConnKind::Mongo(MongoSession::open(&config).await?),
+            Driver::Redis => ConnKind::Redis(RedisSession::open(&config).await?),
+        };
+        Ok(Conn::new(inner, tunnel))
     }
 
     pub async fn run_query(&self, sql: &str) -> Result<QueryOutput, String> {
-        match self {
-            Conn::Postgres(client) => run_pg(client, sql).await,
-            Conn::MySql(client) => {
+        match &self.inner {
+            ConnKind::Postgres(client) => run_pg(client, sql).await,
+            ConnKind::MySql(client) => {
                 let mut guard = client.lock().await;
                 run_mysql_locked(&mut guard, sql).await
             }
-            Conn::DuckDb(conn) => run_duckdb_async(conn.clone(), sql.to_string()).await,
-            Conn::Mongo(session) => session.run_query(sql).await,
-            Conn::Redis(session) => session.run_query(sql).await,
+            ConnKind::DuckDb(conn) => run_duckdb_async(conn.clone(), sql.to_string()).await,
+            ConnKind::Mongo(session) => session.run_query(sql).await,
+            ConnKind::Redis(session) => session.run_query(sql).await,
         }
     }
 
     pub async fn transaction(&self, statements: &[String]) -> Result<Vec<u64>, String> {
-        match self {
-            Conn::Postgres(client) => pg_transaction(client, statements).await,
-            Conn::MySql(client) => {
+        match &self.inner {
+            ConnKind::Postgres(client) => pg_transaction(client, statements).await,
+            ConnKind::MySql(client) => {
                 let mut guard = client.lock().await;
                 mysql_transaction(&mut guard, statements).await
             }
-            Conn::DuckDb(conn) => duckdb_transaction(conn.clone(), statements.to_vec()).await,
-            Conn::Mongo(session) => session.transaction(statements).await,
-            Conn::Redis(session) => session.transaction(statements).await,
+            ConnKind::DuckDb(conn) => duckdb_transaction(conn.clone(), statements.to_vec()).await,
+            ConnKind::Mongo(session) => session.transaction(statements).await,
+            ConnKind::Redis(session) => session.transaction(statements).await,
         }
     }
 
     pub async fn server_version(&self) -> Result<Option<String>, String> {
-        match self {
-            Conn::Mongo(session) => return Ok(Some(session.server_version().await?)),
-            Conn::Redis(session) => return Ok(Some(session.server_version().await?)),
+        match &self.inner {
+            ConnKind::Mongo(session) => return Ok(Some(session.server_version().await?)),
+            ConnKind::Redis(session) => return Ok(Some(session.server_version().await?)),
             _ => {}
         }
         let out = self.run_query("SELECT version() AS version").await?;
@@ -91,7 +143,7 @@ impl Conn {
                     .await?;
                 let raw = first_value(&out);
                 match raw {
-                    Value::String(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+                    Value::String(text) => serde_json::from_str(&text).map_err(driver_error),
                     other => Ok(other),
                 }
             }
@@ -134,9 +186,9 @@ impl Conn {
     }
 
     pub async fn databases(&self) -> Result<Vec<String>, String> {
-        match self {
-            Conn::Mongo(session) => return session.databases().await,
-            Conn::Redis(session) => return session.databases().await,
+        match &self.inner {
+            ConnKind::Mongo(session) => return session.databases().await,
+            ConnKind::Redis(session) => return session.databases().await,
             _ => {}
         }
         let sql = match self.driver() {
@@ -153,9 +205,9 @@ impl Conn {
     }
 
     pub async fn schemas(&self) -> Result<Vec<String>, String> {
-        match self {
-            Conn::Mongo(session) => return session.databases().await,
-            Conn::Redis(session) => return session.schemas().await,
+        match &self.inner {
+            ConnKind::Mongo(session) => return session.databases().await,
+            ConnKind::Redis(session) => return session.schemas().await,
             _ => {}
         }
         let sql = match self.driver() {
@@ -169,9 +221,9 @@ impl Conn {
     }
 
     pub async fn tables(&self, schema: &str) -> Result<Vec<Map<String, Value>>, String> {
-        match self {
-            Conn::Mongo(session) => return session.tables(schema).await,
-            Conn::Redis(session) => return session.tables(schema).await,
+        match &self.inner {
+            ConnKind::Mongo(session) => return session.tables(schema).await,
+            ConnKind::Redis(session) => return session.tables(schema).await,
             _ => {}
         }
         let driver = self.driver();
@@ -193,9 +245,9 @@ impl Conn {
         schema: &str,
         table: &str,
     ) -> Result<Vec<Map<String, Value>>, String> {
-        match self {
-            Conn::Mongo(session) => return session.columns(schema, table).await,
-            Conn::Redis(session) => return session.columns(schema, table).await,
+        match &self.inner {
+            ConnKind::Mongo(session) => return session.columns(schema, table).await,
+            ConnKind::Redis(session) => return session.columns(schema, table).await,
             _ => {}
         }
         let driver = self.driver();
@@ -225,9 +277,9 @@ impl Conn {
         schema: &str,
         table: &str,
     ) -> Result<Vec<Map<String, Value>>, String> {
-        match self {
-            Conn::Mongo(session) => return session.indexes(schema, table).await,
-            Conn::Redis(session) => return session.indexes(schema, table).await,
+        match &self.inner {
+            ConnKind::Mongo(session) => return session.indexes(schema, table).await,
+            ConnKind::Redis(session) => return session.indexes(schema, table).await,
             _ => {}
         }
         let driver = self.driver();
@@ -265,9 +317,9 @@ impl Conn {
         schema: &str,
         table: &str,
     ) -> Result<Vec<Map<String, Value>>, String> {
-        match self {
-            Conn::Mongo(session) => return session.primary_keys(schema, table).await,
-            Conn::Redis(session) => return session.primary_keys(schema, table).await,
+        match &self.inner {
+            ConnKind::Mongo(session) => return session.primary_keys(schema, table).await,
+            ConnKind::Redis(session) => return session.primary_keys(schema, table).await,
             _ => {}
         }
         let driver = self.driver();
@@ -309,13 +361,13 @@ impl Conn {
         where_clause: Option<&str>,
         join_clause: Option<&str>,
     ) -> Result<i64, String> {
-        match self {
-            Conn::Mongo(session) => {
+        match &self.inner {
+            ConnKind::Mongo(session) => {
                 return session
                     .count(schema, table, where_clause, join_clause)
                     .await;
             }
-            Conn::Redis(session) => {
+            ConnKind::Redis(session) => {
                 return session
                     .count(schema, table, where_clause, join_clause)
                     .await;
@@ -323,8 +375,8 @@ impl Conn {
             _ => {}
         }
         let driver = self.driver();
-        let join = clause(join_clause);
-        let filter = where_suffix(where_clause);
+        let join = clause(join_clause)?;
+        let filter = where_suffix(where_clause)?;
         let sql = format!(
             "SELECT COUNT(*) AS {} FROM {}{join}{filter}",
             db::quote_ident(driver, "total"),
@@ -352,8 +404,8 @@ impl Conn {
         select_fields: Option<&[String]>,
         join_clause: Option<&str>,
     ) -> Result<QueryOutput, String> {
-        match self {
-            Conn::Mongo(session) => {
+        match &self.inner {
+            ConnKind::Mongo(session) => {
                 return session
                     .preview(
                         schema,
@@ -368,7 +420,7 @@ impl Conn {
                     )
                     .await;
             }
-            Conn::Redis(session) => {
+            ConnKind::Redis(session) => {
                 return session
                     .preview(
                         schema,
@@ -405,8 +457,8 @@ impl Conn {
                 .join(", "),
             _ => "*".to_string(),
         };
-        let join = clause(join_clause);
-        let filter = where_suffix(where_clause);
+        let join = clause(join_clause)?;
+        let filter = where_suffix(where_clause)?;
         let order = db::order_by_clause(driver, order_by, order_dir).unwrap_or_default();
         let safe_limit = limit.clamp(1, 1000);
         let safe_offset = offset.max(0);
@@ -442,17 +494,17 @@ fn aliased(driver: Driver, name: &str) -> String {
     format!("{name} AS {}", db::quote_ident(driver, name))
 }
 
-fn clause(value: Option<&str>) -> String {
-    match value.map(str::trim) {
-        Some(text) if !text.is_empty() => format!(" {text}"),
-        _ => String::new(),
+fn clause(value: Option<&str>) -> Result<String, String> {
+    match db::validate_sql_fragment("joinClause", value)? {
+        Some(text) => Ok(format!(" {text}")),
+        None => Ok(String::new()),
     }
 }
 
-fn where_suffix(value: Option<&str>) -> String {
-    match value.map(str::trim) {
-        Some(text) if !text.is_empty() => format!(" WHERE {text}"),
-        _ => String::new(),
+fn where_suffix(value: Option<&str>) -> Result<String, String> {
+    match db::validate_sql_fragment("whereClause", value)? {
+        Some(text) => Ok(format!(" WHERE {text}")),
+        None => Ok(String::new()),
     }
 }
 
@@ -467,7 +519,8 @@ fn single_column_strings(out: &QueryOutput) -> Vec<String> {
         .collect()
 }
 
-async fn open_postgres(config: &ConnectionConfig) -> Result<Conn, String> {
+async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind, String> {
+    let tls = TlsSettings::from_config(config);
     let mut pg = tokio_postgres::Config::new();
     pg.host(&config.host);
     pg.port(config.port);
@@ -480,20 +533,31 @@ async fn open_postgres(config: &ConnectionConfig) -> Result<Conn, String> {
     if !config.password.is_empty() {
         pg.password(&config.password);
     }
-    pg.application_name("FlashPostgre");
+    pg.application_name("FlashDB");
     pg.connect_timeout(Duration::from_millis(
         config.connection_timeout_millis.unwrap_or(5000),
     ));
 
-    let use_ssl = config.ssl.as_ref().map(|s| s.is_enabled()).unwrap_or(false);
-    let client = if use_ssl {
+    let policy = config.tls_policy();
+    let client = if policy != db::TlsPolicy::Disabled {
         pg.ssl_mode(tokio_postgres::config::SslMode::Require);
-        let connector = native_tls::TlsConnector::builder()
-            .danger_accept_invalid_certs(true)
-            .build()
-            .map_err(|e| e.to_string())?;
+        let verification = policy.verification();
+        let mut builder = native_tls::TlsConnector::builder();
+        if verification.accept_invalid_certs {
+            builder.danger_accept_invalid_certs(true);
+        }
+        if verification.accept_invalid_hostnames {
+            builder.danger_accept_invalid_hostnames(true);
+        }
+        if !tls.ca_cert_path.is_empty() {
+            builder.add_root_certificate(native_tls_ca(&tls.ca_cert_path)?);
+        }
+        if tls.requires_client_certificate() {
+            builder.identity(native_tls_identity(&tls)?);
+        }
+        let connector = builder.build().map_err(driver_error)?;
         let connector = postgres_native_tls::MakeTlsConnector::new(connector);
-        let (client, connection) = pg.connect(connector).await.map_err(|e| e.to_string())?;
+        let (client, connection) = pg.connect(connector).await.map_err(driver_error)?;
         tokio::spawn(async move {
             let _ = connection.await;
         });
@@ -503,7 +567,7 @@ async fn open_postgres(config: &ConnectionConfig) -> Result<Conn, String> {
         let (client, connection) = pg
             .connect(tokio_postgres::NoTls)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         tokio::spawn(async move {
             let _ = connection.await;
         });
@@ -514,11 +578,42 @@ async fn open_postgres(config: &ConnectionConfig) -> Result<Conn, String> {
     client
         .batch_execute(&format!("SET statement_timeout = {timeout}"))
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(Conn::Postgres(client))
+        .map_err(driver_error)?;
+    Ok(ConnKind::Postgres(client))
 }
 
-async fn open_mysql(config: &ConnectionConfig) -> Result<Conn, String> {
+/// Build mysql_async TLS options. Verification is on by default; only an
+/// explicit `insecureTls` profile option relaxes it.
+fn mysql_ssl_opts(config: &ConnectionConfig) -> Result<Option<mysql_async::SslOpts>, String> {
+    let tls = TlsSettings::from_config(config);
+    let policy = config.tls_policy();
+    if policy == db::TlsPolicy::Disabled {
+        return Ok(None);
+    }
+    let verification = policy.verification();
+    let mut opts = mysql_async::SslOpts::default();
+    if verification.accept_invalid_certs {
+        opts = opts.with_danger_accept_invalid_certs(true);
+    }
+    if verification.accept_invalid_hostnames {
+        opts = opts.with_danger_skip_domain_validation(true);
+    }
+    if !tls.ca_cert_path.is_empty() {
+        let path = std::path::PathBuf::from(&tls.ca_cert_path);
+        opts = opts.with_root_certs(vec![path.into()]);
+    }
+    if tls.requires_client_certificate() {
+        let cert = std::path::PathBuf::from(&tls.client_cert_path);
+        let key = std::path::PathBuf::from(&tls.client_key_path);
+        opts = opts.with_client_identity(Some(mysql_async::ClientIdentity::new(
+            cert.into(),
+            key.into(),
+        )));
+    }
+    Ok(Some(opts))
+}
+
+async fn open_mysql(config: &ConnectionConfig) -> Result<ConnKind, String> {
     let timeout = Duration::from_millis(config.connection_timeout_millis.unwrap_or(5000));
     let mut builder = mysql_async::OptsBuilder::default()
         .ip_or_hostname(config.host.clone())
@@ -532,27 +627,35 @@ async fn open_mysql(config: &ConnectionConfig) -> Result<Conn, String> {
     if !config.database.is_empty() {
         builder = builder.db_name(Some(config.database.clone()));
     }
-    let conn = tokio::time::timeout(timeout, mysql_async::Conn::new(builder))
+    if config.tls_policy() != db::TlsPolicy::Disabled {
+        builder = builder.ssl_opts(mysql_ssl_opts(config)?);
+    }
+    let opts: mysql_async::Opts = builder.into();
+    // Fail closed: if TLS was requested, never fall back to a plaintext session.
+    if config.tls_policy() != db::TlsPolicy::Disabled && opts.ssl_opts().is_none() {
+        return Err("TLS requested but this build has no MySQL TLS support".to_string());
+    }
+    let conn = tokio::time::timeout(timeout, mysql_async::Conn::new(opts))
         .await
         .map_err(|_| "connection timed out".to_string())?
-        .map_err(|e| e.to_string())?;
-    Ok(Conn::MySql(AsyncMutex::new(conn)))
+        .map_err(driver_error)?;
+    Ok(ConnKind::MySql(AsyncMutex::new(conn)))
 }
 
-fn open_duckdb(config: &ConnectionConfig) -> Result<Conn, String> {
-    let connection = match db::duckdb_target(&config.database) {
+fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String> {
+    let connection = match db::duckdb_target(&config.database)? {
         db::DuckDbTarget::Memory => duckdb::Connection::open_in_memory(),
         db::DuckDbTarget::File(path) => {
             if let Some(parent) = path.parent() {
                 if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    std::fs::create_dir_all(parent).map_err(driver_error)?;
                 }
             }
             duckdb::Connection::open(&path)
         }
     }
-    .map_err(|e| e.to_string())?;
-    Ok(Conn::DuckDb(Arc::new(StdMutex::new(connection))))
+    .map_err(driver_error)?;
+    Ok(ConnKind::DuckDb(Arc::new(StdMutex::new(connection))))
 }
 
 async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutput, String> {
@@ -576,7 +679,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutpu
         let messages = client
             .simple_query(&statement)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let mut fields = prepared_fields;
         let mut rows = Vec::new();
         let mut affected = 0u64;
@@ -628,10 +731,7 @@ async fn pg_transaction(
     client: &tokio_postgres::Client,
     statements: &[String],
 ) -> Result<Vec<u64>, String> {
-    client
-        .batch_execute("BEGIN")
-        .await
-        .map_err(|e| e.to_string())?;
+    client.batch_execute("BEGIN").await.map_err(driver_error)?;
     let mut counts = Vec::new();
     for statement in statements {
         match run_pg(client, statement).await {
@@ -659,14 +759,14 @@ async fn run_mysql_locked(conn: &mut mysql_async::Conn, sql: &str) -> Result<Que
         let mut result = conn
             .query_iter(statement.as_str())
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let columns: Vec<(String, mysql_async::consts::ColumnType)> = result
             .columns_ref()
             .iter()
             .map(|column| (column.name_str().to_string(), column.column_type()))
             .collect();
         let mut rows = Vec::new();
-        while let Some(row) = result.next().await.map_err(|e| e.to_string())? {
+        while let Some(row) = result.next().await.map_err(driver_error)? {
             let mut map = Map::new();
             for (index, (name, column_type)) in columns.iter().enumerate() {
                 let value = match row.as_ref(index) {
@@ -695,22 +795,46 @@ async fn run_mysql_locked(conn: &mut mysql_async::Conn, sql: &str) -> Result<Que
     Ok(QueryOutput::last_row_output(outputs))
 }
 
+/// Resolve the primary transaction outcome without letting a secondary
+/// rollback failure overwrite the real cause.
+fn mysql_transaction_outcome(
+    primary_error: Option<String>,
+    commit_result: Result<(), String>,
+) -> Result<(), String> {
+    match primary_error {
+        Some(error) => Err(error),
+        None => commit_result,
+    }
+}
+
 async fn mysql_transaction(
     conn: &mut mysql_async::Conn,
     statements: &[String],
 ) -> Result<Vec<u64>, String> {
-    conn.query_drop("BEGIN").await.map_err(|e| e.to_string())?;
+    conn.query_drop("BEGIN").await.map_err(driver_error)?;
     let mut counts = Vec::new();
+    let mut primary_error = None;
     for statement in statements {
         match run_mysql_locked(conn, statement).await {
             Ok(out) => counts.push(out.affected),
-            Err(err) => {
-                let _ = conn.query_drop("ROLLBACK").await;
-                return Err(err);
+            Err(error) => {
+                primary_error = Some(error);
+                break;
             }
         }
     }
-    conn.query_drop("COMMIT").await.map_err(|e| e.to_string())?;
+    let commit_result = if primary_error.is_none() {
+        conn.query_drop("COMMIT").await.map_err(driver_error)
+    } else {
+        Ok(())
+    };
+    let outcome = mysql_transaction_outcome(primary_error, commit_result);
+    if outcome.is_err() {
+        // Always leave the connection outside a transaction. A failed
+        // rollback is secondary and must never mask the original error.
+        let _ = conn.query_drop("ROLLBACK").await;
+    }
+    outcome?;
     Ok(counts)
 }
 
@@ -767,11 +891,11 @@ async fn run_duckdb_async(
     sql: String,
 ) -> Result<QueryOutput, String> {
     tokio::task::spawn_blocking(move || {
-        let guard = connection.lock().map_err(|e| e.to_string())?;
+        let guard = connection.lock().map_err(driver_error)?;
         run_duckdb(&guard, &sql)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(driver_error)?
 }
 
 async fn duckdb_transaction(
@@ -779,10 +903,10 @@ async fn duckdb_transaction(
     statements: Vec<String>,
 ) -> Result<Vec<u64>, String> {
     tokio::task::spawn_blocking(move || {
-        let guard = connection.lock().map_err(|e| e.to_string())?;
+        let guard = connection.lock().map_err(driver_error)?;
         guard
             .execute_batch("BEGIN TRANSACTION")
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let mut counts = Vec::new();
         for statement in &statements {
             match run_duckdb_statement(&guard, statement) {
@@ -800,7 +924,7 @@ async fn duckdb_transaction(
         Ok(counts)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(driver_error)?
 }
 
 fn run_duckdb(conn: &duckdb::Connection, sql: &str) -> Result<QueryOutput, String> {
@@ -830,17 +954,17 @@ fn run_duckdb_statement(conn: &duckdb::Connection, statement: &str) -> Result<Qu
             | "SUMMARIZE"
     );
     if row_returning {
-        let mut prepared = conn.prepare(statement).map_err(|e| e.to_string())?;
-        let mut rows = prepared.query([]).map_err(|e| e.to_string())?;
+        let mut prepared = conn.prepare(statement).map_err(driver_error)?;
+        let mut rows = prepared.query([]).map_err(driver_error)?;
         let columns: Vec<String> = rows
             .as_ref()
             .map(|stmt| stmt.column_names())
             .unwrap_or_default();
         let mut out_rows = Vec::new();
-        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        while let Some(row) = rows.next().map_err(driver_error)? {
             let mut map = Map::new();
             for (index, name) in columns.iter().enumerate() {
-                let value = row.get_ref(index).map_err(|e| e.to_string())?;
+                let value = row.get_ref(index).map_err(driver_error)?;
                 map.insert(name.clone(), decode_duckdb_value(&value));
             }
             out_rows.push(map);
@@ -859,8 +983,8 @@ fn run_duckdb_statement(conn: &duckdb::Connection, statement: &str) -> Result<Qu
             command: keyword,
         })
     } else {
-        let mut prepared = conn.prepare(statement).map_err(|e| e.to_string())?;
-        let affected = prepared.execute([]).map_err(|e| e.to_string())? as u64;
+        let mut prepared = conn.prepare(statement).map_err(driver_error)?;
+        let affected = prepared.execute([]).map_err(driver_error)? as u64;
         Ok(QueryOutput {
             fields: Vec::new(),
             rows: Vec::new(),
@@ -1342,5 +1466,52 @@ mod tests {
 
         let plan = conn.explain("SELECT * FROM items").await.unwrap();
         assert!(plan[0]["Plan"]["Node Type"].is_string());
+    }
+
+    #[test]
+    fn mysql_tls_uses_verified_defaults_and_fails_closed() {
+        let plain = ConnectionConfig::default();
+        assert!(mysql_ssl_opts(&plain).unwrap().is_none());
+
+        let mut secure = ConnectionConfig {
+            ssl: Some(db::SslSetting::Bool(true)),
+            ..Default::default()
+        };
+        let opts = mysql_ssl_opts(&secure)
+            .expect("TLS options must exist when SSL is enabled")
+            .expect("TLS options must be present when SSL is enabled");
+        assert!(!opts.accept_invalid_certs());
+        assert!(!opts.skip_domain_validation());
+
+        secure
+            .options
+            .insert("insecureTls".to_string(), "true".to_string());
+        let opts = mysql_ssl_opts(&secure).unwrap().unwrap();
+        assert!(opts.accept_invalid_certs());
+        assert!(opts.skip_domain_validation());
+    }
+
+    #[test]
+    fn mysql_transaction_preserves_primary_error_over_rollback_failure() {
+        let statement_error = Some("duplicate key".to_string());
+        let outcome = mysql_transaction_outcome(statement_error, Ok(()));
+        assert_eq!(outcome.unwrap_err(), "duplicate key");
+
+        let commit_error = Err("commit failed".to_string());
+        let outcome = mysql_transaction_outcome(None, commit_error);
+        assert_eq!(outcome.unwrap_err(), "commit failed");
+
+        assert!(mysql_transaction_outcome(None, Ok(())).is_ok());
+    }
+
+    #[test]
+    fn sql_fragment_helpers_reject_stacked_statements() {
+        assert_eq!(clause(None).unwrap(), "");
+        assert_eq!(where_suffix(None).unwrap(), "");
+        assert_eq!(where_suffix(Some("id > 10")).unwrap(), " WHERE id > 10");
+        assert!(clause(Some("JOIN t ON t.id = a.id")).is_ok());
+        assert!(where_suffix(Some("1=1; DROP TABLE users")).is_err());
+        assert!(clause(Some("JOIN t ON 1=1; DELETE FROM users")).is_err());
+        assert!(where_suffix(Some("id = 1 -- comment")).is_err());
     }
 }

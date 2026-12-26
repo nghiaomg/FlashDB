@@ -433,7 +433,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("table.triggerDialogTitle", "Create Trigger"),
     (
         "table.triggerDialogDescription",
-        "Configure the trigger. FlashPostgre opens a query tab with the generated SQL instead of executing it.",
+        "Configure the trigger. FlashDB opens a query tab with the generated SQL instead of executing it.",
     ),
     ("table.triggerNameLabel", "Trigger name"),
     ("table.timing", "Timing"),

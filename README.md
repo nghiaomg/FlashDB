@@ -1,10 +1,10 @@
-# FlashPostgre
+# FlashDB
 
 A minimal multi-engine database GUI client. It connects to **PostgreSQL**,
 **MySQL/MariaDB**, **DuckDB** (a file or `:memory:`), **MongoDB** and **Redis**
 from one interface.
 
-FlashPostgre is written entirely in Rust. The interface is built with
+FlashDB is written entirely in Rust. The interface is built with
 [GPUI](https://www.gpui.rs/) (the GPU-accelerated UI framework from Zed) and the
 [GPUI Component](https://github.com/longbridge/gpui-component) widget set, pulled
 in through the `gpui-kit` facade crate. There is no Node.js, web view, or
@@ -122,9 +122,9 @@ cargo test
 ### Docker (Linux build and tests)
 
 ```powershell
-docker build -t flashpostgre-dev .
-docker run --rm -v "${PWD}:/work" -v flashpostgre-target:/cache/target `
-  -v flashpostgre-cargo:/usr/local/cargo/registry flashpostgre-dev cargo test
+docker build -t flashdb-dev .
+docker run --rm -v "${PWD}:/work" -v flashdb-target:/cache/target `
+  -v flashdb-cargo:/usr/local/cargo/registry flashdb-dev cargo test
 ```
 
 The image also contains mingw-w64 and the `x86_64-pc-windows-gnu` target, so
@@ -137,9 +137,9 @@ the Windows code path can be type-checked from Linux with
 
 Settings are stored as one pretty-printed JSON file:
 
-- Windows: `%APPDATA%\dev.flashpostgre.app\flashpostgre.json`
-- macOS: `~/Library/Application Support/dev.flashpostgre.app/flashpostgre.json`
-- Linux: `~/.config/dev.flashpostgre.app/flashpostgre.json`
+- Windows: `%APPDATA%\dev.flashdb.app\flashdb.json`
+- macOS: `~/Library/Application Support/dev.flashdb.app/flashdb.json`
+- Linux: `~/.config/dev.flashdb.app/flashdb.json`
 
 It holds `connections`, `activeConnectionId`, `snippets`, and the `preferences`
 group (`queryHistory`, `deleteHistory`, `renameHistory`, `theme`, `language`,

@@ -42,11 +42,11 @@ impl TestApp {
     async fn open(cx: &mut TestAppContext) -> TestApp {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let directory = std::env::temp_dir().join(format!(
-            "flashpostgre-test-{}-{}",
+            "flashdb-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let store = Store::open(directory.join("flashpostgre.json"));
+        let store = Store::open(directory.join("flashdb.json")).expect("test store");
         let opened = cx.update(|cx| {
             gpui_kit::init(cx);
             gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {

@@ -1,4 +1,4 @@
-//! FlashPostgre: a multi-engine database client (PostgreSQL, MySQL/MariaDB,
+//! FlashDB: a multi-engine database client (PostgreSQL, MySQL/MariaDB,
 //! DuckDB, MongoDB, Redis) built on GPUI.
 
 // The backend and domain layers expose more API than the window uses yet

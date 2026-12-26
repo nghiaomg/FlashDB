@@ -1,11 +1,12 @@
 //! Generates the application version (`1.YYYYMMDD.buildCount`), ported from the
 //! former `scripts/generate-version.ts`. The build counter persists in
 //! `.build-count` at the project root, and the value is exposed to the crate as
-//! the `FLASHPOSTGRE_VERSION`, `FLASHPOSTGRE_BUILD_DATE` and
-//! `FLASHPOSTGRE_BUILD_COUNT` environment variables (read with `env!`).
+//! the `FLASHDB_VERSION`, `FLASHDB_BUILD_DATE` and
+//! `FLASHDB_BUILD_COUNT` environment variables (read with `env!`).
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
@@ -25,9 +26,11 @@ fn main() {
     let build_date = format!("{year:04}-{month:02}-{day:02}");
     let version = format!("1.{year:04}{month:02}{day:02}.{build_count}");
 
-    println!("cargo:rustc-env=FLASHPOSTGRE_VERSION={version}");
-    println!("cargo:rustc-env=FLASHPOSTGRE_BUILD_DATE={build_date}");
-    println!("cargo:rustc-env=FLASHPOSTGRE_BUILD_COUNT={build_count}");
+    println!("cargo:rustc-env=FLASHDB_VERSION={version}");
+    println!("cargo:rustc-env=FLASHDB_BUILD_DATE={build_date}");
+    println!("cargo:rustc-env=FLASHDB_BUILD_COUNT={build_count}");
+
+    link_static_stdcpp();
 
     #[cfg(target_os = "windows")]
     {
@@ -36,6 +39,32 @@ fn main() {
         if icon.exists() {
             println!("cargo:rerun-if-changed={}", icon.display());
         }
+    }
+}
+
+/// Windows GNU cross-builds: `libduckdb-sys` links `stdc++`, which resolves to
+/// `libstdc++.dll.a` and makes the exe depend on `libstdc++-6.dll`. Put a
+/// directory holding only the static archive on the link search path.
+fn link_static_stdcpp() {
+    let target_is = |key: &str, value: &str| std::env::var(key).is_ok_and(|v| v == value);
+    if !target_is("CARGO_CFG_TARGET_OS", "windows") || !target_is("CARGO_CFG_TARGET_ENV", "gnu") {
+        return;
+    }
+    let linker = std::env::var("CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER")
+        .unwrap_or_else(|_| "x86_64-w64-mingw32-gcc".to_string());
+    let Some(source) = Command::new(&linker)
+        .arg("-print-file-name=libstdc++.a")
+        .output()
+        .ok()
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|path| !path.is_empty() && Path::new(path).is_file())
+    else {
+        return;
+    };
+    let shim = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR is set by Cargo"))
+        .join("mingw-static-stdcpp");
+    if fs::create_dir_all(&shim).is_ok() && fs::copy(source, shim.join("libstdc++.a")).is_ok() {
+        println!("cargo:rustc-link-search=native={}", shim.display());
     }
 }
 

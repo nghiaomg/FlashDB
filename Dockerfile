@@ -1,7 +1,7 @@
-# Build and test environment for FlashPostgre (Rust + GPUI).
+# Build and test environment for FlashDB (Rust + GPUI).
 #
-#   docker build -t flashpostgre-dev .
-#   docker run --rm -v "$PWD:/work" -v flashpostgre-target:/cache -v flashpostgre-cargo:/usr/local/cargo/registry flashpostgre-dev cargo test
+#   docker build -t flashdb-dev .
+#   docker run --rm -v "$PWD:/work" -v flashdb-target:/cache -v flashdb-cargo:/usr/local/cargo/registry flashdb-dev cargo test
 #
 # The image carries the system libraries GPUI links against on Linux, plus
 # mingw-w64 so the Windows target can be type-checked from Linux.

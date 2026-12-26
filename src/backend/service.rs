@@ -5,17 +5,24 @@
 
 use crate::backend::db::{ConnectionConfig, QueryOutput};
 use crate::backend::drivers::Conn;
+use crate::backend::native_ops::ActiveQueryRegistry;
 use crate::backend::store::Store;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, oneshot};
 
 /// Process-wide state: the persistent store plus one live session per profile.
 pub struct Backend {
     pub store: Store,
     conns: Mutex<HashMap<String, Arc<Conn>>>,
+    /// In-flight query cancel senders keyed by connection id: (generation, sender).
+    cancellations: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
+    cancel_seq: AtomicU64,
+    /// In-flight queries tracked by query id, independent of connection-level cancellation.
+    pub active_queries: ActiveQueryRegistry,
 }
 
 impl Backend {
@@ -23,6 +30,9 @@ impl Backend {
         Backend {
             store,
             conns: Mutex::new(HashMap::new()),
+            cancellations: Mutex::default(),
+            cancel_seq: AtomicU64::new(0),
+            active_queries: ActiveQueryRegistry::new(),
         }
     }
 }
@@ -110,7 +120,9 @@ pub async fn connection_connect(backend: &Backend, id: &str) -> Value {
         let old = connections.insert(id.to_string(), Arc::new(conn));
         drop(old);
     }
-    backend.store.set("activeConnectionId", json!(id));
+    if let Err(error) = backend.store.set("activeConnectionId", json!(id)) {
+        return fail(error);
+    }
     json!({ "ok": true, "serverVersion": version })
 }
 
@@ -118,9 +130,48 @@ pub async fn connection_disconnect(backend: &Backend, id: &str) -> bool {
     let removed = backend.conns.lock().await.remove(id);
     drop(removed);
     if backend.store.get("activeConnectionId").as_str() == Some(id) {
-        backend.store.set("activeConnectionId", Value::Null);
+        return backend.store.set("activeConnectionId", Value::Null).is_ok();
     }
     true
+}
+
+async fn register_cancel(backend: &Backend, connection_id: &str) -> (u64, oneshot::Receiver<()>) {
+    let (sender, receiver) = oneshot::channel();
+    let token = backend.cancel_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut pending = backend.cancellations.lock().await;
+    if let Some((_, previous)) = pending.insert(connection_id.to_string(), (token, sender)) {
+        // A second query for the same connection supersedes the first one.
+        let _ = previous.send(());
+    }
+    (token, receiver)
+}
+
+async fn clear_cancel(backend: &Backend, connection_id: &str, token: u64) {
+    let mut pending = backend.cancellations.lock().await;
+    if pending.get(connection_id).map(|(current, _)| *current) == Some(token) {
+        pending.remove(connection_id);
+    }
+}
+
+/// Stops the query currently running on a connection. False when none is.
+pub async fn query_cancel(backend: &Backend, connection_id: &str) -> bool {
+    let pending = backend.cancellations.lock().await.remove(connection_id);
+    pending.is_some_and(|(_, sender)| sender.send(()).is_ok())
+}
+
+/// Runs `work` until it finishes or [`query_cancel`] is called for the connection.
+async fn with_cancellation(
+    backend: &Backend,
+    connection_id: &str,
+    work: impl Future<Output = Value>,
+) -> Value {
+    let (token, cancel) = register_cancel(backend, connection_id).await;
+    let reply = tokio::select! {
+        reply = work => reply,
+        _ = cancel => fail("Query canceled"),
+    };
+    clear_cancel(backend, connection_id, token).await;
+    reply
 }
 
 pub async fn query_run(backend: &Backend, connection_id: &str, sql: &str) -> Value {
@@ -129,10 +180,13 @@ pub async fn query_run(backend: &Backend, connection_id: &str, sql: &str) -> Val
         Err(error) => return error,
     };
     let start = Instant::now();
-    match conn.run_query(sql).await {
-        Ok(out) => ok_query(out, start.elapsed().as_millis()),
-        Err(error) => fail(error),
-    }
+    with_cancellation(backend, connection_id, async {
+        match conn.run_query(sql).await {
+            Ok(out) => ok_query(out, start.elapsed().as_millis()),
+            Err(error) => fail(error),
+        }
+    })
+    .await
 }
 
 pub async fn query_explain(backend: &Backend, connection_id: &str, sql: &str) -> Value {
@@ -155,30 +209,33 @@ pub async fn query_run_batch(
         Ok(conn) => conn,
         Err(error) => return error,
     };
-    let mut results = Vec::new();
-    for statement in statements {
-        match conn.run_query(statement).await {
-            Ok(out) => {
-                let row_count = if out.fields.is_empty() {
-                    out.affected
-                } else {
-                    out.rows.len() as u64
-                };
-                results.push(json!({
-                    "ok": true,
-                    "sql": statement,
-                    "rows": out.rows,
-                    "fields": out.fields,
-                    "rowCount": row_count
-                }));
-            }
-            Err(error) => {
-                results.push(json!({ "ok": false, "sql": statement, "error": error.clone() }));
-                return json!({ "ok": false, "results": results, "error": error });
+    with_cancellation(backend, connection_id, async {
+        let mut results = Vec::new();
+        for statement in statements {
+            match conn.run_query(statement).await {
+                Ok(out) => {
+                    let row_count = if out.fields.is_empty() {
+                        out.affected
+                    } else {
+                        out.rows.len() as u64
+                    };
+                    results.push(json!({
+                        "ok": true,
+                        "sql": statement,
+                        "rows": out.rows,
+                        "fields": out.fields,
+                        "rowCount": row_count
+                    }));
+                }
+                Err(error) => {
+                    results.push(json!({ "ok": false, "sql": statement, "error": error.clone() }));
+                    return json!({ "ok": false, "results": results, "error": error });
+                }
             }
         }
-    }
-    json!({ "ok": true, "results": results })
+        json!({ "ok": true, "results": results })
+    })
+    .await
 }
 
 pub async fn query_transaction(

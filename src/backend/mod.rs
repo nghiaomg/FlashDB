@@ -5,7 +5,10 @@
 pub mod db;
 pub mod drivers;
 pub mod mongo;
+pub mod native_ops;
 pub mod prefs;
 pub mod redis_driver;
 pub mod service;
+pub mod ssh_tunnel;
 pub mod store;
+pub mod types;

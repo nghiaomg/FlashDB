@@ -1,4 +1,5 @@
-use crate::backend::db::{ConnectionConfig, Field, QueryOutput};
+use crate::backend::db::{self, ConnectionConfig, Field, QueryOutput};
+use crate::backend::types::TlsSettings;
 use mongodb::bson::{Bson, Document, doc, to_bson};
 use mongodb::options::{ClientOptions, FindOptions};
 use mongodb::{Client, Database};
@@ -8,24 +9,71 @@ use std::time::Duration;
 const MAX_CURSOR_DOCS: usize = 1000;
 const SAMPLE_DOCS: i64 = 25;
 
+/// Redact credential-bearing text before it crosses the IPC boundary.
+fn driver_error<E: std::fmt::Display>(error: E) -> String {
+    db::redact_credentials(&error.to_string())
+}
+
 pub struct MongoSession {
     client: Client,
     default_database: String,
+    tls_bundle: Option<std::path::PathBuf>,
+}
+
+impl Drop for MongoSession {
+    fn drop(&mut self) {
+        if let Some(path) = self.tls_bundle.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// MongoDB expects a single certificate/key bundle; combine the two PEM files
+/// into a private temporary file that is removed when the session is dropped.
+fn mtls_bundle(tls: &TlsSettings) -> Result<Option<std::path::PathBuf>, String> {
+    if !tls.requires_client_certificate() {
+        return Ok(None);
+    }
+    let cert = std::fs::read(&tls.client_cert_path)
+        .map_err(|_| "client certificate could not be read".to_string())?;
+    let key = std::fs::read(&tls.client_key_path)
+        .map_err(|_| "client key could not be read".to_string())?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!(
+        "flashdb-mongo-mtls-{}-{}.pem",
+        std::process::id(),
+        stamp
+    ));
+    let mut combined = cert;
+    combined.push(b'\n');
+    combined.extend_from_slice(&key);
+    std::fs::write(&path, combined)
+        .map_err(|_| "client certificate bundle could not be written".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(Some(path))
 }
 
 impl MongoSession {
     pub async fn open(config: &ConnectionConfig) -> Result<MongoSession, String> {
-        let uri = mongo_uri(config);
-        let mut options = ClientOptions::parse(&uri)
-            .await
-            .map_err(|e| e.to_string())?;
+        let tls = TlsSettings::from_config(config);
+        tls.validate()?;
+        let tls_bundle = mtls_bundle(&tls)?;
+        let uri = mongo_uri(config, &tls, tls_bundle.as_deref())?;
+        let mut options = ClientOptions::parse(&uri).await.map_err(driver_error)?;
         if options.app_name.is_none() {
-            options.app_name = Some("FlashPostgre".to_string());
+            options.app_name = Some("FlashDB".to_string());
         }
         let timeout = Duration::from_millis(config.connection_timeout_millis.unwrap_or(5000));
         options.connect_timeout = Some(timeout);
         options.server_selection_timeout = Some(timeout);
-        let client = Client::with_options(options).map_err(|e| e.to_string())?;
+        let client = Client::with_options(options).map_err(driver_error)?;
         let default_database = {
             let database = config.database.trim();
             if database.is_empty() {
@@ -37,6 +85,7 @@ impl MongoSession {
         Ok(MongoSession {
             client,
             default_database,
+            tls_bundle,
         })
     }
 
@@ -46,7 +95,7 @@ impl MongoSession {
             .database("admin")
             .run_command(doc! { "buildInfo": 1 })
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         Ok(out.get_str("version").unwrap_or("MongoDB").to_string())
     }
 
@@ -55,7 +104,7 @@ impl MongoSession {
             .client
             .list_database_names()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         names.sort();
         Ok(names)
     }
@@ -66,7 +115,7 @@ impl MongoSession {
             .database(schema)
             .list_collection_names()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         names.sort();
         Ok(names
             .into_iter()
@@ -97,15 +146,15 @@ impl MongoSession {
             .find(doc! {})
             .with_options(options)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let mut order: Vec<String> = vec!["_id".to_string()];
         let mut types: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
         let mut nullable: std::collections::BTreeMap<String, bool> =
             std::collections::BTreeMap::new();
         let mut sampled = 0usize;
-        while cursor.advance().await.map_err(|e| e.to_string())? {
-            let document = cursor.deserialize_current().map_err(|e| e.to_string())?;
+        while cursor.advance().await.map_err(driver_error)? {
+            let document = cursor.deserialize_current().map_err(driver_error)?;
             sampled += 1;
             for (name, value) in &document {
                 if !types.contains_key(name) {
@@ -160,10 +209,10 @@ impl MongoSession {
         table: &str,
     ) -> Result<Vec<Map<String, Value>>, String> {
         let collection = self.client.database(schema).collection::<Document>(table);
-        let mut cursor = collection.list_indexes().await.map_err(|e| e.to_string())?;
+        let mut cursor = collection.list_indexes().await.map_err(driver_error)?;
         let mut rows = Vec::new();
-        while cursor.advance().await.map_err(|e| e.to_string())? {
-            let model = cursor.deserialize_current().map_err(|e| e.to_string())?;
+        while cursor.advance().await.map_err(driver_error)? {
+            let model = cursor.deserialize_current().map_err(driver_error)?;
             let name = model
                 .options
                 .as_ref()
@@ -219,7 +268,7 @@ impl MongoSession {
             .count_documents(filter)
             .await
             .map(|count| count as i64)
-            .map_err(|e| e.to_string())
+            .map_err(driver_error)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -266,7 +315,7 @@ impl MongoSession {
             .find(filter)
             .with_options(options)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let rows = collect_documents(&mut cursor, MAX_CURSOR_DOCS).await?;
         Ok(documents_output(rows, "FIND"))
     }
@@ -283,13 +332,16 @@ impl MongoSession {
         Ok(last)
     }
 
-    pub async fn transaction(&self, statements: &[String]) -> Result<Vec<u64>, String> {
-        let mut affected = Vec::with_capacity(statements.len());
-        for statement in statements {
-            let output = self.run_statement(statement).await?;
-            affected.push(output.affected);
-        }
-        Ok(affected)
+    /// Multi-document transactions are not available on standalone MongoDB
+    /// servers and this connection has no `ClientSession`. Running commands in
+    /// a loop would silently present non-atomic writes as a transaction, so we
+    /// fail closed instead.
+    pub(crate) fn mongo_transaction_unsupported() -> String {
+        "MongoDB transactions require a replica set or sharded cluster with an explicit session; this connection cannot guarantee atomicity. Run commands individually instead.".to_string()
+    }
+
+    pub async fn transaction(&self, _statements: &[String]) -> Result<Vec<u64>, String> {
+        Err(Self::mongo_transaction_unsupported())
     }
 
     async fn run_statement(&self, text: &str) -> Result<QueryOutput, String> {
@@ -353,10 +405,10 @@ impl MongoSession {
         let mut command = Document::new();
         command.insert(
             command_name.clone(),
-            Bson::try_from(command_value).map_err(|e| e.to_string())?,
+            Bson::try_from(command_value).map_err(driver_error)?,
         );
         for (key, value) in map {
-            command.insert(key, Bson::try_from(value).map_err(|e| e.to_string())?);
+            command.insert(key, Bson::try_from(value).map_err(driver_error)?);
         }
         let admin = is_admin_command(&command_name);
         let label = command_name.to_ascii_uppercase();
@@ -373,7 +425,7 @@ impl MongoSession {
     ) -> Result<QueryOutput, String> {
         let db_name = if admin { "admin" } else { database };
         let db = self.client.database(db_name);
-        let response = db.run_command(command).await.map_err(|e| e.to_string())?;
+        let response = db.run_command(command).await.map_err(driver_error)?;
         if let Ok(cursor) = response.get_document("cursor") {
             let rows = collect_command_cursor(&db, cursor).await?;
             return Ok(documents_output(rows, label));
@@ -419,39 +471,59 @@ fn first_json_key(text: &str) -> Option<String> {
     None
 }
 
-fn mongo_uri(config: &ConnectionConfig) -> String {
+fn mongo_uri(
+    config: &ConnectionConfig,
+    tls: &TlsSettings,
+    bundle: Option<&std::path::Path>,
+) -> Result<String, String> {
     let use_srv = config
         .option("srv")
         .map(|value| value.eq_ignore_ascii_case("true") || value == "1")
         .unwrap_or(false);
-    let mut params: Vec<(String, String)> = config
-        .options
-        .iter()
+    let ssl_enabled = config.tls_policy() != crate::backend::db::TlsPolicy::Disabled;
+    // Blocks TLS-downgrade options and percent-encodes all option values.
+    let mut params = db::sanitize_uri_options(config, ssl_enabled)?
+        .into_iter()
         .filter(|(key, _)| !key.eq_ignore_ascii_case("srv"))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
+        .collect::<Vec<_>>();
+    if tls.requests_tls()
+        && !params
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("tls"))
+    {
+        params.push(("tls".to_string(), "true".to_string()));
+    }
+    if !tls.ca_cert_path.is_empty() {
+        params.push(("tlsCAFile".to_string(), db::uri_encode(&tls.ca_cert_path)));
+    }
+    if let Some(path) = bundle {
+        params.push((
+            "tlsCertificateKeyFile".to_string(),
+            db::uri_encode(&path.to_string_lossy()),
+        ));
+    }
     let mut uri = String::from(if use_srv {
         "mongodb+srv://"
     } else {
         "mongodb://"
     });
     if !config.user.is_empty() {
-        uri.push_str(&percent_encode(&config.user));
+        uri.push_str(&db::uri_encode(&config.user));
         if !config.password.is_empty() {
             uri.push(':');
-            uri.push_str(&percent_encode(&config.password));
+            uri.push_str(&db::uri_encode(&config.password));
         }
         uri.push('@');
     }
     if use_srv {
-        uri.push_str(config.host.trim());
+        uri.push_str(&db::uri_encode(config.host.trim()));
     } else {
         if config.host.contains(':') && !config.host.starts_with('[') {
             uri.push('[');
-            uri.push_str(&config.host);
+            uri.push_str(&db::uri_encode(&config.host));
             uri.push(']');
         } else {
-            uri.push_str(&config.host);
+            uri.push_str(&db::uri_encode(&config.host));
         }
         if config.port != 0 {
             uri.push(':');
@@ -459,43 +531,18 @@ fn mongo_uri(config: &ConnectionConfig) -> String {
         }
     }
     uri.push('/');
-    uri.push_str(&percent_encode(config.database.trim()));
+    uri.push_str(&db::uri_encode(config.database.trim()));
 
-    let ssl_enabled = config
-        .ssl
-        .as_ref()
-        .map(|ssl| ssl.is_enabled())
-        .unwrap_or(false);
-    if ssl_enabled
-        && !params
-            .iter()
-            .any(|(key, _)| key.eq_ignore_ascii_case("tls") || key.eq_ignore_ascii_case("ssl"))
-    {
-        params.push(("tls".to_string(), "true".to_string()));
-    }
     if !params.is_empty() {
         uri.push('?');
         let query = params
             .iter()
-            .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
+            .map(|(key, value)| format!("{key}={value}"))
             .collect::<Vec<_>>()
             .join("&");
         uri.push_str(&query);
     }
-    uri
-}
-
-fn percent_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        let ch = byte as char;
-        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '.' | '_' | '~') {
-            out.push(ch);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    Ok(uri)
 }
 
 fn is_admin_command(name: &str) -> bool {
@@ -759,8 +806,8 @@ async fn collect_documents(
     cap: usize,
 ) -> Result<Vec<Document>, String> {
     let mut rows = Vec::new();
-    while cursor.advance().await.map_err(|e| e.to_string())? {
-        rows.push(cursor.deserialize_current().map_err(|e| e.to_string())?);
+    while cursor.advance().await.map_err(driver_error)? {
+        rows.push(cursor.deserialize_current().map_err(driver_error)?);
         if rows.len() >= cap {
             break;
         }
@@ -794,7 +841,7 @@ async fn collect_command_cursor(db: &Database, cursor: &Document) -> Result<Vec<
         let response = db
             .run_command(doc! { "getMore": cursor_id, "collection": collection })
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(driver_error)?;
         let next = response
             .get_document("cursor")
             .map_err(|_| "MongoDB getMore returned no cursor".to_string())?;
@@ -1092,8 +1139,35 @@ mod tests {
             ssl: Some(crate::backend::db::SslSetting::Bool(true)),
             ..Default::default()
         };
-        let uri = mongo_uri(&config);
+        let uri = mongo_uri(&config, &TlsSettings::from_config(&config), None).unwrap();
         assert!(uri.starts_with("mongodb://user:p%40ss@db.local:27017/app?"));
         assert!(uri.contains("tls=true"));
+    }
+
+    #[test]
+    fn mongo_uri_blocks_tls_downgrade_and_encodes_host() {
+        let mut config = ConnectionConfig {
+            driver: crate::backend::db::Driver::MongoDb,
+            host: "db.local?tls=false".to_string(),
+            port: 27017,
+            ssl: Some(crate::backend::db::SslSetting::Bool(true)),
+            ..Default::default()
+        };
+        let uri = mongo_uri(&config, &TlsSettings::from_config(&config), None).unwrap();
+        assert!(uri.contains("db.local%3Ftls%3Dfalse"));
+        assert!(uri.contains("tls=true"));
+
+        config.options.insert(
+            "tlsAllowInvalidCertificates".to_string(),
+            "true".to_string(),
+        );
+        assert!(mongo_uri(&config, &TlsSettings::from_config(&config), None).is_err());
+    }
+
+    #[test]
+    fn mongo_transaction_fails_closed_without_session() {
+        let error = MongoSession::mongo_transaction_unsupported();
+        assert!(error.contains("transactions require a replica set"));
+        assert!(error.contains("cannot guarantee atomicity"));
     }
 }
