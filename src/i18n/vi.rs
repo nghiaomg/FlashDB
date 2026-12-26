@@ -243,6 +243,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Đang quét toàn bộ collection: chỉ mục trên trường lọc có thể giúp.",
     ),
     ("mongo.addStage", "Thêm bước"),
+    ("mongo.fieldCount", "{count} trường"),
+    ("mongo.mixedCount", "{count} trường lẫn kiểu"),
+    ("mongo.field", "Trường"),
+    ("mongo.type", "Kiểu"),
+    ("mongo.presence", "Có mặt"),
+    ("mongo.values", "Giá trị mẫu"),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

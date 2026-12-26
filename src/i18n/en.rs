@@ -240,6 +240,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Full collection scan: an index on the filtered fields may help.",
     ),
     ("mongo.addStage", "Add stage"),
+    ("mongo.fieldCount", "{count} fields"),
+    ("mongo.mixedCount", "{count} with mixed types"),
+    ("mongo.field", "Field"),
+    ("mongo.type", "Type"),
+    ("mongo.presence", "Present"),
+    ("mongo.values", "Sample values"),
     ("classic.export", "Export"),
     (
         "classic.runHint",

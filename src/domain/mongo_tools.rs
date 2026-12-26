@@ -75,6 +75,23 @@ pub struct Field {
     pub count: usize,
     pub percent: u32,
     pub types: BTreeMap<&'static str, usize>,
+    /// The first few different values, as text; none for objects and arrays.
+    pub samples: Vec<String>,
+}
+
+const SAMPLES: usize = 3;
+
+/// A scalar as shown in the schema, without its Extended JSON wrapper.
+fn sample(value: &Value) -> Option<String> {
+    match value {
+        Value::Null | Value::Array(_) => None,
+        Value::String(text) => Some(text.clone()),
+        Value::Object(map) => match type_name(value) {
+            "object" | "binary" => None,
+            _ => map.values().next().and_then(sample),
+        },
+        other => Some(other.to_string()),
+    }
 }
 
 fn walk(document: &Map<String, Value>, prefix: &str, out: &mut BTreeMap<String, Field>) {
@@ -86,9 +103,16 @@ fn walk(document: &Map<String, Value>, prefix: &str, out: &mut BTreeMap<String, 
             count: 0,
             percent: 0,
             types: BTreeMap::new(),
+            samples: Vec::new(),
         });
         field.count += 1;
         *field.types.entry(name).or_default() += 1;
+        if field.samples.len() < SAMPLES
+            && let Some(text) = sample(value)
+            && !field.samples.contains(&text)
+        {
+            field.samples.push(text);
+        }
         if let (Value::Object(inner), "object") = (value, name) {
             walk(inner, &format!("{path}."), out);
         }
@@ -183,6 +207,8 @@ mod tests {
         assert_eq!(fields[1].percent, 50);
         assert_eq!(fields[3].types.len(), 2);
         assert_eq!(fields[0].types["objectId"], 2);
+        assert_eq!(fields[0].samples, ["a", "b"]);
+        assert!(fields[2].samples.is_empty());
     }
 
     #[test]

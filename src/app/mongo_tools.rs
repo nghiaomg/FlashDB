@@ -16,6 +16,7 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::component::{Disableable as _, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -533,57 +534,116 @@ impl MongoTools {
             .collect()
     }
 
+    /// One row per field: its types, how often it is present and some values.
     fn render_schema(&self, cx: &App) -> Vec<AnyElement> {
-        let muted = cx.theme().muted_foreground;
-        let head = div()
-            .text_xs()
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let mixed = self.fields.iter().filter(|f| f.types.len() > 1).count();
+        let summary = h_flex()
+            .gap_4()
+            .text_sm()
             .text_color(muted)
             .child(i18n::tv(
                 "mongo.sampled",
                 &[("count", self.sampled.to_string())],
             ))
-            .into_any_element();
-        let rows = self.fields.iter().map(|field| {
-            let types = field
-                .types
-                .iter()
-                .map(|(name, count)| format!("{name} {count}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mixed = field.types.len() > 1;
-            h_flex()
-                .gap_3()
-                .items_center()
+            .child(i18n::tv(
+                "mongo.fieldCount",
+                &[("count", self.fields.len().to_string())],
+            ))
+            .when(mixed > 0, |row| {
+                row.child(div().text_color(theme.warning).child(i18n::tv(
+                    "mongo.mixedCount",
+                    &[("count", mixed.to_string())],
+                )))
+            });
+        let row = || h_flex().gap_3().px_3().items_center();
+        let name_cell = || div().w(px(200.)).flex_shrink_0().truncate();
+        let type_cell = || h_flex().w(px(210.)).flex_shrink_0().gap_1();
+        let presence_cell = || h_flex().w(px(150.)).flex_shrink_0().gap_2().items_center();
+        let header = row()
+            .h(px(30.))
+            .bg(theme.muted)
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(muted)
+            .child(name_cell().child(i18n::t("mongo.field")))
+            .child(type_cell().child(i18n::t("mongo.type")))
+            .child(presence_cell().child(i18n::t("mongo.presence")))
+            .child(div().flex_1().child(i18n::t("mongo.values")));
+        let body = self.fields.iter().map(|field| {
+            // Embedded fields sit under their parent, shown by their own name.
+            let depth = field.path.matches('.').count();
+            let name = field.path.rsplit('.').next().unwrap_or_default();
+            let total: usize = field.types.values().sum();
+            let color = if field.types.len() > 1 {
+                theme.warning
+            } else {
+                theme.foreground
+            };
+            let chips = field.types.iter().map(|(kind, count)| {
+                let label = if field.types.len() > 1 {
+                    format!("{kind} {}%", (count * 100 + total / 2) / total.max(1))
+                } else {
+                    kind.to_string()
+                };
+                div()
+                    .px_1p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(color)
+                    .child(label)
+            });
+            row()
+                .h(px(34.))
+                .text_sm()
+                .border_t_1()
+                .border_color(theme.border)
                 .child(
-                    div()
-                        .w(px(220.))
-                        .font_family("monospace")
-                        .child(field.path.clone()),
+                    name_cell()
+                        .pl(px(16. * depth as f32))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.to_string()),
                 )
+                .child(type_cell().children(chips))
                 .child(
-                    div()
-                        .w(px(120.))
-                        .h(px(6.))
-                        .rounded_full()
-                        .bg(cx.theme().muted)
+                    presence_cell()
                         .child(
                             div()
-                                .h_full()
+                                .w(px(90.))
+                                .h(px(6.))
                                 .rounded_full()
-                                .w(px(1.2 * field.percent as f32))
-                                .bg(cx.theme().primary),
-                        ),
+                                .bg(theme.muted)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .w(px(0.9 * field.percent as f32))
+                                        .bg(theme.primary),
+                                ),
+                        )
+                        .child(format!("{}%", field.percent)),
                 )
-                .child(div().w(px(50.)).child(format!("{}%", field.percent)))
                 .child(
                     div()
                         .flex_1()
-                        .text_color(if mixed { cx.theme().warning } else { muted })
-                        .child(types),
+                        .min_w_0()
+                        .truncate()
+                        .text_color(muted)
+                        .child(field.samples.join("  ·  ")),
                 )
-                .into_any_element()
         });
-        std::iter::once(head).chain(rows).collect()
+        let table = v_flex()
+            .flex_none()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .overflow_hidden()
+            .child(header)
+            .children(body);
+        vec![summary.into_any_element(), table.into_any_element()]
     }
 
     fn render_indexes(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
