@@ -219,6 +219,12 @@ impl TableTab {
             });
         let app = cx.entity();
         let loading = self.loading;
+        let postgres = self.driver == Driver::Postgres;
+        let (connection, schema, table) = (
+            self.connection_id.clone(),
+            self.schema.clone(),
+            self.table.clone(),
+        );
         let more = Button::new(("table-more", id))
             .ghost()
             .small()
@@ -235,6 +241,23 @@ impl TableTab {
                     i18n::t("table.renameColumn"),
                     move |this, window, cx| this.open_rename_column_dialog(id, window, cx),
                 ))
+                .when(postgres, |menu| {
+                    let connection = connection.clone();
+                    let (schema, table) = (schema.clone(), table.clone());
+                    menu.item(ui::menu_item(
+                        &app,
+                        i18n::t("admin.newIndex"),
+                        move |this, window, cx| {
+                            this.open_index_form(
+                                connection.clone(),
+                                schema.clone(),
+                                table.clone(),
+                                window,
+                                cx,
+                            )
+                        },
+                    ))
+                })
                 .separator()
                 .item(ui::menu_item(
                     &app,

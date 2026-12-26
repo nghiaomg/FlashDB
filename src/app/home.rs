@@ -19,6 +19,8 @@ const LISTED: usize = 10;
 enum Tool {
     Query,
     Monitor,
+    Health,
+    NewTable,
     Diagram,
     Compare,
     Lint,
@@ -31,6 +33,8 @@ impl Tool {
         match self {
             Tool::Query => ("empty-action", "tabs.newQuery", IconName::SquareTerminal),
             Tool::Monitor => ("home-monitor", "monitor.title", IconName::Activity),
+            Tool::Health => ("home-health", "admin.health", IconName::HeartPulse),
+            Tool::NewTable => ("home-new-table", "admin.newTable", IconName::Table2),
             Tool::Diagram => ("home-diagram", "er.title", IconName::Network),
             Tool::Compare => ("home-compare", "diff.title", IconName::Replace),
             Tool::Lint => ("home-lint", "lint.title", IconName::ShieldCheck),
@@ -84,7 +88,7 @@ impl AppView {
     fn render_tools(&self, driver: Driver, cx: &mut Context<Self>) -> Div {
         let mut tools = vec![Tool::Query];
         if driver == Driver::Postgres {
-            tools.push(Tool::Monitor);
+            tools.extend([Tool::Monitor, Tool::Health, Tool::NewTable]);
         }
         if driver.is_sql() {
             tools.extend([
@@ -110,6 +114,8 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, window, cx| match tool {
                         Tool::Query => this.new_query_tab(None, window, cx),
                         Tool::Monitor => this.open_server_monitor(window, cx),
+                        Tool::Health => this.open_table_health(cx),
+                        Tool::NewTable => this.open_table_designer(window, cx),
                         Tool::Diagram => this.open_er_diagram(window, cx),
                         Tool::Compare => this.open_diff(window, cx),
                         Tool::Lint => this.open_schema_lint(window, cx),

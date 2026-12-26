@@ -32,9 +32,9 @@ Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao 
 - [x] Nhập dữ liệu CSV/TSV/JSON; đọc và ghi XLSX
 - [ ] So sánh dữ liệu và schema (xong, mở từ command palette); phân tích ảnh hưởng migration
 - [x] Sơ đồ ER (đọc khóa ngoại thật)
-- [ ] Giám sát server (xong), sức khỏe lưu trữ PostgreSQL
+- [x] Giám sát server, sức khỏe bảng PostgreSQL (dung lượng, dòng chết, VACUUM/REINDEX)
 - [ ] Sao lưu/khôi phục (xong cho SQL, kèm pg_dump/pg_restore; chưa có MongoDB/Redis, định dạng JSON) và kiểm tra sức khỏe bản sao lưu
-- [ ] Công cụ quản trị PostgreSQL (designer, advanced suite)
+- [ ] Công cụ quản trị PostgreSQL. Đã xong: xem đối tượng và vai trò, form tạo bảng và chỉ mục. Chưa: ALTER TABLE, khóa ngoại trong form, tạo vai trò, GRANT
 - [ ] MongoDB: công cụ kiểu Compass, sửa tài liệu BSON, biểu đồ EXPLAIN, NoSQL builder
 - [ ] Thao tác nâng cao MongoDB/MySQL/Redis
 - [ ] Visual query builder, join chéo cơ sở dữ liệu

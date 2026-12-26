@@ -16,6 +16,7 @@ pub mod import_formats;
 pub mod llm;
 pub mod masking;
 pub mod palette;
+pub mod pg_admin;
 pub mod pg_types;
 pub mod plan_analyzer;
 pub mod profile;

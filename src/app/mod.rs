@@ -11,6 +11,7 @@ mod chat_view;
 mod completion;
 mod connection_form;
 mod csv_import;
+mod designer;
 mod diagnostics;
 mod diff_dialog;
 mod explorer;

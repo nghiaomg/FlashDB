@@ -8,11 +8,13 @@ use super::grid::{fields_from_reply, rows_from_reply};
 use super::{AppView, Tab, TabBody, run_backend};
 use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
+use crate::domain::pg_admin::{self, Catalog};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Map, Value};
 use std::time::Duration;
@@ -28,15 +30,21 @@ pub enum Tool {
     Size,
     Unused,
     HitRate,
+    Health,
+    Objects,
+    Roles,
 }
 
-const TOOLS: [Tool; 6] = [
+const TOOLS: [Tool; 9] = [
     Tool::Active,
     Tool::Locks,
     Tool::Slow,
     Tool::Size,
     Tool::Unused,
     Tool::HitRate,
+    Tool::Health,
+    Tool::Objects,
+    Tool::Roles,
 ];
 
 impl Tool {
@@ -48,6 +56,9 @@ impl Tool {
             Tool::Size => "diagnostics.tablesSize",
             Tool::Unused => "diagnostics.unusedIndexes",
             Tool::HitRate => "diagnostics.cacheHitRates",
+            Tool::Health => "admin.health",
+            Tool::Objects => "admin.objects",
+            Tool::Roles => "admin.roles",
         }
     }
 
@@ -62,6 +73,9 @@ impl Tool {
             Tool::Size => "diagnostics.tablesSizeTitle",
             Tool::Unused => "diagnostics.unusedIndexesTitle",
             Tool::HitRate => "diagnostics.cacheHitRatesTitle",
+            Tool::Health => "admin.healthTitle",
+            Tool::Objects => "admin.objects",
+            Tool::Roles => "admin.roles",
         }
     }
 
@@ -89,6 +103,8 @@ pub struct DiagnosticsTab {
     pub pg_stat_enabled: Option<bool>,
     pub auto_refresh: bool,
     pub locks_mode: LocksMode,
+    /// Kind of object the catalog tool lists.
+    pub catalog: Catalog,
     /// Bumped by every load; a reply from an older load is dropped.
     load_seq: u64,
     /// Bumped whenever live refresh starts or stops; an old tick then ends.
@@ -107,6 +123,7 @@ impl DiagnosticsTab {
             pg_stat_enabled: None,
             auto_refresh: false,
             locks_mode: LocksMode::Contentions,
+            catalog: Catalog::default(),
             load_seq: 0,
             live_seq: 0,
         }
@@ -259,6 +276,8 @@ fn loaded(reply: &Value, locks_mode: LocksMode) -> Loaded {
             fields = first.keys().cloned().collect();
         }
     }
+    // The rows keep these; the table does not show them.
+    fields.retain(|field| !field.starts_with('_'));
     Loaded {
         rows,
         fields,
@@ -267,7 +286,12 @@ fn loaded(reply: &Value, locks_mode: LocksMode) -> Loaded {
     }
 }
 
-async fn run_tool(backend: &Backend, connection_id: &str, tool: Tool) -> Result<Loaded, String> {
+async fn run_tool(
+    backend: &Backend,
+    connection_id: &str,
+    tool: Tool,
+    catalog: Catalog,
+) -> Result<Loaded, String> {
     match tool {
         Tool::Locks => {
             let reply = service::query_run(backend, connection_id, LOCKS_SQL).await;
@@ -317,11 +341,20 @@ async fn run_tool(backend: &Backend, connection_id: &str, tool: Tool) -> Result<
                 ..loaded(&reply, LocksMode::Contentions)
             })
         }
-        Tool::Active | Tool::Size | Tool::Unused | Tool::HitRate => {
+        Tool::Active
+        | Tool::Size
+        | Tool::Unused
+        | Tool::HitRate
+        | Tool::Health
+        | Tool::Objects
+        | Tool::Roles => {
             let sql = match tool {
                 Tool::Active => ACTIVE_SQL,
                 Tool::Size => SIZE_SQL,
                 Tool::Unused => UNUSED_SQL,
+                Tool::Health => pg_admin::HEALTH_SQL,
+                Tool::Objects => catalog.sql(),
+                Tool::Roles => pg_admin::ROLES_SQL,
                 _ => HIT_RATE_SQL,
             };
             let reply = service::query_run(backend, connection_id, sql).await;
@@ -456,6 +489,47 @@ fn pid_actions(
     .into_any_element()
 }
 
+/// Vacuum runs at once; a reindex locks the table, so its script is opened.
+fn health_actions(
+    tab_id: u64,
+    key: u64,
+    row: &Map<String, Value>,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let text = |name: &str| row.get(name).and_then(Value::as_str).unwrap_or_default();
+    let (schema, table) = (text("_schema"), text("_table"));
+    let advised = row.get("_advised").and_then(Value::as_bool) == Some(true);
+    let vacuum = pg_admin::vacuum_sql(schema, table);
+    let reindex = pg_admin::reindex_sql(schema, table);
+    h_flex()
+        .gap_1()
+        .child(
+            Button::new(SharedString::from(format!("diag-vacuum-{tab_id}-{key}")))
+                .map(|button| match advised {
+                    true => button.primary(),
+                    false => button.outline(),
+                })
+                .xsmall()
+                .label("VACUUM")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.vacuum_table(tab_id, vacuum.clone(), cx);
+                })),
+        )
+        .child(
+            Button::new(SharedString::from(format!("diag-reindex-{tab_id}-{key}")))
+                .ghost()
+                .xsmall()
+                .label("REINDEX…")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let Some(connection) = this.tab_connection(tab_id) else {
+                        return;
+                    };
+                    this.new_query_tab_on(connection, Some(reindex.clone()), window, cx);
+                })),
+        )
+        .into_any_element()
+}
+
 impl DiagnosticsTab {
     fn row_actions(
         &self,
@@ -465,6 +539,9 @@ impl DiagnosticsTab {
         cx: &mut Context<AppView>,
     ) -> AnyElement {
         let base = index as u64 * 4;
+        if self.tool == Tool::Health {
+            return health_actions(tab_id, base, row, cx);
+        }
         if self.tool == Tool::Locks && self.locks_mode == LocksMode::Contentions {
             let blocking_pid = row.get("Blocking PID").and_then(Value::as_i64);
             let blocked_pid = row.get("Blocked PID").and_then(Value::as_i64);
@@ -498,12 +575,11 @@ impl DiagnosticsTab {
     }
 
     fn render_table(&self, tab_id: u64, cx: &mut Context<AppView>) -> AnyElement {
-        let show_actions = self.tool.live();
-        let actions_width = if self.tool == Tool::Locks && self.locks_mode == LocksMode::Contentions
-        {
-            240.
-        } else {
-            130.
+        let show_actions = self.tool.live() || self.tool == Tool::Health;
+        let actions_width = match self.tool {
+            Tool::Health => 160.,
+            Tool::Locks if self.locks_mode == LocksMode::Contentions => 240.,
+            _ => 130.,
         };
         let mut header = h_flex()
             .gap_2()
@@ -591,7 +667,7 @@ impl DiagnosticsTab {
             .flex_shrink_0()
             .gap_1()
             .children(TOOLS.iter().map(|&item| {
-                let button = Button::new(("diag-tool", id * 8 + item as u64))
+                let button = Button::new(("diag-tool", id * 16 + item as u64))
                     .small()
                     .label(i18n::t(item.label_key()));
                 let button = if item == tool {
@@ -630,6 +706,22 @@ impl DiagnosticsTab {
                     cx.listener(move |this, _, _, cx| this.toggle_diagnostics_live(id, cx)),
                 ));
         }
+
+        let kinds = (tool == Tool::Objects).then(|| {
+            h_flex()
+                .flex_wrap()
+                .gap_1()
+                .children(Catalog::ALL.map(|kind| {
+                    Button::new(("diag-catalog", id * 16 + kind as u64))
+                        .ghost()
+                        .small()
+                        .selected(kind == self.catalog)
+                        .label(i18n::t(kind.label_key()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_diagnostics_catalog(id, kind, cx);
+                        }))
+                }))
+        });
 
         let body: AnyElement = if self.loading {
             div()
@@ -708,6 +800,7 @@ impl DiagnosticsTab {
                             .min_h_0()
                             .gap_2()
                             .child(toolbar)
+                            .children(kinds)
                             .child(card),
                     ),
             )
@@ -738,6 +831,14 @@ impl AppView {
         self.active_tab = Some(id);
         self.load_diagnostics(id, cx);
         cx.notify();
+    }
+
+    /// The diagnostics tab, on its table health tool.
+    pub(super) fn open_table_health(&mut self, cx: &mut Context<Self>) {
+        self.open_diagnostics(cx);
+        if let Some(id) = self.active_tab {
+            self.set_diagnostics_tool(id, Tool::Health, cx);
+        }
     }
 
     fn diagnostics_mut(&mut self, tab_id: u64) -> Option<&mut DiagnosticsTab> {
@@ -774,11 +875,12 @@ impl AppView {
         diag.error = None;
         let seq = diag.load_seq;
         let tool = diag.tool;
+        let catalog = diag.catalog;
         cx.notify();
         run_backend(
             cx,
             self.backend.clone(),
-            move |backend| async move { run_tool(&backend, &connection, tool).await },
+            move |backend| async move { run_tool(&backend, &connection, tool, catalog).await },
             move |this, outcome: Result<Loaded, String>, cx| {
                 let Some(diag) = this.diagnostics_mut(tab_id) else {
                     return;
@@ -818,6 +920,54 @@ impl AppView {
         diag.error = None;
         self.load_diagnostics(tab_id, cx);
         self.restart_live(tab_id, cx);
+    }
+
+    fn set_diagnostics_catalog(&mut self, tab_id: u64, catalog: Catalog, cx: &mut Context<Self>) {
+        let Some(diag) = self.diagnostics_mut(tab_id) else {
+            return;
+        };
+        diag.catalog = catalog;
+        diag.rows.clear();
+        diag.fields.clear();
+        self.load_diagnostics(tab_id, cx);
+    }
+
+    /// Vacuums one table, then reloads the health list.
+    fn vacuum_table(&mut self, tab_id: u64, sql: String, cx: &mut Context<Self>) {
+        let Some(connection) = self
+            .diagnostics_mut(tab_id)
+            .and_then(|diag| diag.connection_id.clone())
+        else {
+            return;
+        };
+        self.set_status(i18n::t("query.running"));
+        cx.notify();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move {
+                let reply = service::query_run(&backend, &connection, &sql).await;
+                match succeeded(&reply) {
+                    true => Ok(sql),
+                    false => Err(failure(&reply, "diagnostics.failedData")),
+                }
+            },
+            move |this, outcome: Result<String, String>, cx| {
+                match outcome {
+                    Ok(sql) => {
+                        this.set_status(sql);
+                        this.load_diagnostics(tab_id, cx);
+                    }
+                    Err(message) => {
+                        this.set_status(message.clone());
+                        if let Some(diag) = this.diagnostics_mut(tab_id) {
+                            diag.error = Some(message.into());
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     /// Switches live monitoring on or off for the tab.
