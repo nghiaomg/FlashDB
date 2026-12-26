@@ -34,8 +34,8 @@ Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao 
 - [x] Sơ đồ ER (đọc khóa ngoại thật)
 - [x] Giám sát server, sức khỏe bảng PostgreSQL (dung lượng, dòng chết, VACUUM/REINDEX)
 - [ ] Sao lưu/khôi phục (xong cho SQL, kèm pg_dump/pg_restore; chưa có MongoDB/Redis, định dạng JSON) và kiểm tra sức khỏe bản sao lưu
-- [ ] Công cụ quản trị PostgreSQL. Đã xong: xem đối tượng và vai trò, form tạo bảng và chỉ mục. Chưa: ALTER TABLE, khóa ngoại trong form, tạo vai trò, GRANT
-- [x] MongoDB: công cụ kiểu Compass (tài liệu, cấu trúc theo mẫu, chỉ mục và số lần dùng, sửa/thêm/xóa bằng Extended JSON, biểu đồ EXPLAIN, aggregation builder). Chưa có: chỉ mục TTL/wildcard, quy tắc validation (collMod)
+- [x] Công cụ quản trị PostgreSQL: xem đối tượng và vai trò, form tạo bảng (kèm khóa ngoại) và chỉ mục, ALTER TABLE, tạo vai trò, GRANT/REVOKE
+- [x] MongoDB: công cụ kiểu Compass (tài liệu, cấu trúc theo mẫu, chỉ mục và số lần dùng, sửa/thêm/xóa bằng Extended JSON, biểu đồ EXPLAIN, aggregation builder), chỉ mục TTL/wildcard/sparse, quy tắc validation (collMod)
 - [ ] Thao tác nâng cao MongoDB/MySQL/Redis
 - [ ] Visual query builder (xong: nối, chọn cột, hàm gộp, lọc, sắp xếp); join chéo cơ sở dữ liệu chưa
 - [x] Sinh dữ liệu mẫu, lint schema

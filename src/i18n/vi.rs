@@ -277,6 +277,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("pg.createRole", "Tạo vai trò"),
     ("pg.roleCreated", "Đã tạo vai trò {name}."),
+    ("mongo.validation", r#"Validation"#),
+    ("mongo.saved", r#"Đã lưu"#),
+    ("mongo.badTtl", r#"TTL phải là số giây nguyên."#),
+    (
+        "mongo.validationHint",
+        r#"Tài liệu validator, ví dụ { "$jsonSchema": { … } }. Để {} là bỏ kiểm tra."#,
+    ),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

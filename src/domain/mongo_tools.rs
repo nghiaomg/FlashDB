@@ -68,6 +68,53 @@ pub fn type_name(value: &Value) -> &'static str {
     }
 }
 
+pub struct IndexOptions {
+    pub unique: bool,
+    pub sparse: bool,
+    /// Documents expire this long after the date in the indexed field.
+    pub ttl_seconds: Option<u64>,
+}
+
+/// One entry of `createIndexes`, named the way the server would name it.
+pub fn index_spec(keys: &Value, options: &IndexOptions) -> Value {
+    let name = keys
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(field, order)| {
+            let order = order
+                .as_str()
+                .map_or_else(|| order.to_string(), String::from);
+            format!("{field}_{order}")
+        })
+        .collect::<Vec<_>>()
+        .join("_");
+    let mut spec = serde_json::json!({ "key": keys, "name": name });
+    if options.unique {
+        spec["unique"] = true.into();
+    }
+    if options.sparse {
+        spec["sparse"] = true.into();
+    }
+    if let Some(seconds) = options.ttl_seconds {
+        spec["expireAfterSeconds"] = seconds.into();
+    }
+    spec
+}
+
+/// The options of an index from `listIndexes`, for display.
+pub fn index_flags(index: &Value) -> Vec<String> {
+    let mut flags: Vec<String> = ["unique", "sparse"]
+        .iter()
+        .filter(|flag| index[**flag].as_bool() == Some(true))
+        .map(|flag| flag.to_string())
+        .collect();
+    if let Some(seconds) = index["expireAfterSeconds"].as_u64() {
+        flags.push(format!("TTL {seconds}s"));
+    }
+    flags
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Field {
     /// Dotted path; embedded documents are followed.
@@ -231,5 +278,17 @@ mod tests {
         assert_eq!(bad.unwrap_err().0, 1);
         assert!(parse_object("[1]").is_err());
         assert_eq!(parse_object(" ").unwrap(), json!({}));
+    }
+
+    #[test]
+    fn index_spec_names_keys_and_keeps_options() {
+        let options = IndexOptions {
+            unique: false,
+            sparse: true,
+            ttl_seconds: Some(60),
+        };
+        let spec = index_spec(&serde_json::json!({ "at": 1, "$**": "text" }), &options);
+        assert_eq!(spec["name"], "at_1_$**_text");
+        assert_eq!(index_flags(&spec), ["sparse", "TTL 60s"]);
     }
 }

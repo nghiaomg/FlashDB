@@ -274,6 +274,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("pg.createRole", "Create role"),
     ("pg.roleCreated", "Role {name} created."),
+    ("mongo.validation", r#"Validation"#),
+    ("mongo.saved", r#"Saved"#),
+    ("mongo.badTtl", r#"TTL must be a whole number of seconds."#),
+    (
+        "mongo.validationHint",
+        r#"The validator document, e.g. { "$jsonSchema": { … } }. {} removes validation."#,
+    ),
     ("classic.export", "Export"),
     (
         "classic.runHint",

@@ -5,8 +5,8 @@
 use super::{AppView, run_backend, ui};
 use crate::backend::service::{self, Backend};
 use crate::domain::mongo_tools::{
-    Explain, Field, SAMPLE_SIZE, STAGES, analyze_explain, analyze_schema, build_pipeline,
-    parse_object,
+    Explain, Field, IndexOptions, SAMPLE_SIZE, STAGES, analyze_explain, analyze_schema,
+    build_pipeline, index_flags, index_spec, parse_object,
 };
 use crate::i18n;
 use gpui_kit::assets::IconName;
@@ -30,14 +30,19 @@ enum Section {
     Indexes,
     Explain,
     Aggregate,
+    Validation,
 }
 
-const SECTIONS: [(Section, &str); 5] = [
+const LEVELS: [&str; 3] = ["strict", "moderate", "off"];
+const ACTIONS: [&str; 2] = ["error", "warn"];
+
+const SECTIONS: [(Section, &str); 6] = [
     (Section::Documents, "mongo.documents"),
     (Section::Schema, "mongo.schema"),
     (Section::Indexes, "mongo.indexes"),
     (Section::Explain, "mongo.explain"),
     (Section::Aggregate, "mongo.aggregate"),
+    (Section::Validation, "mongo.validation"),
 ];
 
 struct StageRow {
@@ -69,10 +74,20 @@ pub struct MongoTools {
     armed: Option<String>,
     fields: Vec<Field>,
     sampled: usize,
-    /// (name, key, uses since the server started).
+    /// (name, key and options, uses since the server started).
     indexes: Vec<(String, String, Option<u64>)>,
     index_keys: Entity<InputState>,
     unique: bool,
+    sparse: bool,
+    /// Indexes every field instead of the keys typed.
+    wildcard: bool,
+    ttl: Entity<InputState>,
+    /// The validator just read, waiting for a window to show it in.
+    loaded_validator: Option<String>,
+    validator: Option<Entity<TextareaState>>,
+    level: usize,
+    action: usize,
+    saved: bool,
     explain: Option<Explain>,
     stages: Vec<StageRow>,
     results: Vec<Value>,
@@ -226,7 +241,11 @@ impl MongoTools {
                             .iter()
                             .find(|s| s["name"] == index["name"])
                             .and_then(|s| s["accesses"]["ops"].as_u64());
-                        (name, index["key"].to_string(), uses)
+                        let mut key = index["key"].to_string();
+                        for flag in index_flags(index) {
+                            key += &format!("  · {flag}");
+                        }
+                        (name, key, uses)
                     })
                     .collect();
             },
@@ -235,29 +254,132 @@ impl MongoTools {
     }
 
     fn create_index(&mut self, cx: &mut Context<Self>) {
-        let keys = match parse_object(&Self::read(&self.index_keys, cx)) {
-            Ok(keys) if keys.as_object().is_some_and(|k| !k.is_empty()) => keys,
-            Ok(_) => return self.fail(i18n::t("mongo.needKeys"), cx),
-            Err(error) => return self.fail(error, cx),
+        let keys = if self.wildcard {
+            json!({ "$**": 1 })
+        } else {
+            match parse_object(&Self::read(&self.index_keys, cx)) {
+                Ok(keys) if keys.as_object().is_some_and(|k| !k.is_empty()) => keys,
+                Ok(_) => return self.fail(i18n::t("mongo.needKeys"), cx),
+                Err(error) => return self.fail(error, cx),
+            }
         };
-        // The server's own naming: every field with its direction.
-        let name = keys
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(field, order)| {
-                let order = order
-                    .as_str()
-                    .map_or_else(|| order.to_string(), String::from);
-                format!("{field}_{order}")
-            })
-            .collect::<Vec<_>>()
-            .join("_");
+        let ttl = Self::read(&self.ttl, cx);
+        let ttl_seconds = match ttl.trim() {
+            "" => None,
+            text => match text.parse() {
+                Ok(seconds) => Some(seconds),
+                Err(_) => return self.fail(i18n::t("mongo.badTtl"), cx),
+            },
+        };
+        let options = IndexOptions {
+            unique: self.unique,
+            sparse: self.sparse,
+            ttl_seconds,
+        };
         let command = json!({
             "createIndexes": self.collection,
-            "indexes": [{ "key": keys, "name": name, "unique": self.unique }],
+            "indexes": [index_spec(&keys, &options)],
         });
         self.send(vec![command], |this, _, cx| this.load_indexes(cx), cx);
+    }
+
+    fn load_validation(&mut self, cx: &mut Context<Self>) {
+        let list = json!({ "listCollections": 1, "filter": { "name": self.collection } });
+        self.send(
+            vec![list],
+            |this, mut replies, _| {
+                let collections = replies.pop().unwrap_or_default();
+                let options = collections
+                    .first()
+                    .map(|c| c["options"].clone())
+                    .unwrap_or_default();
+                let chosen = |list: &[&str], name: &str| {
+                    list.iter()
+                        .position(|item| options[name].as_str() == Some(item))
+                        .unwrap_or(0)
+                };
+                this.level = chosen(&LEVELS, "validationLevel");
+                this.action = chosen(&ACTIONS, "validationAction");
+                let validator = &options["validator"];
+                this.loaded_validator = Some(if validator.is_object() {
+                    pretty(validator)
+                } else {
+                    "{}".to_string()
+                });
+            },
+            cx,
+        );
+    }
+
+    fn save_validation(&mut self, cx: &mut Context<Self>) {
+        let Some(text) = &self.validator else {
+            return;
+        };
+        let validator = match parse_object(&text.read(cx).value()) {
+            Ok(validator) => validator,
+            Err(error) => return self.fail(error, cx),
+        };
+        let command = json!({
+            "collMod": self.collection,
+            "validator": validator,
+            "validationLevel": LEVELS[self.level],
+            "validationAction": ACTIONS[self.action],
+        });
+        self.saved = false;
+        self.send(vec![command], |this, _, _| this.saved = true, cx);
+    }
+
+    fn render_validation(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(validator) = &self.validator else {
+            return Vec::new();
+        };
+        let entity = cx.entity();
+        let options = |list: &[&str]| list.iter().map(|item| item.to_string()).collect();
+        let bar = h_flex()
+            .gap_2()
+            .items_center()
+            .child("validationLevel")
+            .child(ui::chooser(
+                "mongo-level",
+                LEVELS[self.level].to_string(),
+                options(&LEVELS),
+                &entity,
+                |this: &mut Self, index, _| this.level = index,
+            ))
+            .child("validationAction")
+            .child(ui::chooser(
+                "mongo-action",
+                ACTIONS[self.action].to_string(),
+                options(&ACTIONS),
+                &entity,
+                |this: &mut Self, index, _| this.action = index,
+            ))
+            .child(div().flex_1())
+            .children(self.saved.then(|| {
+                div()
+                    .text_color(cx.theme().success)
+                    .child(i18n::t("mongo.saved"))
+            }))
+            .child(
+                Button::new("mongo-save-validation")
+                    .primary()
+                    .small()
+                    .label(i18n::t("mongo.save"))
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_validation(cx))),
+            );
+        vec![
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(i18n::t("mongo.validationHint"))
+                .into_any_element(),
+            div()
+                .font_family(ui::MONO)
+                .child(Textarea::new(validator).h(px(300.)))
+                .into_any_element(),
+            bar.into_any_element(),
+        ]
     }
 
     fn run_explain(&mut self, cx: &mut Context<Self>) {
@@ -387,6 +509,11 @@ impl MongoTools {
             Section::Indexes => self.load_indexes(cx),
             Section::Explain => self.run_explain(cx),
             Section::Aggregate => {}
+            Section::Validation => {
+                self.validator = None;
+                self.saved = false;
+                self.load_validation(cx);
+            }
         }
         cx.notify();
     }
@@ -703,9 +830,36 @@ impl MongoTools {
             .collect();
         rows.push(
             h_flex()
-                .gap_2()
+                .gap_3()
                 .items_center()
-                .child(div().flex_1().child(Input::new(&self.index_keys).small()))
+                .child(div().flex_1().child(if self.wildcard {
+                    div()
+                        .font_family(ui::MONO)
+                        .text_xs()
+                        .child("{ \"$**\": 1 }")
+                        .into_any_element()
+                } else {
+                    Input::new(&self.index_keys).small().into_any_element()
+                }))
+                .child(div().w(px(130.)).child(Input::new(&self.ttl).small()))
+                .child(
+                    Checkbox::new("mongo-wildcard")
+                        .label("wildcard")
+                        .checked(self.wildcard)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            this.wildcard = *on;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Checkbox::new("mongo-sparse")
+                        .label("sparse")
+                        .checked(self.sparse)
+                        .on_click(cx.listener(|this, on: &bool, _, cx| {
+                            this.sparse = *on;
+                            cx.notify();
+                        })),
+                )
                 .child(
                     Checkbox::new("mongo-unique")
                         .label("unique")
@@ -873,7 +1027,10 @@ impl MongoTools {
 }
 
 impl Render for MongoTools {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(text) = self.loaded_validator.take() {
+            self.validator = Some(area(text, 12, window, cx));
+        }
         let section = self.section;
         let tabs: Vec<Button> = SECTIONS
             .iter()
@@ -894,6 +1051,7 @@ impl Render for MongoTools {
             Section::Indexes => self.render_indexes(cx),
             Section::Explain => self.render_explain(cx),
             Section::Aggregate => self.render_aggregate(cx),
+            Section::Validation => self.render_validation(cx),
         };
         let queried = matches!(section, Section::Documents | Section::Explain);
         let bar = (queried && self.editing.is_none()).then(|| self.query_bar(cx));
@@ -949,6 +1107,14 @@ impl AppView {
                 indexes: Vec::new(),
                 index_keys: line("", "{ \"field\": 1 }", window, cx),
                 unique: false,
+                sparse: false,
+                wildcard: false,
+                ttl: line("", "TTL (s)", window, cx),
+                loaded_validator: None,
+                validator: None,
+                level: 0,
+                action: 0,
+                saved: false,
                 explain: None,
                 stages: Vec::new(),
                 results: Vec::new(),
