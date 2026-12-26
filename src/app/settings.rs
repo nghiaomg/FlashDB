@@ -1,11 +1,12 @@
 //! The settings page. It takes over the window; choices apply at once, except
 //! the model connection, which is saved as one.
 
-use super::{AppView, backend_runtime};
+use super::{AppView, backend_runtime, ui};
 use crate::backend::{llm_client, prefs};
 use crate::domain::llm::{Config, Message, Provider};
 use crate::domain::workspace::ColorScheme;
 use crate::i18n::{self, Language};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -25,13 +26,21 @@ pub enum Section {
     About,
 }
 
-const SECTIONS: [(Section, &str); 6] = [
-    (Section::General, "settings.general"),
-    (Section::Agent, "settings.agent"),
-    (Section::Connections, "settings.connections"),
-    (Section::Data, "settings.data"),
-    (Section::Shortcuts, "settings.shortcuts"),
-    (Section::About, "settings.about"),
+const SECTIONS: [(Section, &str, IconName); 6] = [
+    (
+        Section::General,
+        "settings.general",
+        IconName::SlidersHorizontal,
+    ),
+    (Section::Agent, "settings.agent", IconName::Bot),
+    (
+        Section::Connections,
+        "settings.connections",
+        IconName::Database,
+    ),
+    (Section::Data, "settings.data", IconName::Archive),
+    (Section::Shortcuts, "settings.shortcuts", IconName::Keyboard),
+    (Section::About, "settings.about", IconName::Info),
 ];
 
 /// Where the model connection stands since the last edit.
@@ -82,7 +91,7 @@ impl SettingsPage {
 }
 
 /// A titled group of rows.
-fn card(title: &str, cx: &App) -> Div {
+fn card(title: &str, icon: IconName, cx: &App) -> Div {
     v_flex()
         .gap_3()
         .p_4()
@@ -90,9 +99,19 @@ fn card(title: &str, cx: &App) -> Div {
         .border_1()
         .border_color(cx.theme().border)
         .child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(i18n::t(title)),
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(ui::icon(icon)),
+                )
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(i18n::t(title)),
+                ),
         )
 }
 
@@ -288,6 +307,7 @@ impl AppView {
             .is_some_and(|page| page.confirm.as_ref() == Some(&removal));
         Button::new(id)
             .small()
+            .icon(ui::icon(IconName::Trash))
             .map(|button| {
                 if armed {
                     button.danger().label(i18n::t("settings.confirm"))
@@ -301,11 +321,18 @@ impl AppView {
     }
 
     pub fn render_settings(&self, page: &SettingsPage, cx: &mut Context<Self>) -> Div {
-        let nav = SECTIONS.map(|(section, label)| {
+        let nav = SECTIONS.map(|(section, label, icon)| {
             Button::new(label)
                 .ghost()
                 .selected(page.section == section)
-                .label(i18n::t(label))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_center()
+                        .child(ui::icon(icon))
+                        .child(i18n::t(label)),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_settings(section, window, cx);
                 }))
@@ -320,9 +347,8 @@ impl AppView {
         };
         let title = SECTIONS
             .iter()
-            .find(|(section, _)| *section == page.section)
-            .map(|(_, label)| i18n::t(label))
-            .unwrap_or_default();
+            .find(|(section, ..)| *section == page.section)
+            .map(|(_, label, icon)| (i18n::t(label), *icon));
         h_flex()
             .flex_1()
             .min_h_0()
@@ -339,6 +365,7 @@ impl AppView {
                     .child(
                         Button::new("settings-back")
                             .outline()
+                            .icon(ui::icon(IconName::ArrowLeft))
                             .label(i18n::t("settings.back"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.close_settings(window, cx);
@@ -360,12 +387,18 @@ impl AppView {
                             .mx_auto()
                             .p_6()
                             .gap_4()
-                            .child(
-                                div()
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
-                            )
+                            .children(title.map(|(title, icon)| {
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(gpui_kit::component::Icon::new(icon).large())
+                                    .child(
+                                        div()
+                                            .text_xl()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(title),
+                                    )
+                            }))
                             .child(body),
                     ),
             )
@@ -385,21 +418,30 @@ impl AppView {
             .gap_2()
             .child(language("language-vi", "Tiếng Việt", Language::Vietnamese))
             .child(language("language-en", "English", Language::English));
-        let scheme = |id, label: &str, value: ColorScheme| {
-            choice(id, i18n::t(label), self.scheme == value).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    if this.scheme != value {
-                        this.toggle_scheme(window, cx);
-                    }
-                },
-            ))
+        let scheme = |id, label: &str, icon: IconName, value: ColorScheme| {
+            let button = choice(id, i18n::t(label), self.scheme == value).icon(ui::icon(icon));
+            button.on_click(cx.listener(move |this, _, window, cx| {
+                if this.scheme != value {
+                    this.toggle_scheme(window, cx);
+                }
+            }))
         };
         let schemes = h_flex()
             .gap_2()
-            .child(scheme("scheme-light", "settings.light", ColorScheme::Light))
-            .child(scheme("scheme-dark", "settings.dark", ColorScheme::Dark));
+            .child(scheme(
+                "scheme-light",
+                "settings.light",
+                IconName::Sun,
+                ColorScheme::Light,
+            ))
+            .child(scheme(
+                "scheme-dark",
+                "settings.dark",
+                IconName::Moon,
+                ColorScheme::Dark,
+            ));
         v_flex().gap_4().child(
-            card("settings.appearance", cx)
+            card("settings.appearance", IconName::Palette, cx)
                 .child(row("settings.language", None, languages, cx))
                 .child(row("settings.theme", None, schemes, cx)),
         )
@@ -438,7 +480,7 @@ impl AppView {
             Status::Failed(error) => Some((error.clone(), true)),
         };
         let testing = matches!(page.status, Status::Testing);
-        let model = card("settings.model", cx)
+        let model = card("settings.model", IconName::Cpu, cx)
             .child(providers)
             .child(field("chat.apiKey", &page.api_key, cx))
             .child(field("chat.model", &page.model, cx))
@@ -469,6 +511,7 @@ impl AppView {
                     .child(
                         Button::new("test-llm")
                             .outline()
+                            .icon(ui::icon(IconName::PlugZap))
                             .label(i18n::t("settings.test"))
                             .disabled(testing)
                             .on_click(cx.listener(|this, _, _, cx| this.test_model(cx))),
@@ -476,6 +519,7 @@ impl AppView {
                     .child(
                         Button::new("save-llm")
                             .primary()
+                            .icon(ui::icon(IconName::Save))
                             .label(i18n::t("chat.save"))
                             .on_click(cx.listener(|this, _, _, cx| this.save_model(cx))),
                     ),
@@ -486,7 +530,7 @@ impl AppView {
         let share_rows = Switch::new("settings-share-rows")
             .checked(self.chat.share_rows)
             .on_click(cx.listener(|this, on: &bool, _, cx| this.set_share_rows(*on, cx)));
-        let behaviour = card("settings.behaviour", cx)
+        let behaviour = card("settings.behaviour", IconName::Zap, cx)
             .child(row("chat.autoRun", Some("chat.autoRunHint"), auto_run, cx))
             .child(row(
                 "chat.shareRows",
@@ -494,7 +538,7 @@ impl AppView {
                 share_rows,
                 cx,
             ));
-        let privacy = card("settings.privacy", cx)
+        let privacy = card("settings.privacy", IconName::ShieldCheck, cx)
             .child(note(i18n::t("chat.privacy"), cx))
             .child(note(i18n::t("settings.credentials"), cx));
         v_flex()
@@ -505,7 +549,7 @@ impl AppView {
     }
 
     fn render_connection_settings(&self, cx: &mut Context<Self>) -> Div {
-        let mut list = card("settings.savedConnections", cx);
+        let mut list = card("settings.savedConnections", IconName::Server, cx);
         if self.profiles.is_empty() {
             list = list.child(note(i18n::t("settings.noConnections"), cx));
         }
@@ -524,6 +568,11 @@ impl AppView {
                     .gap_2()
                     .items_center()
                     .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(ui::icon(IconName::Database)),
+                    )
+                    .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
@@ -534,6 +583,11 @@ impl AppView {
                         Button::new(("settings-connect", index))
                             .outline()
                             .small()
+                            .icon(ui::icon(if connected {
+                                IconName::Unplug
+                            } else {
+                                IconName::Plug
+                            }))
                             .label(i18n::t(if connected {
                                 "settings.disconnect"
                             } else {
@@ -551,6 +605,7 @@ impl AppView {
                         Button::new(("settings-edit", index))
                             .ghost()
                             .small()
+                            .icon(ui::icon(IconName::Pencil))
                             .label(i18n::t("settings.edit"))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_connection_dialog(Some(edit.clone()), window, cx);
@@ -568,6 +623,7 @@ impl AppView {
             h_flex().child(
                 Button::new("settings-add-connection")
                     .primary()
+                    .icon(ui::icon(IconName::Plus))
                     .label(i18n::t("chat.addConnection"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_connection_dialog(None, window, cx);
@@ -582,7 +638,7 @@ impl AppView {
         let count = |key: &str, count: String, cx: &App| {
             note(i18n::tv(key, &[("count", count)]), cx).flex_1()
         };
-        let history = card("settings.histories", cx)
+        let history = card("settings.histories", IconName::Archive, cx)
             .child(
                 h_flex()
                     .items_center()
@@ -606,7 +662,7 @@ impl AppView {
                     )),
             );
         let path = self.backend.store.path().display().to_string();
-        let file = card("settings.file", cx)
+        let file = card("settings.file", IconName::FileCog, cx)
             .child(div().text_xs().child(path))
             .child(note(i18n::t("settings.fileNote"), cx));
         v_flex().gap_4().child(history).child(file)
@@ -619,7 +675,7 @@ fn render_shortcuts(cx: &App) -> Div {
     } else {
         "Ctrl"
     };
-    let mut list = card("settings.shortcuts", cx);
+    let mut list = card("settings.shortcuts", IconName::Keyboard, cx);
     for (label, key) in [
         ("settings.shortcutNew", "T"),
         ("settings.shortcutRun", "Enter"),
@@ -627,7 +683,15 @@ fn render_shortcuts(cx: &App) -> Div {
         ("settings.shortcutPalette", "K"),
         ("settings.shortcutSettings", ","),
     ] {
-        let keys = div().text_xs().child(format!("{modifier} + {key}"));
+        let keys = div()
+            .text_xs()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().muted)
+            .child(format!("{modifier} + {key}"));
         list = list.child(row(label, None, keys, cx));
     }
     v_flex().child(list)
@@ -635,7 +699,7 @@ fn render_shortcuts(cx: &App) -> Div {
 
 fn render_about(cx: &App) -> Div {
     v_flex().child(
-        card("settings.about", cx)
+        card("settings.about", IconName::Info, cx)
             .child(div().child(format!("FlashDB {}", env!("CARGO_PKG_VERSION"))))
             .child(note(i18n::t("settings.aboutText"), cx)),
     )
