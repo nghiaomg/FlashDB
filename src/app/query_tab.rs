@@ -3,6 +3,7 @@
 
 use super::grid::{RowsDelegate, fields_from_reply, rows_from_reply};
 use super::history::HistoryPanel;
+use super::plan_view::render_plan;
 use super::{AppView, TabBody, run_backend};
 use crate::backend::db::Driver;
 use crate::backend::prefs;
@@ -184,69 +185,6 @@ impl QueryTab {
                         )
                     }),
             )
-    }
-}
-
-/// Renders an EXPLAIN plan as an indented tree of node names and costs.
-fn render_plan(plan: &Value, cx: &mut Context<AppView>) -> impl IntoElement {
-    let mut lines: Vec<(usize, String)> = Vec::new();
-    collect_plan_lines(plan, 0, &mut lines);
-    if lines.is_empty() {
-        lines.push((0, serde_json::to_string_pretty(plan).unwrap_or_default()));
-    }
-    v_flex()
-        .size_full()
-        .id("query-scroll")
-        .overflow_y_scroll()
-        .gap_1()
-        .p_2()
-        .font_family("monospace")
-        .children(lines.into_iter().map(|(depth, text)| {
-            div()
-                .pl(px(depth as f32 * 18.))
-                .text_color(cx.theme().foreground)
-                .child(text)
-        }))
-}
-
-fn collect_plan_lines(node: &Value, depth: usize, out: &mut Vec<(usize, String)>) {
-    match node {
-        Value::Array(items) => {
-            for item in items {
-                collect_plan_lines(item, depth, out);
-            }
-        }
-        Value::Object(map) => {
-            if let Some(inner) = map.get("Plan") {
-                collect_plan_lines(inner, depth, out);
-                return;
-            }
-            let Some(kind) = map.get("Node Type").and_then(Value::as_str) else {
-                return;
-            };
-            let mut detail = Vec::new();
-            if let Some(cost) = map.get("Total Cost").and_then(Value::as_f64) {
-                detail.push(format!("cost={cost:.2}"));
-            }
-            if let Some(rows) = map.get("Plan Rows").and_then(Value::as_f64) {
-                detail.push(format!("rows={rows:.0}"));
-            }
-            if let Some(relation) = map.get("Relation Name").and_then(Value::as_str) {
-                detail.push(format!("on {relation}"));
-            }
-            let text = if detail.is_empty() {
-                kind.to_string()
-            } else {
-                format!("{kind}  ({})", detail.join(", "))
-            };
-            out.push((depth, text));
-            if let Some(children) = map.get("Plans").and_then(Value::as_array) {
-                for child in children {
-                    collect_plan_lines(child, depth + 1, out);
-                }
-            }
-        }
-        _ => {}
     }
 }
 

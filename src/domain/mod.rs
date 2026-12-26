@@ -7,6 +7,7 @@ pub mod dialect;
 pub mod export;
 pub mod format;
 pub mod pg_types;
+pub mod plan_analyzer;
 pub mod profile;
 pub mod query_guard;
 pub mod sql_builders;

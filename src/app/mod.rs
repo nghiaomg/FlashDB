@@ -10,6 +10,7 @@ mod explorer;
 mod filter_builder;
 mod grid;
 mod history;
+mod plan_view;
 mod query_guard;
 mod query_tab;
 mod rename;
