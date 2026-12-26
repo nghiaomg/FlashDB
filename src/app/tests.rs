@@ -348,11 +348,18 @@ async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext
         assert!(window.has_active_dialog(cx));
         window.close_dialog(cx);
     });
-    app.update(cx, |view, window, cx| view.open_diff(window, cx));
-    app.in_window(cx, |window, cx| {
-        use gpui_kit::component::WindowExt as _;
-        assert!(window.has_active_dialog(cx));
-    });
+    for open in [
+        super::AppView::open_diff,
+        super::AppView::open_er_diagram,
+        super::AppView::open_schema_lint,
+    ] {
+        app.update(cx, |view, window, cx| open(view, window, cx));
+        app.in_window(cx, |window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            assert!(window.has_active_dialog(cx));
+            window.close_dialog(cx);
+        });
+    }
 }
 
 #[gpui_kit::test]

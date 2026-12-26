@@ -17,6 +17,7 @@ mod plan_view;
 mod query_guard;
 mod query_tab;
 mod rename;
+mod schema_tools;
 mod server_monitor;
 mod sidebar;
 mod snippets;

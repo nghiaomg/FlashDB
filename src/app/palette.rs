@@ -18,6 +18,8 @@ pub enum PaletteAction {
     ToggleLanguage,
     ServerMonitor,
     Compare,
+    ErDiagram,
+    SchemaLint,
     Connect(String),
     OpenTable(String, String),
 }
@@ -122,6 +124,8 @@ impl AppView {
             ),
             command(PaletteAction::ServerMonitor, "monitor.title", &workspace),
             command(PaletteAction::Compare, "diff.title", &workspace),
+            command(PaletteAction::ErDiagram, "er.title", &workspace),
+            command(PaletteAction::SchemaLint, "lint.title", &workspace),
             command(
                 PaletteAction::ToggleTheme,
                 "commandPalette.toggleTheme",
@@ -201,6 +205,8 @@ impl AppView {
             PaletteAction::ToggleLanguage => self.toggle_language(cx),
             PaletteAction::ServerMonitor => self.open_server_monitor(window, cx),
             PaletteAction::Compare => self.open_diff(window, cx),
+            PaletteAction::ErDiagram => self.open_er_diagram(window, cx),
+            PaletteAction::SchemaLint => self.open_schema_lint(window, cx),
             PaletteAction::Connect(id) => self.connect(id, cx),
             PaletteAction::OpenTable(schema, table) => self.open_table(schema, table, window, cx),
         }

@@ -5,6 +5,7 @@
 pub mod connection_url;
 pub mod data_diff;
 pub mod dialect;
+pub mod er_diagram;
 pub mod export;
 pub mod format;
 pub mod import_formats;
@@ -15,6 +16,7 @@ pub mod profile;
 pub mod query_guard;
 pub mod result_stats;
 pub mod schema_diff;
+pub mod schema_lint;
 pub mod server_monitor;
 pub mod sql_autocomplete;
 pub mod sql_builders;

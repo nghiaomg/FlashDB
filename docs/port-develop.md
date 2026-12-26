@@ -31,14 +31,14 @@ Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao 
 - [ ] Lịch sử truy vấn nâng cao, bảng log (che bí mật trong log)
 - [x] Nhập dữ liệu CSV/TSV/JSON; đọc và ghi XLSX
 - [ ] So sánh dữ liệu và schema (xong, mở từ command palette); phân tích ảnh hưởng migration
-- [ ] Sơ đồ ER
+- [x] Sơ đồ ER (đọc khóa ngoại thật)
 - [ ] Giám sát server (xong), sức khỏe lưu trữ PostgreSQL
 - [ ] Sao lưu/khôi phục và kiểm tra sức khỏe bản sao lưu
 - [ ] Công cụ quản trị PostgreSQL (designer, advanced suite)
 - [ ] MongoDB: công cụ kiểu Compass, sửa tài liệu BSON, biểu đồ EXPLAIN, NoSQL builder
 - [ ] Thao tác nâng cao MongoDB/MySQL/Redis
 - [ ] Visual query builder, join chéo cơ sở dữ liệu
-- [ ] Sinh dữ liệu mẫu, lint schema
+- [ ] Sinh dữ liệu mẫu, lint schema (xong phần lint)
 - [ ] Biểu đồ kết quả, profile dữ liệu, benchmark truy vấn
 - [ ] Chạy trên nhiều môi trường và audit
 - [ ] Tự động hóa vận hành (tác vụ định kỳ, cảnh báo), giả lập `psql`/`mongosh`
