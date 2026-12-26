@@ -16,7 +16,7 @@ Tauri runtime.
 
 **Chat** (the default): ask in plain words. The model proposes SQL as cards you
 run or decline, and the results appear in the conversation. Set it up under
-*AI model settings* with an Anthropic key, or any OpenAI-compatible server
+*Settings › AI Agent* with an Anthropic key, or any OpenAI-compatible server
 (OpenAI, OpenRouter, Ollama, …). SQL connections only.
 
 - Table and column names are sent to the model. Result rows are not, unless you

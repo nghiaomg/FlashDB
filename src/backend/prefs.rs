@@ -64,6 +64,14 @@ pub fn push_query_history(store: &Store, entry: QueryHistoryEntry) {
     );
 }
 
+pub fn clear_query_history(store: &Store) {
+    save(
+        store,
+        "preferences.queryHistory",
+        &Vec::<QueryHistoryEntry>::new(),
+    );
+}
+
 pub fn delete_query_history(store: &Store, id: &str) {
     let mut history = query_history(store);
     history.retain(|entry| entry.id != id);

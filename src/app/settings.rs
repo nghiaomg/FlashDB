@@ -1,0 +1,642 @@
+//! The settings page. It takes over the window; choices apply at once, except
+//! the model connection, which is saved as one.
+
+use super::{AppView, backend_runtime};
+use crate::backend::{llm_client, prefs};
+use crate::domain::llm::{Config, Message, Provider};
+use crate::domain::workspace::ColorScheme;
+use crate::i18n::{self, Language};
+use gpui_kit::base::Disableable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use tokio::sync::mpsc::unbounded_channel;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Agent,
+    Connections,
+    Data,
+    Shortcuts,
+    About,
+}
+
+const SECTIONS: [(Section, &str); 6] = [
+    (Section::General, "settings.general"),
+    (Section::Agent, "settings.agent"),
+    (Section::Connections, "settings.connections"),
+    (Section::Data, "settings.data"),
+    (Section::Shortcuts, "settings.shortcuts"),
+    (Section::About, "settings.about"),
+];
+
+/// Where the model connection stands since the last edit.
+enum Status {
+    Unchanged,
+    Saved,
+    Testing,
+    Works,
+    Failed(String),
+}
+
+/// Something that cannot be undone and waits for a second click.
+#[derive(Clone, PartialEq)]
+enum Removal {
+    Connection(String),
+    Chats,
+    Queries,
+}
+
+pub struct SettingsPage {
+    pub section: Section,
+    provider: Provider,
+    base_url: Entity<InputState>,
+    model: Entity<InputState>,
+    api_key: Entity<InputState>,
+    status: Status,
+    /// Bumped on every edit, so that an old test result is dropped.
+    edit: u64,
+    confirm: Option<Removal>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl SettingsPage {
+    fn config(&self, cx: &App) -> Config {
+        let value = |input: &Entity<InputState>| input.read(cx).value().trim().to_string();
+        Config {
+            provider: self.provider,
+            base_url: value(&self.base_url),
+            model: value(&self.model),
+            api_key: value(&self.api_key),
+        }
+    }
+
+    fn edited(&mut self) {
+        self.edit += 1;
+        self.status = Status::Unchanged;
+    }
+}
+
+/// A titled group of rows.
+fn card(title: &str, cx: &App) -> Div {
+    v_flex()
+        .gap_3()
+        .p_4()
+        .rounded_lg()
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(i18n::t(title)),
+        )
+}
+
+/// A name with its explanation on the left, the control on the right.
+fn row(label: &str, hint: Option<&str>, control: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .gap_4()
+        .items_center()
+        .justify_between()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().child(i18n::t(label)))
+                .children(hint.map(|hint| note(i18n::t(hint), cx))),
+        )
+        .child(control)
+}
+
+fn note(text: String, cx: &App) -> Div {
+    div()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}
+
+fn choice(id: &'static str, label: String, selected: bool) -> Button {
+    Button::new(id)
+        .outline()
+        .small()
+        .selected(selected)
+        .label(label)
+}
+
+impl AppView {
+    pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = &mut self.settings {
+            page.section = section;
+            page.confirm = None;
+            cx.notify();
+            return;
+        }
+        let config = self.chat.config.clone();
+        let mut subscriptions = Vec::new();
+        let mut input = |value: &str, masked: bool| {
+            let value = value.to_string();
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(masked)
+                    .default_value(value)
+            });
+            subscriptions.push(cx.subscribe(&input, |this: &mut Self, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(page) = &mut this.settings {
+                        page.edited();
+                        cx.notify();
+                    }
+                }
+            }));
+            input
+        };
+        let base_url = input(&config.base_url, false);
+        let model = input(config.model(), false);
+        let api_key = input(&config.api_key, true);
+        self.settings = Some(SettingsPage {
+            section,
+            provider: config.provider,
+            base_url,
+            model,
+            api_key,
+            status: Status::Unchanged,
+            edit: 0,
+            confirm: None,
+            _subscriptions: subscriptions,
+        });
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.take().is_some() {
+            self.set_mode(self.mode, window, cx);
+        }
+    }
+
+    fn set_provider(&mut self, provider: Provider, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.chat.config.clone();
+        let Some(page) = &mut self.settings else {
+            return;
+        };
+        if page.provider == provider {
+            return;
+        }
+        page.provider = provider;
+        page.edited();
+        // The other server has other names and another key; going back to
+        // the saved one brings its values back.
+        let config = if saved.provider == provider {
+            saved
+        } else {
+            Config {
+                provider,
+                ..Config::default()
+            }
+        };
+        let values = [
+            (&page.base_url, config.base_url.clone()),
+            (&page.model, config.model().to_string()),
+            (&page.api_key, config.api_key.clone()),
+        ];
+        for (input, value) in values {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
+        }
+        cx.notify();
+    }
+
+    fn save_model(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.settings else {
+            return;
+        };
+        let config = page.config(cx);
+        page.status = Status::Saved;
+        prefs::set_llm(&self.backend.store, &config);
+        self.chat.config = config;
+        self.chat.error = None;
+        cx.notify();
+    }
+
+    /// Asks the model for one word, with the values in the form.
+    fn test_model(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.settings else {
+            return;
+        };
+        let config = page.config(cx);
+        if !config.is_ready() {
+            page.status = Status::Failed(i18n::t("settings.incomplete"));
+            cx.notify();
+            return;
+        }
+        page.status = Status::Testing;
+        let edit = page.edit;
+        let request = backend_runtime().spawn(async move {
+            let (sender, _pieces) = unbounded_channel();
+            let messages = [Message::User("Reply with: OK".to_string())];
+            llm_client::stream(&config, "This is a connection test.", &messages, sender).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(page) = this.settings.as_mut().filter(|page| page.edit == edit) else {
+                    return;
+                };
+                page.status = match result {
+                    Ok(Ok(_)) => Status::Works,
+                    Ok(Err(error)) => Status::Failed(error),
+                    Err(error) => Status::Failed(error.to_string()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn confirm_removal(&mut self, removal: Removal, cx: &mut Context<Self>) {
+        let Some(page) = &mut self.settings else {
+            return;
+        };
+        if page.confirm.as_ref() != Some(&removal) {
+            page.confirm = Some(removal);
+            cx.notify();
+            return;
+        }
+        page.confirm = None;
+        match removal {
+            Removal::Connection(id) => self.delete_profile(&id, cx),
+            Removal::Chats => self.clear_chats(cx),
+            Removal::Queries => prefs::clear_query_history(&self.backend.store),
+        }
+        cx.notify();
+    }
+
+    fn removal_button(
+        &self,
+        id: impl Into<ElementId>,
+        label: &str,
+        removal: Removal,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let armed = self
+            .settings
+            .as_ref()
+            .is_some_and(|page| page.confirm.as_ref() == Some(&removal));
+        Button::new(id)
+            .small()
+            .map(|button| {
+                if armed {
+                    button.danger().label(i18n::t("settings.confirm"))
+                } else {
+                    button.ghost().label(i18n::t(label))
+                }
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.confirm_removal(removal.clone(), cx);
+            }))
+    }
+
+    pub fn render_settings(&self, page: &SettingsPage, cx: &mut Context<Self>) -> Div {
+        let nav = SECTIONS.map(|(section, label)| {
+            Button::new(label)
+                .ghost()
+                .selected(page.section == section)
+                .label(i18n::t(label))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_settings(section, window, cx);
+                }))
+        });
+        let body = match page.section {
+            Section::General => self.render_general(cx),
+            Section::Agent => self.render_agent(page, cx),
+            Section::Connections => self.render_connection_settings(cx),
+            Section::Data => self.render_data(cx),
+            Section::Shortcuts => render_shortcuts(cx),
+            Section::About => render_about(cx),
+        };
+        let title = SECTIONS
+            .iter()
+            .find(|(section, _)| *section == page.section)
+            .map(|(_, label)| i18n::t(label))
+            .unwrap_or_default();
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                v_flex()
+                    .w(px(220.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .p_2()
+                    .gap_1()
+                    .border_r_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().sidebar)
+                    .child(
+                        Button::new("settings-back")
+                            .outline()
+                            .label(i18n::t("settings.back"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_settings(window, cx);
+                            })),
+                    )
+                    .child(div().h(px(8.)))
+                    .children(nav),
+            )
+            .child(
+                div()
+                    .id(("settings-body", page.section as usize))
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .max_w(px(640.))
+                            .mx_auto()
+                            .p_6()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title),
+                            )
+                            .child(body),
+                    ),
+            )
+    }
+
+    fn render_general(&self, cx: &mut Context<Self>) -> Div {
+        let language = |id, label: &str, value: Language| {
+            choice(id, label.to_string(), self.language == value).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if this.language != value {
+                        this.toggle_language(cx);
+                    }
+                },
+            ))
+        };
+        let languages = h_flex()
+            .gap_2()
+            .child(language("language-vi", "Tiếng Việt", Language::Vietnamese))
+            .child(language("language-en", "English", Language::English));
+        let scheme = |id, label: &str, value: ColorScheme| {
+            choice(id, i18n::t(label), self.scheme == value).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    if this.scheme != value {
+                        this.toggle_scheme(window, cx);
+                    }
+                },
+            ))
+        };
+        let schemes = h_flex()
+            .gap_2()
+            .child(scheme("scheme-light", "settings.light", ColorScheme::Light))
+            .child(scheme("scheme-dark", "settings.dark", ColorScheme::Dark));
+        v_flex().gap_4().child(
+            card("settings.appearance", cx)
+                .child(row("settings.language", None, languages, cx))
+                .child(row("settings.theme", None, schemes, cx)),
+        )
+    }
+
+    fn render_agent(&self, page: &SettingsPage, cx: &mut Context<Self>) -> Div {
+        let config = page.config(cx);
+        let field = |label: &str, input: &Entity<InputState>, cx: &App| {
+            v_flex()
+                .gap_1()
+                .child(note(i18n::t(label), cx))
+                .child(Input::new(input))
+        };
+        let provider = |id, label: String, value: Provider| {
+            choice(id, label, page.provider == value).on_click(
+                cx.listener(move |this, _, window, cx| this.set_provider(value, window, cx)),
+            )
+        };
+        let providers = h_flex()
+            .gap_2()
+            .child(provider(
+                "anthropic",
+                "Anthropic".to_string(),
+                Provider::Anthropic,
+            ))
+            .child(provider(
+                "openai",
+                i18n::t("chat.openAiCompatible"),
+                Provider::OpenAi,
+            ));
+        let status = match &page.status {
+            Status::Unchanged => None,
+            Status::Saved => Some((i18n::t("settings.saved"), false)),
+            Status::Testing => Some((i18n::t("settings.testing"), false)),
+            Status::Works => Some((i18n::t("settings.works"), false)),
+            Status::Failed(error) => Some((error.clone(), true)),
+        };
+        let testing = matches!(page.status, Status::Testing);
+        let model = card("settings.model", cx)
+            .child(providers)
+            .child(field("chat.apiKey", &page.api_key, cx))
+            .child(field("chat.model", &page.model, cx))
+            .child(field("chat.baseUrl", &page.base_url, cx))
+            .child(note(
+                i18n::tv(
+                    "chat.defaultUrl",
+                    &[("url", page.provider.default_base_url().to_string())],
+                ),
+                cx,
+            ))
+            .children(config.leaks_key().then(|| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().danger)
+                    .child(i18n::t("chat.plainHttp"))
+            }))
+            .children(status.map(|(text, failed)| {
+                div()
+                    .text_xs()
+                    .when(failed, |text| text.text_color(cx.theme().danger))
+                    .child(text)
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("test-llm")
+                            .outline()
+                            .label(i18n::t("settings.test"))
+                            .disabled(testing)
+                            .on_click(cx.listener(|this, _, _, cx| this.test_model(cx))),
+                    )
+                    .child(
+                        Button::new("save-llm")
+                            .primary()
+                            .label(i18n::t("chat.save"))
+                            .on_click(cx.listener(|this, _, _, cx| this.save_model(cx))),
+                    ),
+            );
+        let auto_run = Switch::new("settings-auto-run")
+            .checked(self.chat.auto_run)
+            .on_click(cx.listener(|this, on: &bool, _, cx| this.set_auto_run(*on, cx)));
+        let share_rows = Switch::new("settings-share-rows")
+            .checked(self.chat.share_rows)
+            .on_click(cx.listener(|this, on: &bool, _, cx| this.set_share_rows(*on, cx)));
+        let behaviour = card("settings.behaviour", cx)
+            .child(row("chat.autoRun", Some("chat.autoRunHint"), auto_run, cx))
+            .child(row(
+                "chat.shareRows",
+                Some("chat.shareRowsHint"),
+                share_rows,
+                cx,
+            ));
+        let privacy = card("settings.privacy", cx)
+            .child(note(i18n::t("chat.privacy"), cx))
+            .child(note(i18n::t("settings.credentials"), cx));
+        v_flex()
+            .gap_4()
+            .child(model)
+            .child(behaviour)
+            .child(privacy)
+    }
+
+    fn render_connection_settings(&self, cx: &mut Context<Self>) -> Div {
+        let mut list = card("settings.savedConnections", cx);
+        if self.profiles.is_empty() {
+            list = list.child(note(i18n::t("settings.noConnections"), cx));
+        }
+        for (index, profile) in self.profiles.iter().enumerate() {
+            let config = &profile.config;
+            let id = config.id.clone();
+            let connected = self.connected.contains(&id);
+            let mut details = format!("{:?} · {}", config.driver, profile.env_name());
+            if !config.host.is_empty() {
+                details.push_str(&format!(" · {}", config.host));
+            }
+            let toggle = id.clone();
+            let edit = profile.clone();
+            list = list.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().child(config.name.clone()))
+                            .child(note(details, cx)),
+                    )
+                    .child(
+                        Button::new(("settings-connect", index))
+                            .outline()
+                            .small()
+                            .label(i18n::t(if connected {
+                                "settings.disconnect"
+                            } else {
+                                "settings.connect"
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.connected.contains(&toggle) {
+                                    this.disconnect(toggle.clone(), cx);
+                                } else {
+                                    this.connect(toggle.clone(), cx);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new(("settings-edit", index))
+                            .ghost()
+                            .small()
+                            .label(i18n::t("settings.edit"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_connection_dialog(Some(edit.clone()), window, cx);
+                            })),
+                    )
+                    .child(self.removal_button(
+                        ("settings-delete", index),
+                        "settings.delete",
+                        Removal::Connection(id),
+                        cx,
+                    )),
+            );
+        }
+        v_flex().gap_4().child(list).child(
+            h_flex().child(
+                Button::new("settings-add-connection")
+                    .primary()
+                    .label(i18n::t("chat.addConnection"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_connection_dialog(None, window, cx);
+                    })),
+            ),
+        )
+    }
+
+    fn render_data(&self, cx: &mut Context<Self>) -> Div {
+        let chats = self.chat.history.len().to_string();
+        let queries = prefs::query_history(&self.backend.store).len().to_string();
+        let count = |key: &str, count: String, cx: &App| {
+            note(i18n::tv(key, &[("count", count)]), cx).flex_1()
+        };
+        let history = card("settings.histories", cx)
+            .child(
+                h_flex()
+                    .items_center()
+                    .child(count("settings.chatCount", chats, cx))
+                    .child(self.removal_button(
+                        "clear-chats",
+                        "settings.clear",
+                        Removal::Chats,
+                        cx,
+                    )),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .child(count("settings.queryCount", queries, cx))
+                    .child(self.removal_button(
+                        "clear-queries",
+                        "settings.clear",
+                        Removal::Queries,
+                        cx,
+                    )),
+            );
+        let path = self.backend.store.path().display().to_string();
+        let file = card("settings.file", cx)
+            .child(div().text_xs().child(path))
+            .child(note(i18n::t("settings.fileNote"), cx));
+        v_flex().gap_4().child(history).child(file)
+    }
+}
+
+fn render_shortcuts(cx: &App) -> Div {
+    let modifier = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    let mut list = card("settings.shortcuts", cx);
+    for (label, key) in [
+        ("settings.shortcutNew", "T"),
+        ("settings.shortcutRun", "Enter"),
+        ("settings.shortcutClose", "W"),
+        ("settings.shortcutPalette", "K"),
+        ("settings.shortcutSettings", ","),
+    ] {
+        let keys = div().text_xs().child(format!("{modifier} + {key}"));
+        list = list.child(row(label, None, keys, cx));
+    }
+    v_flex().child(list)
+}
+
+fn render_about(cx: &App) -> Div {
+    v_flex().child(
+        card("settings.about", cx)
+            .child(div().child(format!("FlashDB {}", env!("CARGO_PKG_VERSION"))))
+            .child(note(i18n::t("settings.aboutText"), cx)),
+    )
+}

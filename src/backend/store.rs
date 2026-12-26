@@ -66,6 +66,10 @@ impl Store {
         })
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn get(&self, key: &str) -> Value {
         let data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         get_path(&data, key).cloned().unwrap_or(Value::Null)

@@ -5,7 +5,6 @@
 mod add_row;
 mod backup_dialog;
 mod chat;
-mod chat_settings;
 mod chat_view;
 mod completion;
 mod connection_form;
@@ -24,6 +23,7 @@ mod query_tab;
 mod rename;
 mod schema_tools;
 mod server_monitor;
+mod settings;
 mod sidebar;
 mod snippets;
 mod table_tab;
@@ -48,28 +48,33 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use query_tab::QueryTab;
 use serde_json::Value;
+use settings::Section;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use table_tab::TableTab;
 
-actions!(flashdb, [NewQuery, RunQuery, CloseTab, OpenPalette]);
+actions!(
+    flashdb,
+    [NewQuery, RunQuery, CloseTab, OpenPalette, OpenSettings]
+);
 
 /// Key bindings for the window-level actions.
 pub fn bind_keys(cx: &mut App) {
     // GPUI's `secondary-` alias needs the operating system at parse time, which
     // `KeyBinding::new` does not have, so spell out the platform modifier.
-    let (new_query, run_query, close_tab, palette) = if cfg!(target_os = "macos") {
-        ("cmd-t", "cmd-enter", "cmd-w", "cmd-k")
+    let [new_query, run_query, close_tab, palette, settings] = if cfg!(target_os = "macos") {
+        ["cmd-t", "cmd-enter", "cmd-w", "cmd-k", "cmd-,"]
     } else {
-        ("ctrl-t", "ctrl-enter", "ctrl-w", "ctrl-k")
+        ["ctrl-t", "ctrl-enter", "ctrl-w", "ctrl-k", "ctrl-,"]
     };
     cx.bind_keys([
         KeyBinding::new(new_query, NewQuery, Some("FlashDB")),
         KeyBinding::new(run_query, RunQuery, Some("FlashDB")),
         KeyBinding::new(close_tab, CloseTab, Some("FlashDB")),
         KeyBinding::new(palette, OpenPalette, Some("FlashDB")),
+        KeyBinding::new(settings, OpenSettings, Some("FlashDB")),
     ]);
 }
 
@@ -155,6 +160,8 @@ pub struct Tab {
 
 pub struct AppView {
     pub mode: Mode,
+    /// The settings page, while it covers the window.
+    pub settings: Option<settings::SettingsPage>,
     pub chat: chat::ChatState,
     pub backend: Arc<Backend>,
     pub profiles: Vec<Profile>,
@@ -221,6 +228,7 @@ impl AppView {
 
         Self {
             mode,
+            settings: None,
             chat,
             backend,
             profiles,
@@ -244,6 +252,7 @@ impl AppView {
 
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = mode;
+        self.settings = None;
         prefs::set_flag(
             &self.backend.store,
             "preferences.classicMode",
@@ -534,7 +543,10 @@ impl AppView {
     }
 
     fn run_active_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.active_tab.filter(|_| self.mode == Mode::Classic) else {
+        let Some(id) = self
+            .active_tab
+            .filter(|_| self.mode == Mode::Classic && self.settings.is_none())
+        else {
             return;
         };
         let sql = match self
@@ -551,7 +563,6 @@ impl AppView {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = cx.theme().primary;
-        let is_dark = self.scheme == ColorScheme::Dark;
         h_flex()
             .h(px(40.))
             .flex_shrink_0()
@@ -579,27 +590,15 @@ impl AppView {
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx)))
             }))
             .child(
-                Button::new("toolbar-language")
+                Button::new("toolbar-settings")
                     .ghost()
                     .small()
-                    .label(if self.language == Language::English {
-                        "VI"
-                    } else {
-                        "EN"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
-            )
-            .child(
-                Button::new("toolbar-theme")
-                    .ghost()
-                    .small()
-                    .label(if is_dark {
-                        i18n::t("titlebar.switchToLight")
-                    } else {
-                        i18n::t("titlebar.switchToDark")
-                    })
-                    .tooltip(i18n::t("titlebar.toggleTheme"))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_scheme(window, cx))),
+                    .selected(self.settings.is_some())
+                    .label(i18n::t("settings.title"))
+                    .on_click(cx.listener(|this, _, window, cx| match this.settings {
+                        Some(_) => this.close_settings(window, cx),
+                        None => this.open_settings(Section::General, window, cx),
+                    })),
             )
     }
 
@@ -793,13 +792,23 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
-                if let (Mode::Classic, Some(id)) = (this.mode, this.active_tab) {
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(Section::General, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                if this.settings.is_some() {
+                    this.close_settings(window, cx);
+                } else if let (Mode::Classic, Some(id)) = (this.mode, this.active_tab) {
                     this.close_tab(id, cx);
                 }
             }))
             .child(self.render_toolbar(cx))
             .map(|window| match self.mode {
+                _ if self.settings.is_some() => window.children(
+                    self.settings
+                        .as_ref()
+                        .map(|page| self.render_settings(page, cx)),
+                ),
                 Mode::Chat => window.child(self.render_chat(cx)),
                 Mode::Classic => window
                     .child(

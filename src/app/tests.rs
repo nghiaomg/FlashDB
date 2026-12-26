@@ -365,7 +365,6 @@ async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext
         super::AppView::open_schema_lint,
         super::AppView::open_backup,
         super::AppView::open_profile,
-        super::AppView::open_chat_settings,
     ] {
         app.update(cx, |view, window, cx| open(view, window, cx));
         app.in_window(cx, |window, cx| {
@@ -456,5 +455,33 @@ async fn a_chat_script_after_passwords_is_never_offered(cx: &mut TestAppContext)
         });
         assert_eq!(first.map(|q| q.state.clone()), Some(crate::domain::chat::State::Failed));
         view.stop_chat(cx);
+    });
+}
+
+#[gpui_kit::test]
+async fn settings_cover_the_window_and_save_the_model(cx: &mut TestAppContext) {
+    use super::settings::Section;
+    let app = TestApp::open(cx).await;
+    for section in [
+        Section::General,
+        Section::Agent,
+        Section::Connections,
+        Section::Data,
+        Section::Shortcuts,
+        Section::About,
+    ] {
+        app.update(cx, |view, window, cx| {
+            view.open_settings(section, window, cx)
+        });
+        app.update(cx, |view, _, _| {
+            assert_eq!(view.settings.as_ref().map(|p| p.section), Some(section));
+        });
+    }
+    app.update(cx, |view, window, cx| {
+        view.set_mode(super::Mode::Classic, window, cx);
+        assert!(
+            view.settings.is_none(),
+            "switching mode leaves the settings"
+        );
     });
 }

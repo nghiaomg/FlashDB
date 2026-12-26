@@ -1,6 +1,7 @@
 //! How the chat mode looks: history and connections on the left, the
 //! conversation and its composer in a centred column.
 
+use super::settings::Section;
 use super::{AppView, parse_hex_color};
 use crate::domain::chat::{Item, Query, State};
 use crate::i18n;
@@ -173,9 +174,9 @@ impl AppView {
                     .ghost()
                     .small()
                     .label(i18n::t("chat.settings"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_chat_settings(window, cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(Section::Agent, window, cx)
+                    })),
             )
     }
 
@@ -229,9 +230,9 @@ impl AppView {
                     Button::new("setup-api")
                         .primary()
                         .label(i18n::t("chat.setUp"))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_chat_settings(window, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_settings(Section::Agent, window, cx)
+                        })),
                 )
             })
     }
@@ -515,13 +516,7 @@ impl AppView {
                                     .label(i18n::t("chat.autoRun"))
                                     .tooltip(i18n::t("chat.autoRunHint"))
                                     .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.chat.auto_run = *on;
-                                        crate::backend::prefs::set_flag(
-                                            &this.backend.store,
-                                            "preferences.chatAutoRun",
-                                            *on,
-                                        );
-                                        cx.notify();
+                                        this.set_auto_run(*on, cx)
                                     })),
                             )
                             .child(
@@ -531,13 +526,7 @@ impl AppView {
                                     .label(i18n::t("chat.shareRows"))
                                     .tooltip(i18n::t("chat.shareRowsHint"))
                                     .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.chat.share_rows = *on;
-                                        crate::backend::prefs::set_flag(
-                                            &this.backend.store,
-                                            "preferences.chatShareRows",
-                                            *on,
-                                        );
-                                        cx.notify();
+                                        this.set_share_rows(*on, cx)
                                     })),
                             )
                             .child(div().flex_1())

@@ -109,6 +109,26 @@ impl AppView {
         prefs::set_chats(&self.backend.store, &self.chat.history);
     }
 
+    pub fn set_auto_run(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.chat.auto_run = on;
+        prefs::set_flag(&self.backend.store, "preferences.chatAutoRun", on);
+        cx.notify();
+    }
+
+    pub fn set_share_rows(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.chat.share_rows = on;
+        prefs::set_flag(&self.backend.store, "preferences.chatShareRows", on);
+        cx.notify();
+    }
+
+    pub fn clear_chats(&mut self, cx: &mut Context<Self>) {
+        self.stop_chat(cx);
+        self.chat.current = Conversation::default();
+        self.chat.history.clear();
+        prefs::set_chats(&self.backend.store, &self.chat.history);
+        cx.notify();
+    }
+
     fn chat_changed(&mut self, cx: &mut Context<Self>) {
         self.save_chat();
         self.chat.scroll.scroll_to_bottom();
