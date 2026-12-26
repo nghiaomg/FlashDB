@@ -230,6 +230,23 @@ pub async fn query_once_read_only(backend: &Backend, connection_id: &str, sql: &
     }
 }
 
+/// A MongoDB command; `documents` holds the reply in Extended JSON.
+pub async fn mongo_command(
+    backend: &Backend,
+    connection_id: &str,
+    database: &str,
+    command: Value,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.mongo_command(database, command).await {
+        Ok(documents) => json!({ "ok": true, "documents": documents }),
+        Err(error) => fail(error),
+    }
+}
+
 pub async fn query_explain(backend: &Backend, connection_id: &str, sql: &str) -> Value {
     let conn = match active_connection(backend, connection_id).await {
         Ok(conn) => conn,

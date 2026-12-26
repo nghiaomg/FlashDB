@@ -349,6 +349,29 @@ impl TableTab {
                     .disabled(self.loading)
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_table_filter(id, cx))),
             )
+            .when(self.driver == Driver::MongoDb, |row| {
+                let (connection, schema, collection) = (
+                    self.connection_id.clone(),
+                    self.schema.clone(),
+                    self.table.clone(),
+                );
+                row.child(
+                    Button::new(("table-mongo", id))
+                        .ghost()
+                        .small()
+                        .icon(ui::icon(IconName::Blocks))
+                        .label(i18n::t("mongo.tools"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_mongo_tools(
+                                connection.clone(),
+                                schema.clone(),
+                                collection.clone(),
+                                window,
+                                cx,
+                            )
+                        })),
+                )
+            })
             .when(self.driver.is_sql(), |row| {
                 row.child(
                     Button::new(("table-filter", id))

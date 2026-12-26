@@ -20,6 +20,7 @@ mod filter_builder;
 mod grid;
 mod history;
 mod home;
+mod mongo_tools;
 mod multi_env;
 mod palette;
 mod plan_view;

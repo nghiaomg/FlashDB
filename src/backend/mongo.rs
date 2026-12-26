@@ -320,6 +320,37 @@ impl MongoSession {
         Ok(documents_output(rows, "FIND"))
     }
 
+    /// Runs a command written as Extended JSON and answers in relaxed Extended
+    /// JSON, so types survive the round trip: the documents of a cursor, or
+    /// the one reply. Rejected writes are errors.
+    pub async fn command(&self, database: &str, command: Value) -> Result<Vec<Value>, String> {
+        let Value::Object(map) = command else {
+            return Err("Expected a JSON command object".to_string());
+        };
+        let command = Document::try_from(map).map_err(driver_error)?;
+        let db = self.client.database(database);
+        let response = db.run_command(command).await.map_err(driver_error)?;
+        if let Some(first) = response
+            .get_array("writeErrors")
+            .ok()
+            .and_then(|errors| errors.first())
+            .and_then(Bson::as_document)
+        {
+            return Err(first
+                .get_str("errmsg")
+                .unwrap_or("Write failed")
+                .to_string());
+        }
+        let documents = match response.get_document("cursor") {
+            Ok(cursor) => collect_command_cursor(&db, cursor).await?,
+            Err(_) => vec![response],
+        };
+        Ok(documents
+            .into_iter()
+            .map(|document| Bson::Document(document).into_relaxed_extjson())
+            .collect())
+    }
+
     pub async fn run_query(&self, text: &str) -> Result<QueryOutput, String> {
         let statements = split_json_statements(text);
         if statements.is_empty() {

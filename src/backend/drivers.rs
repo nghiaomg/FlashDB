@@ -203,6 +203,18 @@ impl Conn {
             }))
     }
 
+    /// A raw command on a MongoDB connection; see `MongoSession::command`.
+    pub async fn mongo_command(
+        &self,
+        database: &str,
+        command: Value,
+    ) -> Result<Vec<Value>, String> {
+        match &self.inner {
+            ConnKind::Mongo(session) => session.command(database, command).await,
+            _ => Err("This needs a MongoDB connection".to_string()),
+        }
+    }
+
     pub async fn explain(&self, sql: &str) -> Result<Value, String> {
         match self.driver() {
             Driver::MongoDb => Err("EXPLAIN is not available for MongoDB".to_string()),
