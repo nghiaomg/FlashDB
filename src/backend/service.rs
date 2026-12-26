@@ -6,7 +6,6 @@
 use crate::backend::db::Driver;
 use crate::backend::db::{ConnectionConfig, QueryOutput};
 use crate::backend::drivers::Conn;
-use crate::backend::native_ops::ActiveQueryRegistry;
 use crate::backend::prefs;
 use crate::backend::store::Store;
 use crate::domain::activity;
@@ -25,8 +24,6 @@ pub struct Backend {
     /// Cancel senders of the runs that can be stopped, by run key: (generation, sender).
     cancellations: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
     cancel_seq: AtomicU64,
-    /// In-flight queries tracked by query id, independent of connection-level cancellation.
-    pub active_queries: ActiveQueryRegistry,
 }
 
 impl Backend {
@@ -36,7 +33,6 @@ impl Backend {
             conns: Mutex::new(HashMap::new()),
             cancellations: Mutex::default(),
             cancel_seq: AtomicU64::new(0),
-            active_queries: ActiveQueryRegistry::new(),
         }
     }
 }
@@ -73,20 +69,6 @@ async fn active_connection(backend: &Backend, connection_id: &str) -> Result<Arc
         .get(connection_id)
         .cloned()
         .ok_or_else(|| fail("No active connection. Connect first."))
-}
-
-/// The stored profile list (an empty list when none is stored yet).
-pub fn connection_list(backend: &Backend) -> Value {
-    let connections = backend.store.get("connections");
-    if connections.is_array() {
-        connections
-    } else {
-        Value::Array(Vec::new())
-    }
-}
-
-pub fn connection_active(backend: &Backend) -> Value {
-    backend.store.get("activeConnectionId")
 }
 
 pub async fn connection_test(config: ConnectionConfig) -> Value {
@@ -394,41 +376,6 @@ pub fn record(
     );
 }
 
-pub async fn query_run_batch(
-    backend: &Backend,
-    connection_id: &str,
-    statements: &[String],
-) -> Value {
-    let conn = match active_connection(backend, connection_id).await {
-        Ok(conn) => conn,
-        Err(error) => return error,
-    };
-    let mut results = Vec::new();
-    for statement in statements {
-        match conn.run_query(statement).await {
-            Ok(out) => {
-                let row_count = if out.fields.is_empty() {
-                    out.affected
-                } else {
-                    out.rows.len() as u64
-                };
-                results.push(json!({
-                    "ok": true,
-                    "sql": statement,
-                    "rows": out.rows,
-                    "fields": out.fields,
-                    "rowCount": row_count
-                }));
-            }
-            Err(error) => {
-                results.push(json!({ "ok": false, "sql": statement, "error": error.clone() }));
-                return json!({ "ok": false, "results": results, "error": error });
-            }
-        }
-    }
-    json!({ "ok": true, "results": results })
-}
-
 pub async fn query_transaction(
     backend: &Backend,
     connection_id: &str,
@@ -450,17 +397,6 @@ pub async fn query_transaction(
             record(backend, connection_id, &script, start, None, Some(&error));
             fail(error)
         }
-    }
-}
-
-pub async fn schema_databases(backend: &Backend, connection_id: &str) -> Value {
-    let conn = match active_connection(backend, connection_id).await {
-        Ok(conn) => conn,
-        Err(error) => return error,
-    };
-    match conn.databases().await {
-        Ok(rows) => json!({ "ok": true, "rows": rows }),
-        Err(error) => fail(error),
     }
 }
 

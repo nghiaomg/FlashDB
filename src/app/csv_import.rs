@@ -140,7 +140,6 @@ enum Step {
 /// The dialog body. It holds the file, the column mapping and the result.
 pub struct CsvImportForm {
     app: WeakEntity<AppView>,
-    window: AnyWindowHandle,
     tab_id: u64,
     backend: Arc<Backend>,
     connection_id: String,
@@ -168,11 +167,9 @@ impl CsvImportForm {
         tab_id: u64,
         backend: Arc<Backend>,
         target: super::add_row::AddRowTarget,
-        window: &mut Window,
     ) -> Self {
         Self {
             app,
-            window: window.window_handle(),
             tab_id,
             backend,
             connection_id: target.connection_id,
@@ -653,7 +650,7 @@ impl AppView {
             "csvImport.title",
             &[("table", format!("{}.{}", target.schema, target.table))],
         );
-        let form = cx.new(|_| CsvImportForm::new(app, tab_id, backend, target, window));
+        let form = cx.new(|_| CsvImportForm::new(app, tab_id, backend, target));
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title(title.clone())

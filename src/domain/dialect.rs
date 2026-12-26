@@ -3,14 +3,6 @@
 
 use crate::backend::db::Driver;
 
-/// How an engine is shown and queried: relational SQL, documents, or keys.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EngineKind {
-    Sql,
-    Document,
-    KeyValue,
-}
-
 pub fn driver_label(driver: Driver) -> &'static str {
     match driver {
         Driver::Postgres => "PostgreSQL",
@@ -18,50 +10,6 @@ pub fn driver_label(driver: Driver) -> &'static str {
         Driver::DuckDb => "DuckDB",
         Driver::MongoDb => "MongoDB",
         Driver::Redis => "Redis",
-    }
-}
-
-pub fn engine_kind(driver: Driver) -> EngineKind {
-    match driver {
-        Driver::Postgres | Driver::MySql | Driver::DuckDb => EngineKind::Sql,
-        Driver::MongoDb => EngineKind::Document,
-        Driver::Redis => EngineKind::KeyValue,
-    }
-}
-
-pub fn is_sql(driver: Driver) -> bool {
-    engine_kind(driver) == EngineKind::Sql
-}
-
-/// Redis logical databases are shown as `db0`..`dbN`.
-fn redis_schema(database: &str) -> String {
-    let raw = database.trim();
-    let body = if raw.to_ascii_lowercase().starts_with("db") {
-        &raw[2..]
-    } else {
-        raw
-    };
-    let index = if !body.is_empty() && body.chars().all(|c| c.is_ascii_digit()) {
-        body
-    } else {
-        "0"
-    };
-    format!("db{index}")
-}
-
-pub fn default_schema(driver: Driver, database: &str) -> String {
-    match driver {
-        Driver::Postgres => "public".to_string(),
-        Driver::MySql => database.to_string(),
-        Driver::DuckDb => "main".to_string(),
-        Driver::MongoDb => {
-            if database.is_empty() {
-                "test".to_string()
-            } else {
-                database.to_string()
-            }
-        }
-        Driver::Redis => redis_schema(database),
     }
 }
 
@@ -126,8 +74,4 @@ pub fn json_cast(driver: Driver, literal: &str) -> String {
 
 pub fn uuid_expr(driver: Driver) -> &'static str {
     crate::backend::db::uuid_expr(driver)
-}
-
-pub fn supports_ilike(driver: Driver) -> bool {
-    crate::backend::db::supports_ilike(driver)
 }

@@ -84,16 +84,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn delete(&self, key: &str) -> Result<(), String> {
-        let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = data.clone();
-        let parts: Vec<&str> = key.split('.').filter(|p| !p.is_empty()).collect();
-        remove_path(&mut next, &parts);
-        self.persist(&next)?;
-        *data = next;
-        Ok(())
-    }
-
     fn persist(&self, data: &Value) -> Result<(), String> {
         let Some(parent) = self.path.parent() else {
             return Err("store path has no parent directory".to_string());
@@ -154,20 +144,6 @@ fn set_path(root: &mut Value, key: &str, value: Value) {
         current = map
             .entry(part.to_string())
             .or_insert_with(|| Value::Object(Map::new()));
-    }
-}
-
-fn remove_path(value: &mut Value, parts: &[&str]) {
-    let Some((head, rest)) = parts.split_first() else {
-        return;
-    };
-    let Some(map) = value.as_object_mut() else {
-        return;
-    };
-    if rest.is_empty() {
-        map.remove(*head);
-    } else if let Some(child) = map.get_mut(*head) {
-        remove_path(child, rest);
     }
 }
 
@@ -352,17 +328,6 @@ mod tests {
             json!("light"),
             "failed write must not update in-memory state"
         );
-        let _ = fs::remove_file(&path);
-    }
-
-    #[test]
-    fn delete_error_is_propagated() {
-        let path = temp_path("delete-error");
-        cleanup(&path);
-        fs::write(&path, "blocker").unwrap();
-        let store = Store::open(path.join("flashdb.json")).unwrap();
-        let result = store.delete("connections");
-        assert!(result.is_err(), "delete must surface persistence failure");
         let _ = fs::remove_file(&path);
     }
 }

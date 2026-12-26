@@ -290,25 +290,6 @@ impl Conn {
         Ok(text_plan_node(&text))
     }
 
-    pub async fn databases(&self) -> Result<Vec<String>, String> {
-        match &self.inner {
-            ConnKind::Mongo(session) => return session.databases().await,
-            ConnKind::Redis(session) => return session.databases().await,
-            _ => {}
-        }
-        let sql = match self.driver() {
-            Driver::Postgres => {
-                "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname"
-                    .to_string()
-            }
-            Driver::MySql => "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') ORDER BY schema_name".to_string(),
-            Driver::DuckDb => "SELECT DISTINCT catalog_name FROM information_schema.schemata ORDER BY catalog_name".to_string(),
-            Driver::MongoDb | Driver::Redis => unreachable!(),
-        };
-        let out = self.run_query(&sql).await?;
-        Ok(single_column_strings(&out))
-    }
-
     pub async fn schemas(&self) -> Result<Vec<String>, String> {
         match &self.inner {
             ConnKind::Mongo(session) => return session.databases().await,

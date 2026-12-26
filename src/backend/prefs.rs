@@ -8,9 +8,8 @@ use crate::domain::chat::Conversation;
 use crate::domain::llm::Config;
 use crate::domain::profile::Profile;
 use crate::domain::workspace::{
-    ColorScheme, DEFAULT_SIDEBAR_HEIGHT, DEFAULT_SIDEBAR_WIDTH, DeleteHistoryEntry, HISTORY_LIMIT,
-    QueryHistoryEntry, RenameHistoryEntry, Snippet, cap, language_code, language_from_code,
-    now_millis, record_run,
+    ColorScheme, DeleteHistoryEntry, HISTORY_LIMIT, QueryHistoryEntry, RenameHistoryEntry, Snippet,
+    cap, language_code, language_from_code, now_millis, record_run,
 };
 use crate::i18n::Language;
 use serde::Serialize;
@@ -40,14 +39,6 @@ pub fn connections(store: &Store) -> Vec<Profile> {
 
 pub fn set_connections(store: &Store, profiles: &[Profile]) {
     save(store, "connections", &profiles);
-}
-
-pub fn active_connection_id(store: &Store) -> Option<String> {
-    load(store, "activeConnectionId")
-}
-
-pub fn set_active_connection_id(store: &Store, id: Option<&str>) {
-    save(store, "activeConnectionId", &id);
 }
 
 pub fn query_history(store: &Store) -> Vec<QueryHistoryEntry> {
@@ -188,22 +179,6 @@ pub fn push_rename_history(store: &Store, entry: RenameHistoryEntry) {
         "preferences.renameHistory",
         &cap(history, HISTORY_LIMIT),
     );
-}
-
-pub fn sidebar_width(store: &Store) -> u32 {
-    load(store, "preferences.sidebarWidth").unwrap_or(DEFAULT_SIDEBAR_WIDTH)
-}
-
-pub fn set_sidebar_width(store: &Store, width: u32) {
-    save(store, "preferences.sidebarWidth", &width);
-}
-
-pub fn sidebar_height(store: &Store) -> u32 {
-    load(store, "preferences.sidebarHeight").unwrap_or(DEFAULT_SIDEBAR_HEIGHT)
-}
-
-pub fn set_sidebar_height(store: &Store, height: u32) {
-    save(store, "preferences.sidebarHeight", &height);
 }
 
 pub fn llm(store: &Store) -> Config {

@@ -34,14 +34,6 @@ impl Language {
             Language::English
         }
     }
-
-    /// BCP-47 locale used for number and date formatting.
-    pub fn locale(self) -> &'static str {
-        match self {
-            Language::English => "en-US",
-            Language::Vietnamese => "vi-VN",
-        }
-    }
 }
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
@@ -149,6 +141,7 @@ pub fn translate_error(message: &str) -> String {
 }
 
 /// Every catalog key, for consistency checks (see the i18n test).
+#[cfg(test)]
 pub fn all_keys(language: Language) -> Vec<&'static str> {
     catalog(language).iter().map(|(key, _)| *key).collect()
 }

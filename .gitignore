@@ -1,5 +1,4 @@
 target/
 dist/
-.build-count
 *.log
 .DS_Store

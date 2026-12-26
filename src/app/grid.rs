@@ -206,7 +206,6 @@ impl RowsDelegate {
         self.edits.push(PendingCellEdit {
             pk_values,
             column: field.name,
-            old_value: stored,
             new_value: parse_edit_value(text, field.oid),
             data_type_id: field.oid as i32,
         });
@@ -544,7 +543,6 @@ mod tests {
         assert_eq!(delegate.edits.len(), 1);
         let edit = &delegate.edits[0];
         assert_eq!(edit.column, "name");
-        assert_eq!(edit.old_value, json!("alpha"));
         assert_eq!(edit.new_value, json!("beta"));
         assert_eq!(edit.pk_values.get("id"), Some(&json!(1)));
     }

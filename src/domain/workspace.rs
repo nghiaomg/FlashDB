@@ -111,8 +111,6 @@ pub fn cap<T>(mut items: Vec<T>, limit: usize) -> Vec<T> {
 }
 
 pub const HISTORY_LIMIT: usize = 100;
-pub const DEFAULT_SIDEBAR_WIDTH: u32 = 280;
-pub const DEFAULT_SIDEBAR_HEIGHT: u32 = 220;
 
 /// Milliseconds since the Unix epoch, used for history timestamps.
 pub fn now_millis() -> i64 {

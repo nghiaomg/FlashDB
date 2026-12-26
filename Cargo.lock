@@ -2707,8 +2707,6 @@ dependencies = [
  "reqwest",
  "russh",
  "rust_xlsxwriter",
- "rustls",
- "rustls-pemfile",
  "serde",
  "serde_json",
  "sqlformat",

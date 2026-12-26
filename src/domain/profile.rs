@@ -42,10 +42,6 @@ impl Environment {
         i18n::t(&format!("env.{}", self.key()))
     }
 
-    pub fn hint(self) -> String {
-        i18n::t(&format!("envHints.{}", self.key()))
-    }
-
     /// Default accent colour for the environment (RGB hex).
     pub fn default_color(self) -> &'static str {
         match self {

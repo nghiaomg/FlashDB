@@ -13,7 +13,6 @@ use serde_json::{Map, Value};
 pub const NUMERIC_OIDS: [i32; 6] = [21, 23, 20, 700, 701, 1700];
 pub const BOOL_OIDS: [i32; 1] = [16];
 pub const JSON_OIDS: [i32; 2] = [114, 3802];
-pub const BYTEA_OIDS: [i32; 1] = [17];
 
 pub fn is_numeric_oid(oid: i32) -> bool {
     NUMERIC_OIDS.contains(&oid)
@@ -110,7 +109,6 @@ pub fn stored_value_literal(driver: Driver, value: &Value, oid: i32) -> String {
 pub struct PendingCellEdit {
     pub pk_values: Map<String, Value>,
     pub column: String,
-    pub old_value: Value,
     pub new_value: Value,
     pub data_type_id: i32,
 }
@@ -124,32 +122,6 @@ fn pk_predicate(driver: Driver, pk: &str, value: Option<&Value>) -> String {
             value_to_sql_literal(driver, value, None)
         ),
     }
-}
-
-pub fn build_update_sql(
-    driver: Driver,
-    schema: &str,
-    table: &str,
-    edit: &PendingCellEdit,
-    primary_keys: &[String],
-) -> Option<String> {
-    if primary_keys.is_empty() {
-        return None;
-    }
-    let set_clause = format!(
-        "{} = {}",
-        dialect::quote_ident(driver, &edit.column),
-        value_to_sql_literal(driver, &edit.new_value, Some(edit.data_type_id))
-    );
-    let where_clause = primary_keys
-        .iter()
-        .map(|pk| pk_predicate(driver, pk, edit.pk_values.get(pk)))
-        .collect::<Vec<_>>()
-        .join(" AND ");
-    Some(format!(
-        "UPDATE {} SET {set_clause} WHERE {where_clause}",
-        dialect::quote_qualified(driver, schema, table)
-    ))
 }
 
 /// Groups edits by row and emits one UPDATE per row.
@@ -290,24 +262,6 @@ pub fn data_type_to_oid(data_type: &str) -> i32 {
     25
 }
 
-/// Operators the filter builder offers.
-pub const OPERATORS: &[&str] = &[
-    "=",
-    "!=",
-    "<",
-    "<=",
-    ">",
-    ">=",
-    "LIKE",
-    "NOT LIKE",
-    "ILIKE",
-    "NOT ILIKE",
-    "IN",
-    "NOT IN",
-    "IS NULL",
-    "IS NOT NULL",
-];
-
 fn truthy_text(value: &str) -> bool {
     let lower = value.trim().to_ascii_lowercase();
     matches!(lower.as_str(), "true" | "t" | "1" | "yes" | "y")
@@ -433,25 +387,18 @@ pub struct ColumnInfo {
     pub ordinal_position: i64,
 }
 
-pub struct FilterSql {
-    pub sql: Option<String>,
-    pub label: String,
-}
-
-/// Combines filter groups into one WHERE expression plus a human label.
+/// Combines filter groups into one WHERE expression.
 pub fn build_filter_groups_sql(
     driver: Driver,
     groups: &[FilterGroup],
     outer_conjunction: &str,
     columns: &[ColumnInfo],
     oid_by_column: Option<&std::collections::HashMap<String, i32>>,
-) -> FilterSql {
+) -> Option<String> {
     let mut group_sqls: Vec<String> = Vec::new();
-    let mut group_labels: Vec<String> = Vec::new();
 
     for group in groups {
         let mut rule_sqls: Vec<String> = Vec::new();
-        let mut rule_labels: Vec<String> = Vec::new();
 
         for rule in &group.rules {
             if rule.column.is_empty() {
@@ -470,11 +417,6 @@ pub fn build_filter_groups_sql(
                 &rule.value,
                 oid,
             ));
-            if rule.operator == "IS NULL" || rule.operator == "IS NOT NULL" {
-                rule_labels.push(format!("{} {}", rule.column, rule.operator));
-            } else {
-                rule_labels.push(format!("{} {} {}", rule.column, rule.operator, rule.value));
-            }
         }
 
         if !rule_sqls.is_empty() {
@@ -484,26 +426,14 @@ pub fn build_filter_groups_sql(
             } else {
                 joined
             });
-            let joined_labels = rule_labels.join(&format!(" {} ", group.conjunction));
-            group_labels.push(if rule_labels.len() > 1 {
-                format!("({joined_labels})")
-            } else {
-                joined_labels
-            });
         }
     }
 
-    let sql = match group_sqls.len() {
+    match group_sqls.len() {
         0 => None,
         1 => Some(group_sqls[0].clone()),
         _ => Some(group_sqls.join(&format!(" {outer_conjunction} "))),
-    };
-    let label = match group_labels.len() {
-        0 => String::new(),
-        1 => group_labels[0].clone(),
-        _ => group_labels.join(&format!(" {outer_conjunction} ")),
-    };
-    FilterSql { sql, label }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -650,11 +580,6 @@ pub fn build_insert_sql(
         insert_columns.join(", "),
         insert_values.join(", ")
     )
-}
-
-/// Text of a JSON value used when it must be shown in a single line.
-pub fn display_value_text(value: &Value) -> String {
-    value_text(value)
 }
 
 #[cfg(test)]

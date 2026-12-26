@@ -692,7 +692,7 @@ impl AppView {
                     }
                     let advanced =
                         build_filter_groups_sql(driver, &groups, &outer, &all_columns, None);
-                    if let Some(sql) = advanced.sql {
+                    if let Some(sql) = advanced {
                         where_parts.push(format!("({sql})"));
                     }
                 }

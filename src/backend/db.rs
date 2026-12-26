@@ -21,16 +21,6 @@ impl Default for Driver {
 }
 
 impl Driver {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Driver::Postgres => "postgres",
-            Driver::MySql => "mysql",
-            Driver::DuckDb => "duckdb",
-            Driver::MongoDb => "mongodb",
-            Driver::Redis => "redis",
-        }
-    }
-
     pub fn default_port(self) -> u16 {
         match self {
             Driver::Postgres => 5432,

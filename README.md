@@ -88,8 +88,8 @@ run or decline, and the results appear in the conversation. Set it up under
 - **MongoDB tools**: documents, sampled schema, indexes (including TTL and
   wildcard), validation rules, explain and an aggregation builder.
 
-The port of the last Tauri build is still in progress;
-[docs/port-develop.md](docs/port-develop.md) lists what is left.
+Some features of the last Tauri build are not ported yet, among them JSON
+backups of SQL databases and copying tables between two kinds of database.
 
 ---
 
@@ -128,12 +128,12 @@ src/
     profile.rs         Connection profiles and environments
     sql_builders.rs    UPDATE/INSERT/DELETE and filter SQL
     sql_format.rs      SQL formatting (sqlformat crate)
-    pg_types.rs        PostgreSQL OID labels and colours
+    pg_types.rs        PostgreSQL OID type families
     format.rs          Display formatting (intervals, dates, numbers)
     export.rs          CSV and JSON export
     workspace.rs       Snippets, history, theme, and layout records
   i18n/                en.rs and vi.rs catalogs; t / tv / tp lookups
-build.rs               Writes the version string and build counter
+build.rs               Static C++ runtime for Windows GNU cross-builds
 assets/icons/          Application icons
 Dockerfile             Linux build and test environment
 ```

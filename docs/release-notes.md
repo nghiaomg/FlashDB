@@ -32,5 +32,5 @@ README for how to start them.
 
 - Passwords of saved connections are stored in the settings file in plain text.
 - The Windows executable has no icon yet.
-- Some features of the Tauri build are still missing; see
-  `docs/port-develop.md`.
+- Some features of the Tauri build are not ported yet, among them JSON backups
+  of SQL databases and copying tables between two kinds of database.
