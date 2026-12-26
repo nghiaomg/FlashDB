@@ -118,10 +118,12 @@ impl AppView {
                 }
                 tables
             },
-            move |_, tables: Vec<(String, String)>, _| {
+            move |_, tables: Vec<(String, String)>, cx| {
                 let mut cache = filled.borrow_mut();
                 cache.schema.tables = tables.iter().map(|(_, table)| table.clone()).collect();
                 cache.locations = tables;
+                // The home page lists these tables.
+                cx.notify();
             },
         );
     }

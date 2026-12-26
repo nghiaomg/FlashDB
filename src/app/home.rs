@@ -17,7 +17,6 @@ const LISTED: usize = 10;
 
 #[derive(Clone, Copy)]
 enum Tool {
-    Query,
     Monitor,
     Health,
     NewTable,
@@ -32,7 +31,6 @@ enum Tool {
 impl Tool {
     fn face(self) -> (&'static str, &'static str, IconName) {
         match self {
-            Tool::Query => ("empty-action", "tabs.newQuery", IconName::SquareTerminal),
             Tool::Monitor => ("home-monitor", "monitor.title", IconName::Activity),
             Tool::Health => ("home-health", "admin.health", IconName::HeartPulse),
             Tool::Builder => ("home-builder", "builder.title", IconName::Blocks),
@@ -65,16 +63,31 @@ impl AppView {
                 if !profile.config.database.is_empty() {
                     subtitle.push_str(&format!(" · {}", profile.config.database));
                 }
-                page.child(heading(profile.config.name.clone(), subtitle, cx))
-                    .child(self.render_tools(driver, cx))
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .items_start()
-                            .gap_4()
-                            .child(self.render_home_tables(&id, cx))
-                            .child(self.render_recent_queries(&id, cx)),
-                    )
+                let new_query = Button::new("empty-action")
+                    .primary()
+                    .icon(ui::icon(IconName::SquareTerminal))
+                    .label(i18n::t("tabs.newQuery"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_query_tab(None, window, cx)),
+                    );
+                page.child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_4()
+                        .child(heading(profile.config.name.clone(), subtitle, cx))
+                        .child(new_query),
+                )
+                .children(self.render_tools(driver, cx))
+                // Two columns of one width and one height.
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(2)
+                        .gap_3()
+                        .child(self.render_home_tables(&id, cx))
+                        .child(self.render_recent_queries(&id, cx)),
+                )
             }
             None => page
                 .child(heading(
@@ -87,8 +100,10 @@ impl AppView {
         div().id("home").size_full().overflow_y_scroll().child(page)
     }
 
-    fn render_tools(&self, driver: Driver, cx: &mut Context<Self>) -> Div {
-        let mut tools = vec![Tool::Query];
+    /// The tools of a connection in three columns. Every driver that has any
+    /// has a multiple of three, so no line is left ragged.
+    fn render_tools(&self, driver: Driver, cx: &mut Context<Self>) -> Option<Div> {
+        let mut tools = Vec::new();
         if driver == Driver::Postgres {
             tools.extend([Tool::Monitor, Tool::Health, Tool::NewTable]);
         }
@@ -102,31 +117,28 @@ impl AppView {
                 Tool::Profile,
             ]);
         }
-        // Tiles of a line share its height, however long their names.
-        h_flex()
-            .flex_wrap()
-            .items_stretch()
-            .gap_3()
-            .children(tools.into_iter().map(|tool| {
-                let (id, label, icon) = tool.face();
-                tile(id, cx)
-                    .flex_1()
-                    .min_w(px(215.))
-                    .child(badge(icon, cx))
-                    .child(div().min_w_0().child(i18n::t(label)))
-                    .on_click(cx.listener(move |this, _, window, cx| match tool {
-                        Tool::Query => this.new_query_tab(None, window, cx),
-                        Tool::Monitor => this.open_server_monitor(window, cx),
-                        Tool::Health => this.open_table_health(cx),
-                        Tool::Builder => this.open_query_builder(window, cx),
-                        Tool::NewTable => this.open_table_designer(window, cx),
-                        Tool::Diagram => this.open_er_diagram(window, cx),
-                        Tool::Compare => this.open_diff(window, cx),
-                        Tool::Lint => this.open_schema_lint(window, cx),
-                        Tool::Backup => this.open_backup(window, cx),
-                        Tool::Profile => this.open_profile(window, cx),
-                    }))
-            }))
+        if tools.is_empty() {
+            return None;
+        }
+        let grid = div().grid().grid_cols(3).gap_3();
+        Some(grid.children(tools.into_iter().map(|tool| {
+            let (id, label, icon) = tool.face();
+            tile(id, cx)
+                .min_w_0()
+                .child(badge(icon, cx))
+                .child(div().min_w_0().child(i18n::t(label)))
+                .on_click(cx.listener(move |this, _, window, cx| match tool {
+                    Tool::Monitor => this.open_server_monitor(window, cx),
+                    Tool::Health => this.open_table_health(cx),
+                    Tool::Builder => this.open_query_builder(window, cx),
+                    Tool::NewTable => this.open_table_designer(window, cx),
+                    Tool::Diagram => this.open_er_diagram(window, cx),
+                    Tool::Compare => this.open_diff(window, cx),
+                    Tool::Lint => this.open_schema_lint(window, cx),
+                    Tool::Backup => this.open_backup(window, cx),
+                    Tool::Profile => this.open_profile(window, cx),
+                }))
+        })))
     }
 
     fn render_home_tables(&self, connection_id: &str, cx: &mut Context<Self>) -> Div {
@@ -279,11 +291,10 @@ fn badge(icon: IconName, cx: &App) -> Div {
         .child(ui::icon(icon))
 }
 
-/// A titled list, half of the page wide when there is room.
+/// A titled list, one of the two columns under the tools.
 fn panel(title: String, icon: IconName, cx: &App) -> Div {
     v_flex()
-        .flex_1()
-        .min_w(px(360.))
+        .min_w_0()
         .p_3()
         .gap_1()
         .rounded_lg()
