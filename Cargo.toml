@@ -31,6 +31,8 @@ sqlformat = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 url = "2"
 percent-encoding = "2"
+# Types of the editor's completion API, pinned to the versions gpui-base uses.
+lsp-types = { version = "0.97", features = ["proposed"] }
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa", "flate2"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pemfile = "2"

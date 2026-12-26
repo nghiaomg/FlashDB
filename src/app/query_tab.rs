@@ -33,6 +33,8 @@ pub struct QueryTab {
     pub error: Option<SharedString>,
     pub running: bool,
     pub show_stats: bool,
+    /// Loads column names as the script starts naming tables.
+    pub _editor_changes: Option<Subscription>,
 }
 
 impl QueryTab {
@@ -62,6 +64,7 @@ impl QueryTab {
             error: None,
             running: false,
             show_stats: false,
+            _editor_changes: None,
         }
     }
 

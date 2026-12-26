@@ -3,6 +3,7 @@
 //! Each feature lives in its own submodule as an `impl AppView` block.
 
 mod add_row;
+mod completion;
 mod connection_form;
 mod csv_import;
 mod diagnostics;
@@ -147,6 +148,8 @@ pub struct AppView {
     pub active_tab: Option<u64>,
     pub next_tab_id: u64,
     pub status: SharedString,
+    /// Table and column names per connection, for editor completion.
+    schemas: std::collections::HashMap<String, completion::SharedSchema>,
     filter: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
 }
@@ -192,6 +195,7 @@ impl AppView {
             tabs: Vec::new(),
             active_tab: None,
             next_tab_id: 1,
+            schemas: Default::default(),
             status: i18n::t("statusbar.disconnected").into(),
             filter,
             _subscriptions: vec![filter_events],
@@ -266,6 +270,7 @@ impl AppView {
                     this.follow_active_connection(cx);
                     let version = reply["serverVersion"].as_str().unwrap_or("").to_string();
                     this.set_status(format!("{name} · {version}"));
+                    this.reload_schema_cache(&id, cx);
                     this.load_schemas(id, cx);
                 } else {
                     let message = Self::reply_error(&reply);
@@ -379,7 +384,21 @@ impl AppView {
         let id = self.next_id();
         let title = i18n::tv("tabs.queryTitle", &[("n", number.to_string())]);
         let driver = self.table_driver(&connection_id);
-        let body = QueryTab::new(connection_id, driver, sql, window, cx);
+        let mut body = QueryTab::new(connection_id.clone(), driver, sql, window, cx);
+        if driver.is_sql() {
+            let cache = self.schema_cache(&connection_id, cx);
+            body.editor.update(cx, |editor, _| {
+                editor.lsp_mut().completion_provider =
+                    Some(std::rc::Rc::new(completion::SqlCompletion(cache)));
+            });
+            let changes = cx.subscribe(&body.editor, move |this, editor, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let sql = editor.read(cx).value().to_string();
+                    this.load_mentioned_columns(&connection_id, &sql, cx);
+                }
+            });
+            body._editor_changes = Some(changes);
+        }
         self.tabs.push(Tab {
             id,
             title: title.into(),

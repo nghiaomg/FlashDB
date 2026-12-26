@@ -2,7 +2,7 @@
 //! `src/lib/queryGuard.ts`. Comments and string literals are never scanned.
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Kind {
+pub(crate) enum Kind {
     Word,
     Literal,
     Quoted,
@@ -11,7 +11,7 @@ enum Kind {
     Space,
 }
 
-fn tokenize(sql: &str) -> Vec<(Kind, &str)> {
+pub(crate) fn tokenize(sql: &str) -> Vec<(Kind, &str)> {
     let mut tokens = Vec::new();
     let mut chars = sql.char_indices().peekable();
     while let Some((start, first)) = chars.next() {
