@@ -62,6 +62,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.failed", "Failed"),
     ("chat.declined", "Not run"),
     ("chat.run", "Run"),
+    (
+        "chat.blocked",
+        "Not run: it could expose accounts or passwords to the AI.",
+    ),
     ("chat.decline", "Decline"),
     ("chat.openClassic", "Open in Classic"),
     ("chat.rows", "{count} rows"),

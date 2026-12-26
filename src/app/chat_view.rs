@@ -367,7 +367,11 @@ impl AppView {
             )
             .when(query.state == State::Failed, |card| {
                 // Errors are not saved, so a reopened chat has the report only.
-                let error = query.columns.first().unwrap_or(&query.report).clone();
+                let error = match query.columns.first() {
+                    Some(error) => error.clone(),
+                    None if query.report.starts_with("Blocked") => i18n::t("chat.blocked"),
+                    None => query.report.clone(),
+                };
                 card.child(
                     div()
                         .px_3()

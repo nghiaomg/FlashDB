@@ -21,6 +21,7 @@ pub mod query_guard;
 pub mod result_stats;
 pub mod schema_diff;
 pub mod schema_lint;
+pub mod secrets;
 pub mod server_monitor;
 pub mod sql_autocomplete;
 pub mod sql_builders;

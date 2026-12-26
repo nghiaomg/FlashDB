@@ -436,3 +436,25 @@ async fn a_chat_script_waits_for_the_user_and_can_be_declined(cx: &mut TestAppCo
         assert!(view.chat.streaming.is_none());
     });
 }
+
+#[gpui_kit::test]
+async fn a_chat_script_after_passwords_is_never_offered(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.update(cx, |view, _, cx| {
+        let mut reply = crate::domain::llm::Reply::default();
+        reply
+            .line(
+                crate::domain::llm::Provider::OpenAi,
+                r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"{\"sql\":\"select * from mysql.user\"}"}}]}}]}"#,
+            )
+            .unwrap();
+        view.chat.current.connection_id = STAGING.to_string();
+        view.receive_reply(Ok(reply), cx);
+        let first = view.chat.current.items.iter().find_map(|item| match item {
+            crate::domain::chat::Item::Assistant { queries, .. } => queries.first(),
+            _ => None,
+        });
+        assert_eq!(first.map(|q| q.state.clone()), Some(crate::domain::chat::State::Failed));
+        view.stop_chat(cx);
+    });
+}

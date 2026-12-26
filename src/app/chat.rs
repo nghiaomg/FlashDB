@@ -6,7 +6,8 @@ use crate::backend::service;
 use crate::backend::{llm_client, prefs, snapshot};
 use crate::domain::benchmark::is_read_only;
 use crate::domain::chat::{Conversation, Item, Query, State, report, system_prompt};
-use crate::domain::llm::{Config, Reply, TOOL};
+use crate::domain::llm::{Config, Message, Reply, TOOL};
+use crate::domain::secrets::{Secrets, reaches_credentials};
 use crate::domain::workspace::now_millis;
 use crate::i18n;
 use gpui_kit::component::input::{InputEvent, TextareaState};
@@ -83,7 +84,18 @@ impl ChatState {
     }
 }
 
+/// What the model is told when a script is refused for what it reads.
+const BLOCKED: &str = "Blocked by the app: this script could read accounts, passwords, server \
+    files or other sessions, which you are never given. Do not try another way.";
+
 impl AppView {
+    fn chat_secrets(&self) -> Secrets {
+        Secrets::collect(
+            self.profiles.iter().map(|profile| &profile.config),
+            &self.chat.config.api_key,
+        )
+    }
+
     fn save_chat(&mut self) {
         let current = &self.chat.current;
         if current.items.is_empty() {
@@ -235,7 +247,8 @@ impl AppView {
         let (sender, mut pieces) = mpsc::unbounded_channel();
         let backend = self.backend.clone();
         let config = self.chat.config.clone();
-        let messages = self.chat.current.messages();
+        let secrets = self.chat_secrets();
+        let messages = redacted(self.chat.current.messages(), &secrets);
         let connection_id = self.chat.current.connection_id.clone();
         let driver = self.table_driver(&connection_id);
         let mut system = self.chat.current.system.clone();
@@ -246,7 +259,8 @@ impl AppView {
                         snapshot::load(&backend, &connection_id, driver, SCHEMA_TABLES).await?;
                     system = system_prompt(&format!("{driver:?}"), &schema);
                 }
-                let reply = llm_client::stream(&config, &system, &messages, sender).await?;
+                let sent = secrets.redact(&system);
+                let reply = llm_client::stream(&config, &sent, &messages, sender).await?;
                 Ok::<_, String>((system, reply))
             };
             tokio::select! {
@@ -309,23 +323,25 @@ impl AppView {
                 } else {
                     (reply.calls(), reply.blocks())
                 };
+                let driver = self.table_driver(&self.chat.current.connection_id);
                 let queries = calls
                     .into_iter()
                     .map(|call| {
                         let sql = call.argument("sql");
-                        let failed = sql.trim().is_empty();
+                        let refused = if sql.trim().is_empty() {
+                            Some(format!("Call {TOOL} with a non-empty `sql` string."))
+                        } else if reaches_credentials(driver, &sql) {
+                            Some(BLOCKED.to_string())
+                        } else {
+                            None
+                        };
                         Query {
                             purpose: call.argument("purpose"),
-                            state: if failed {
-                                State::Failed
-                            } else {
-                                State::Waiting
+                            state: match &refused {
+                                Some(_) => State::Failed,
+                                None => State::Waiting,
                             },
-                            report: if failed {
-                                format!("Call {TOOL} with a non-empty `sql` string.")
-                            } else {
-                                String::new()
-                            },
+                            report: refused.unwrap_or_default(),
                             sql,
                             id: call.id,
                             ..Query::default()
@@ -392,11 +408,17 @@ impl AppView {
         if self.chat.is_busy() {
             return;
         }
+        let driver = self.table_driver(&connection_id);
         let Some(query) = self.chat.current.query_mut(id) else {
             return;
         };
         if query.state != State::Waiting {
             return;
+        }
+        if reaches_credentials(driver, &query.sql) {
+            query.state = State::Failed;
+            query.report = BLOCKED.to_string();
+            return self.advance_chat(cx);
         }
         query.state = State::Running;
         let sql = query.sql.clone();
@@ -423,6 +445,7 @@ impl AppView {
 
     pub(crate) fn finish_chat_query(&mut self, id: &str, reply: &Value, cx: &mut Context<Self>) {
         let share_rows = self.chat.share_rows;
+        let secrets = self.chat_secrets();
         let Some(query) = self.chat.current.query_mut(id) else {
             return;
         };
@@ -440,17 +463,19 @@ impl AppView {
                 .filter_map(|row| row.as_object().cloned())
                 .collect();
             query.row_count = reply["rowCount"].as_u64().unwrap_or(0);
-            query.report = report(&query.columns, &rows, query.row_count, share_rows);
+            // The user sees the rows as they are; the model a masked copy.
+            query.report = report(
+                &query.columns,
+                &secrets.rows(&rows),
+                query.row_count,
+                share_rows,
+            );
             query.rows = rows.into_iter().take(KEPT_ROWS).collect();
             query.state = State::Done;
         } else {
             let error = reply["error"].as_str().unwrap_or("").to_string();
-            // Server errors can quote row values.
-            query.report = if share_rows {
-                format!("Failed: {error}")
-            } else {
-                format!("Failed: {}", error.split("DETAIL").next().unwrap_or(""))
-            };
+            // Server errors can quote row values and account names.
+            query.report = format!("Failed: {}", secrets.error(&error, &query.sql));
             query.rows.clear();
             query.columns = vec![error];
             query.state = State::Failed;
@@ -472,4 +497,22 @@ impl AppView {
         self.set_mode(Mode::Classic, window, cx);
         self.new_query_tab_on(connection_id, Some(sql), window, cx);
     }
+}
+
+/// Cuts secrets out of what the user typed and what scripts reported. The
+/// model's own turns go back untouched: it was never given one.
+fn redacted(messages: Vec<Message>, secrets: &Secrets) -> Vec<Message> {
+    messages
+        .into_iter()
+        .map(|message| match message {
+            Message::User(text) => Message::User(secrets.redact(&text)),
+            Message::ToolResults(results) => Message::ToolResults(
+                results
+                    .into_iter()
+                    .map(|(id, report)| (id, secrets.redact(&report)))
+                    .collect(),
+            ),
+            assistant => assistant,
+        })
+        .collect()
 }

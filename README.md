@@ -23,6 +23,12 @@ run or decline, and the results appear in the conversation. Set it up under
   turn on *AI sees results*.
 - *Auto-run reads* is off by default. When on, read-only scripts run without
   asking, inside a read-only transaction that the database enforces.
+- Database accounts and passwords are not given to the model. Scripts that
+  reach for credential catalogs, server files, other sessions or account
+  statements are refused, known secrets are cut from everything sent, and
+  results and error messages are masked. These checks cannot see into a view or
+  function that already exists, so connect the chat with a database login that
+  has only the rights it needs.
 - The API key and the conversations are saved in the settings file in plain text.
 
 **Classic**: the explorer, query tabs and table grids described below.

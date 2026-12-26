@@ -62,6 +62,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.failed", "Lỗi"),
     ("chat.declined", "Không chạy"),
     ("chat.run", "Chạy"),
+    (
+        "chat.blocked",
+        "Không chạy: câu này có thể làm lộ tài khoản hoặc mật khẩu cho AI.",
+    ),
     ("chat.decline", "Từ chối"),
     ("chat.openClassic", "Mở trong Classic"),
     ("chat.rows", "{count} dòng"),
