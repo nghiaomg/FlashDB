@@ -346,5 +346,35 @@ async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext
     app.in_window(cx, |window, cx| {
         use gpui_kit::component::WindowExt as _;
         assert!(window.has_active_dialog(cx));
+        window.close_dialog(cx);
+    });
+    app.update(cx, |view, window, cx| view.open_diff(window, cx));
+    app.in_window(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        assert!(window.has_active_dialog(cx));
+    });
+}
+
+#[gpui_kit::test]
+async fn comparing_pasted_schemas_fills_the_script(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let form = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = form.clone();
+    app.update(cx, |view, window, cx| {
+        view.active_connection = Some(STAGING.to_string());
+        *slot.borrow_mut() = Some(view.new_diff_form(window, cx).expect("a SQL connection"));
+    });
+    let form = form.borrow().clone().expect("form");
+    app.in_window(cx, |window, cx| {
+        form.update(cx, |form, cx| {
+            let table = r#"[{"name":"t","columns":[{"name":"id","dataType":"integer"}]}]"#;
+            form.source
+                .update(cx, |state, cx| state.set_value("[]", window, cx));
+            form.target
+                .update(cx, |state, cx| state.set_value(table, window, cx));
+            form.compare(cx);
+            assert_eq!(form.steps.len(), 1);
+            assert!(form.steps[0].sql.starts_with("CREATE TABLE"));
+        });
     });
 }

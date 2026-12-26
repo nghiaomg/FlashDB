@@ -30,7 +30,7 @@ Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao 
 - [ ] Command palette (xong, Ctrl/Cmd+K) và lưu trạng thái workspace
 - [ ] Lịch sử truy vấn nâng cao, bảng log (che bí mật trong log)
 - [x] Nhập dữ liệu CSV/TSV/JSON; đọc và ghi XLSX
-- [ ] So sánh dữ liệu và schema; phân tích tác động migration
+- [ ] So sánh dữ liệu và schema (xong, mở từ command palette); phân tích ảnh hưởng migration
 - [ ] Sơ đồ ER
 - [ ] Giám sát server (xong), sức khỏe lưu trữ PostgreSQL
 - [ ] Sao lưu/khôi phục và kiểm tra sức khỏe bản sao lưu

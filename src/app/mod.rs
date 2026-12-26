@@ -7,6 +7,7 @@ mod completion;
 mod connection_form;
 mod csv_import;
 mod diagnostics;
+mod diff_dialog;
 mod explorer;
 mod filter_builder;
 mod grid;
