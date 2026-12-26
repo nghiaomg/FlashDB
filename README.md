@@ -10,6 +10,18 @@ FlashDB is written entirely in Rust. The interface is built with
 in through the `gpui-kit` facade crate. There is no Node.js, web view, or
 Tauri runtime.
 
+## Install
+
+Download the archive for your system from the
+[latest release](https://github.com/nghiaomg/FlashDB/releases/latest), unpack it
+and run `flashdb`.
+
+| System | File | Notes |
+| ------ | ---- | ----- |
+| Windows x64 | `flashdb-windows-x64.zip` | The build is not signed, so SmartScreen may ask: *More info › Run anyway*. |
+| Linux x64 | `flashdb-linux-x64.tar.gz` | Built on Ubuntu 22.04. Needs a Vulkan driver and the usual X11 or Wayland libraries. |
+| macOS (Apple silicon) | `flashdb-macos-arm64.tar.gz` | A plain executable, not signed or notarised. Run `xattr -d com.apple.quarantine flashdb` once, then `./flashdb`. |
+
 ---
 
 ## Two modes
@@ -52,6 +64,13 @@ run or decline, and the results appear in the conversation. Set it up under
   reopen it from the sidebar.
 - **Localisation**: English and Vietnamese, switchable at runtime.
 - **Light and dark themes.**
+- **Query builder**, filter builder, result charts and CSV/JSON/XLSX import and
+  export.
+- **Sensitive-data masking** in table grids.
+- **SSH tunnels** and TLS, including client certificates.
+- **Activity log** of what was run, with passwords masked; filter, search and
+  export it. Statements that spell out a password are kept out of the query
+  history.
 - Settings persist as JSON in the platform config directory.
 
 ### Tools (Ctrl/Cmd+K)
@@ -59,8 +78,15 @@ run or decline, and the results appear in the conversation. Set it up under
 - **Server monitor** for PostgreSQL, MySQL and Redis sessions.
 - **ER diagram** and **schema check**, using the database's own foreign keys.
 - **Compare** two schemas or row sets and run the generated SQL.
-- **Backup and restore** of SQL databases, and `pg_dump`/`pg_restore`.
+- **Backup and restore**: SQL databases as scripts (and
+  `pg_dump`/`pg_restore`), MongoDB and Redis as JSON files. Each file carries a
+  checksum that is verified before a restore.
 - **Profile** a result's columns and time a read-only query.
+- **PostgreSQL administration**: table and index forms, `ALTER TABLE`, grants,
+  roles, `VACUUM`/`REINDEX`, and *impact analysis* of what depends on a table or
+  column before it is dropped.
+- **MongoDB tools**: documents, sampled schema, indexes (including TTL and
+  wildcard), validation rules, explain and an aggregation builder.
 
 The port of the last Tauri build is still in progress;
 [docs/port-develop.md](docs/port-develop.md) lists what is left.
@@ -139,7 +165,8 @@ cargo test
 Some tests need database servers and are skipped by default. Set
 `FLASHDB_TEST_PG` (user `postgres`, password `test`, database `shop`) and
 `FLASHDB_TEST_MYSQL` (user `flash`, password `test`, database `shop`) to their
-hosts and add `-- --include-ignored`. `.github/workflows/ci.yml` does this on
+hosts, `FLASHDB_TEST_MONGO` and `FLASHDB_TEST_REDIS` to servers without
+authentication (their test databases are emptied), and add `-- --include-ignored`. `.github/workflows/ci.yml` does this on
 Linux, and runs the other tests on Windows and macOS.
 
 ### Docker (Linux build and tests)
@@ -166,7 +193,7 @@ Settings are stored as one pretty-printed JSON file:
 
 It holds `connections`, `activeConnectionId`, `snippets`, and the `preferences`
 group (`queryHistory`, `deleteHistory`, `renameHistory`, `theme`, `language`,
-`sidebarWidth`, `sidebarHeight`). This is the same location the Tauri build
+`sidebarWidth`, `sidebarHeight`, `activityLog`). This is the same location the Tauri build
 used, so existing profiles are read unchanged.
 
 Passwords are stored in this file in plain text, as they were before.
@@ -184,9 +211,11 @@ that. See [docs/i18n.md](docs/i18n.md).
 
 ## Releases
 
-`.github/workflows/release.yml` builds a release binary for Windows, Linux,
-and macOS, packages each one, and attaches it to a draft GitHub release. It
-runs on pushes to `develop` and on `v*` tags.
+`.github/workflows/release.yml` builds a release binary for Windows, Linux and
+macOS on a `v*` tag and attaches the archives to a draft GitHub release with the
+notes in [docs/release-notes.md](docs/release-notes.md). Run by hand
+(*workflow_dispatch*), it only builds and keeps the archives as workflow
+artifacts.
 
 ---
 
@@ -197,7 +226,7 @@ runs on pushes to `develop` and on `v*` tags.
 - SQL formatting uses `sqlformat`, which produces slightly different output
   from `sql-formatter`. Formatting is still deterministic.
 - The browser-based dev mock is gone. The app runs as a native window.
-- Version strings come from `build.rs` (`1.YYYYMMDD.buildCount`).
+- The version shown under *Settings › About* is the one in `Cargo.toml`.
 
 ## License
 

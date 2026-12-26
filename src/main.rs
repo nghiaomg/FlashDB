@@ -5,6 +5,8 @@
 // (CSV import, add-row, diagnostics, filter builder, history panels). Silence
 // the dead-code lint for those modules until each feature is wired in.
 #![allow(dead_code)]
+// A release build on Windows must not open a console next to the window.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
 mod backend;

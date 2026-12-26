@@ -48,5 +48,5 @@ Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao 
 ## 4. Khác
 
 - [ ] CI release, `docker-compose.test.yml`, smoke test với database thật
-- [ ] README
+- [x] README
 - [ ] Ghi nhận `develop` vào lịch sử nhánh sau khi port xong

@@ -2,8 +2,6 @@ name: Release Build
 
 on:
   push:
-    branches:
-      - develop
     tags:
       - 'v*'
   workflow_dispatch:
@@ -11,7 +9,7 @@ on:
       ref:
         description: Ref to build (tag, branch or SHA)
         required: false
-        default: develop
+        default: ''
         type: string
 
 permissions:
@@ -42,7 +40,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -76,23 +74,37 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
+      # The bundled fonts' licences travel with the binary that embeds them.
+      - name: Collect files
+        shell: bash
+        run: |
+          mkdir package
+          cp target/release/${{ matrix.binary }} README.md assets/fonts/LICENSE-*.txt package/
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path target/release/${{ matrix.binary }} -DestinationPath ${{ matrix.archive }}
+        run: Compress-Archive -Path package/* -DestinationPath ${{ matrix.archive }}
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
-        run: tar -czf ${{ matrix.archive }} -C target/release ${{ matrix.binary }}
+        run: tar -czf ${{ matrix.archive }} -C package .
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ matrix.archive }}
 
       - name: Publish draft release asset
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('draft-{0}', github.run_id) }}
-          name: FlashDB ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('draft-{0}', github.run_id) }}
-          body: See the assets to download this version and install.
+          tag_name: ${{ github.ref_name }}
+          name: FlashDB ${{ github.ref_name }}
+          body_path: docs/release-notes.md
           draft: true
           prerelease: false
           files: ${{ matrix.archive }}
