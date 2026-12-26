@@ -184,6 +184,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Cần tên bảng, và mỗi cột có tên phải có kiểu.",
     ),
     ("admin.indexColumns", "Các cột, cách nhau bằng dấu phẩy"),
+    ("history.pinned", "Đã ghim"),
+    ("history.failed", "Bị lỗi"),
+    ("history.error", "lỗi"),
+    ("history.pin", "Ghim"),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

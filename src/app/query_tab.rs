@@ -444,7 +444,8 @@ impl AppView {
             }
         }
 
-        if ok && !explain {
+        // Failed runs are kept too: they are what one comes back to fix.
+        if !explain {
             let ts = now_millis();
             prefs::push_query_history(
                 &self.backend.store,
@@ -453,6 +454,9 @@ impl AppView {
                     sql,
                     ts,
                     connection_id,
+                    pinned: false,
+                    failed: !ok,
+                    duration_ms: reply["elapsedMs"].as_u64(),
                 },
             );
         }

@@ -3,7 +3,7 @@
 //! `QueryTab.svelte`. It reads and writes the same stored lists as the Svelte
 //! version, so entries carry over between the two builds.
 
-use super::{AppView, TabBody};
+use super::{AppView, TabBody, ui};
 use crate::backend::db::{Driver, quote_ident, quote_qualified};
 use crate::backend::prefs;
 use crate::domain::format::format_relative_time;
@@ -12,10 +12,11 @@ use crate::domain::workspace::{
     DeleteHistoryEntry, QueryHistoryEntry, RenameHistoryEntry, RenameKind,
 };
 use crate::i18n;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 /// How many characters of a past query the list shows.
@@ -28,6 +29,12 @@ pub enum HistoryTab {
     Renames,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Only {
+    Pinned,
+    Failed,
+}
+
 pub struct HistoryPanel {
     pub open: bool,
     pub tab: HistoryTab,
@@ -35,6 +42,8 @@ pub struct HistoryPanel {
     pub queries: Vec<QueryHistoryEntry>,
     pub deletions: Vec<DeleteHistoryEntry>,
     pub renames: Vec<RenameHistoryEntry>,
+    /// Show only pinned or only failed queries.
+    pub only: Option<Only>,
     _search_events: Subscription,
 }
 
@@ -54,6 +63,7 @@ impl HistoryPanel {
             queries: Vec::new(),
             deletions: Vec::new(),
             renames: Vec::new(),
+            only: None,
             _search_events: search_events,
         }
     }
@@ -106,6 +116,11 @@ impl HistoryPanel {
                     .queries
                     .iter()
                     .filter(|entry| matches(&[entry.sql.as_str()]))
+                    .filter(|entry| match self.only {
+                        Some(Only::Pinned) => entry.pinned,
+                        Some(Only::Failed) => entry.failed,
+                        None => true,
+                    })
                     .collect();
                 if items.is_empty() {
                     empty_line(i18n::t("query.noMatchingQueries"), muted)
@@ -196,6 +211,24 @@ impl HistoryPanel {
             )
             .child(tabs)
             .child(Input::new(&self.search).small().cleanable(true))
+            .children((tab == HistoryTab::Queries).then(|| {
+                h_flex().gap_1().children(
+                    [
+                        (Only::Pinned, "history.pinned"),
+                        (Only::Failed, "history.failed"),
+                    ]
+                    .map(|(only, label)| {
+                        Button::new(("history-only", id * 2 + only as u64))
+                            .ghost()
+                            .xsmall()
+                            .selected(self.only == Some(only))
+                            .label(i18n::t(label))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.filter_history(id, only, cx);
+                            }))
+                    }),
+                )
+            }))
             .child(
                 div()
                     .id(("history-list", id))
@@ -238,6 +271,7 @@ fn empty_line(text: String, muted: Hsla) -> AnyElement {
 fn query_row(id: u64, entry: &QueryHistoryEntry, cx: &mut Context<AppView>) -> Stateful<Div> {
     let copy_text = entry.sql.clone();
     let remove_id = entry.id.clone();
+    let pin_id = entry.id.clone();
     let open_sql = entry.sql.clone();
     let preview: String = if entry.sql.chars().count() > PREVIEW_CHARS {
         let cut: String = entry.sql.chars().take(PREVIEW_CHARS).collect();
@@ -260,14 +294,33 @@ fn query_row(id: u64, entry: &QueryHistoryEntry, cx: &mut Context<AppView>) -> S
                 .items_center()
                 .justify_between()
                 .child(
-                    div()
+                    h_flex()
+                        .gap_2()
                         .text_xs()
                         .text_color(muted)
-                        .child(format_relative_time(entry.ts)),
+                        .child(format_relative_time(entry.ts))
+                        .children(entry.duration_ms.map(|ms| format!("{ms} ms")))
+                        .children(entry.failed.then(|| {
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(i18n::t("history.error"))
+                        })),
                 )
                 .child(
                     h_flex()
                         .gap_1()
+                        .child(
+                            Button::new(SharedString::from(format!("hq-pin-{id}-{}", entry.id)))
+                                .ghost()
+                                .xsmall()
+                                .icon(ui::icon(IconName::Pin))
+                                .selected(entry.pinned)
+                                .tooltip(i18n::t("history.pin"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.pin_history_entry(id, pin_id.clone(), cx);
+                                })),
+                        )
                         .child(
                             Button::new(SharedString::from(format!("hq-copy-{id}-{}", entry.id)))
                                 .ghost()
@@ -591,6 +644,20 @@ impl AppView {
         if let Some(panel) = self.history_mut(tab_id) {
             panel.tab = tab;
         }
+        cx.notify();
+    }
+
+    /// Shows only the pinned or only the failed queries; a second click undoes it.
+    fn filter_history(&mut self, tab_id: u64, only: Only, cx: &mut Context<Self>) {
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.only = (panel.only != Some(only)).then_some(only);
+        }
+        cx.notify();
+    }
+
+    fn pin_history_entry(&mut self, tab_id: u64, id: String, cx: &mut Context<Self>) {
+        prefs::toggle_history_pin(&self.backend.store, &id);
+        self.reload_history(tab_id);
         cx.notify();
     }
 

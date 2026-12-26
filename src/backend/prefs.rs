@@ -9,7 +9,7 @@ use crate::domain::profile::Profile;
 use crate::domain::workspace::{
     ColorScheme, DEFAULT_SIDEBAR_HEIGHT, DEFAULT_SIDEBAR_WIDTH, DeleteHistoryEntry, HISTORY_LIMIT,
     QueryHistoryEntry, RenameHistoryEntry, Snippet, cap, language_code, language_from_code,
-    now_millis,
+    now_millis, record_run,
 };
 use crate::i18n::Language;
 use serde::Serialize;
@@ -55,21 +55,23 @@ pub fn query_history(store: &Store) -> Vec<QueryHistoryEntry> {
 /// Newest first, one entry per SQL text, at most [`HISTORY_LIMIT`] entries.
 pub fn push_query_history(store: &Store, entry: QueryHistoryEntry) {
     let mut history = query_history(store);
-    history.retain(|existing| existing.sql != entry.sql);
-    history.insert(0, entry);
-    save(
-        store,
-        "preferences.queryHistory",
-        &cap(history, HISTORY_LIMIT),
-    );
+    record_run(&mut history, entry, HISTORY_LIMIT);
+    save(store, "preferences.queryHistory", &history);
 }
 
+pub fn toggle_history_pin(store: &Store, id: &str) {
+    let mut history = query_history(store);
+    if let Some(entry) = history.iter_mut().find(|entry| entry.id == id) {
+        entry.pinned = !entry.pinned;
+        save(store, "preferences.queryHistory", &history);
+    }
+}
+
+/// Removes every entry that is not pinned.
 pub fn clear_query_history(store: &Store) {
-    save(
-        store,
-        "preferences.queryHistory",
-        &Vec::<QueryHistoryEntry>::new(),
-    );
+    let mut history = query_history(store);
+    history.retain(|entry| entry.pinned);
+    save(store, "preferences.queryHistory", &history);
 }
 
 pub fn delete_query_history(store: &Store, id: &str) {

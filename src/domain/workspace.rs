@@ -27,6 +27,14 @@ pub struct QueryHistoryEntry {
     pub sql: String,
     pub ts: i64,
     pub connection_id: String,
+    /// Kept when the history is trimmed or cleared.
+    #[serde(default)]
+    pub pinned: bool,
+    /// The last run ended in an error.
+    #[serde(default)]
+    pub failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112,4 +120,53 @@ pub fn now_millis() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+/// Puts a run at the top: one entry per SQL text, a pin outliving reruns, and
+/// only unpinned entries dropped past `limit`.
+pub fn record_run(
+    history: &mut Vec<QueryHistoryEntry>,
+    mut entry: QueryHistoryEntry,
+    limit: usize,
+) {
+    if let Some(index) = history.iter().position(|old| old.sql == entry.sql) {
+        entry.pinned |= history.remove(index).pinned;
+    }
+    history.insert(0, entry);
+    let mut over = history.len().saturating_sub(limit);
+    for index in (1..history.len()).rev() {
+        if over == 0 {
+            break;
+        }
+        if !history[index].pinned {
+            history.remove(index);
+            over -= 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{QueryHistoryEntry, record_run};
+
+    #[test]
+    fn pins_survive_reruns_and_trimming() {
+        let run = |sql: &str, pinned| QueryHistoryEntry {
+            id: sql.to_string(),
+            sql: sql.to_string(),
+            ts: 0,
+            connection_id: "c".to_string(),
+            pinned,
+            failed: false,
+            duration_ms: None,
+        };
+        let mut history = Vec::new();
+        record_run(&mut history, run("keep", true), 2);
+        record_run(&mut history, run("a", false), 2);
+        record_run(&mut history, run("b", false), 2);
+        let texts: Vec<&str> = history.iter().map(|e| e.sql.as_str()).collect();
+        assert_eq!(texts, ["b", "keep"]);
+        record_run(&mut history, run("keep", false), 2);
+        assert!(history[0].pinned);
+    }
 }

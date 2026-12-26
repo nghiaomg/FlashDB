@@ -181,6 +181,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Give the table a name, and every named column a type.",
     ),
     ("admin.indexColumns", "Columns, separated by commas"),
+    ("history.pinned", "Pinned"),
+    ("history.failed", "Failed"),
+    ("history.error", "error"),
+    ("history.pin", "Pin"),
     ("classic.export", "Export"),
     (
         "classic.runHint",
