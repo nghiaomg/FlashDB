@@ -11,6 +11,7 @@ use crate::backend::db::{
 use crate::backend::prefs;
 use crate::backend::service::{self, PreviewRequest};
 use crate::domain::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
+use crate::domain::seed::insert_script;
 use crate::domain::sql_builders::{
     ColumnInfo, FieldRef, FilterGroup, JoinConfig, build_delete_sql, build_filter_groups_sql,
     build_joins_clause, build_row_updates,
@@ -24,7 +25,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::table::{DataTable, TableState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
@@ -189,6 +190,10 @@ impl TableTab {
             div().into_any_element()
         };
 
+        let (has_sensitive, masked) = {
+            let delegate = self.grid.read(cx).delegate();
+            (delegate.has_sensitive(), delegate.masked)
+        };
         let app = cx.entity();
         let export = Button::new(("table-export", id))
             .outline()
@@ -229,6 +234,17 @@ impl TableTab {
                     &app,
                     i18n::t("table.renameColumn"),
                     move |this, window, cx| this.open_rename_column_dialog(id, window, cx),
+                ))
+                .separator()
+                .item(ui::menu_item(
+                    &app,
+                    i18n::tv("data.seed", &[("count", "10".to_string())]),
+                    move |this, window, cx| this.seed_table(id, 10, window, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::tv("data.seed", &[("count", "100".to_string())]),
+                    move |this, window, cx| this.seed_table(id, 100, window, cx),
                 ))
             });
 
@@ -278,6 +294,17 @@ impl TableTab {
                     .disabled(!has_next || self.loading)
                     .on_click(cx.listener(move |this, _, _, cx| this.change_table_page(id, 1, cx))),
             )
+            .when(has_sensitive, |row| {
+                row.child(
+                    Button::new(("table-mask", id))
+                        .ghost()
+                        .small()
+                        .icon(ui::icon(IconName::EyeOff))
+                        .label(i18n::t("data.mask"))
+                        .selected(masked)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_mask(id, cx))),
+                )
+            })
             .child(export);
 
         let toolbar = h_flex()
@@ -369,6 +396,63 @@ impl TableTab {
                     .text_color(cx.theme().muted_foreground)
                     .child(hint),
             )
+    }
+}
+
+impl AppView {
+    /// Opens a script of made-up rows for the table, to be read and run.
+    fn seed_table(
+        &mut self,
+        tab_id: u64,
+        rows: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(TabBody::Table(view)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            return;
+        };
+        if view.columns.is_empty() {
+            self.set_status(i18n::t("addRow.noColumns"));
+            cx.notify();
+            return;
+        }
+        let script = insert_script(
+            view.driver,
+            &view.schema,
+            &view.table,
+            &view.columns,
+            rows,
+            now_millis() as u32,
+        );
+        let connection = view.connection_id.clone();
+        self.new_query_tab_on(connection, Some(script), window, cx);
+    }
+
+    /// Hides or shows personal data in a tab's grid.
+    pub(super) fn toggle_mask(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(grid) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &tab.body {
+                TabBody::Query(query) => Some(query.grid.clone()),
+                TabBody::Table(table) => Some(table.grid.clone()),
+                TabBody::Diagnostics(_) => None,
+            })
+        else {
+            return;
+        };
+        grid.update(cx, |grid, cx| {
+            let delegate = grid.delegate_mut();
+            delegate.masked = !delegate.masked;
+            cx.notify();
+        });
+        cx.notify();
     }
 }
 

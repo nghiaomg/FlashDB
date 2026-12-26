@@ -3,6 +3,7 @@
 //! Nothing in here touches the GPU or a live database session.
 
 pub mod benchmark;
+pub mod chart;
 pub mod chat;
 pub mod connection_url;
 pub mod data_diff;
@@ -13,6 +14,7 @@ pub mod export;
 pub mod format;
 pub mod import_formats;
 pub mod llm;
+pub mod masking;
 pub mod palette;
 pub mod pg_types;
 pub mod plan_analyzer;
@@ -22,6 +24,7 @@ pub mod result_stats;
 pub mod schema_diff;
 pub mod schema_lint;
 pub mod secrets;
+pub mod seed;
 pub mod server_monitor;
 pub mod sql_autocomplete;
 pub mod sql_builders;

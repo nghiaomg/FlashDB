@@ -1,6 +1,7 @@
 //! Query tab: SQL editor, run/explain, result grid or plan, export and history.
 //! Port of `QueryTab.svelte`, `ResultView.svelte` and `QueryPlanVisualizer.svelte`.
 
+use super::chart_view::{ChartChoice, render_chart};
 use super::grid::{RowsDelegate, fields_from_reply, rows_from_reply};
 use super::history::HistoryPanel;
 use super::plan_view::render_plan;
@@ -19,7 +20,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::table::{DataTable, TableState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
@@ -35,6 +36,8 @@ pub struct QueryTab {
     pub error: Option<SharedString>,
     pub running: bool,
     pub show_stats: bool,
+    /// The chart shown in place of the table, if any.
+    pub chart: Option<ChartChoice>,
     /// Loads column names as the script starts naming tables.
     pub _editor_changes: Option<Subscription>,
 }
@@ -66,6 +69,7 @@ impl QueryTab {
             error: None,
             running: false,
             show_stats: false,
+            chart: None,
             _editor_changes: None,
         }
     }
@@ -78,6 +82,10 @@ impl QueryTab {
         let running = self.running;
         let is_sql = self.driver.is_sql();
         let has_rows = self.plan.is_none() && !self.grid.read(cx).delegate().fields.is_empty();
+        let (has_sensitive, masked) = {
+            let delegate = self.grid.read(cx).delegate();
+            (delegate.has_sensitive(), delegate.masked)
+        };
         let app = cx.entity();
         let export = Button::new(("export", id))
             .outline()
@@ -189,6 +197,27 @@ impl QueryTab {
                     .disabled(!has_rows)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_stats(id, cx))),
             )
+            .child(
+                Button::new(("chart", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::ChartPie))
+                    .label(i18n::t("chart.title"))
+                    .selected(self.chart.is_some())
+                    .disabled(!has_rows)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_chart(id, cx))),
+            )
+            .when(has_sensitive, |toolbar| {
+                toolbar.child(
+                    Button::new(("mask", id))
+                        .ghost()
+                        .small()
+                        .icon(ui::icon(IconName::EyeOff))
+                        .label(i18n::t("data.mask"))
+                        .selected(masked)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_mask(id, cx))),
+                )
+            })
             .child(export);
 
         let status = match &self.error {
@@ -231,10 +260,19 @@ impl QueryTab {
                     .rounded_lg()
                     .into_any_element()
             }
-            None => div()
-                .size_full()
-                .child(DataTable::new(&self.grid).stripe(true).bordered(true))
-                .into_any_element(),
+            None => match self.chart {
+                Some(choice) => {
+                    let delegate = self.grid.read(cx).delegate();
+                    let columns: Vec<String> =
+                        delegate.fields.iter().map(|f| f.name.clone()).collect();
+                    let rows = delegate.visible_rows();
+                    render_chart(id, choice, &columns, &rows, cx).into_any_element()
+                }
+                None => div()
+                    .size_full()
+                    .child(DataTable::new(&self.grid).stripe(true).bordered(true))
+                    .into_any_element(),
+            },
         };
 
         v_flex()
@@ -322,6 +360,9 @@ impl AppView {
         };
         if sql.trim().is_empty() {
             return;
+        }
+        if let Some(query) = self.query_tab_mut(tab_id) {
+            query.chart = None;
         }
         self.set_tab_running(tab_id, true);
         self.set_status(i18n::t("query.running"));
@@ -495,7 +536,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn query_tab_mut(&mut self, tab_id: u64) -> Option<&mut QueryTab> {
+    pub(super) fn query_tab_mut(&mut self, tab_id: u64) -> Option<&mut QueryTab> {
         self.tabs
             .iter_mut()
             .find(|tab| tab.id == tab_id)

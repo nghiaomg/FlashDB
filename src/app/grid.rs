@@ -6,6 +6,7 @@
 
 use super::AppView;
 use crate::domain::format::display_text;
+use crate::domain::masking;
 use crate::domain::pg_types;
 use crate::domain::sql_builders::PendingCellEdit;
 use crate::i18n;
@@ -60,6 +61,8 @@ pub struct RowsDelegate {
     pub sort: Option<SortOrder>,
     /// Set for table tabs only.
     pub link: Option<TableLink>,
+    /// Hide the values of columns that hold personal data.
+    pub masked: bool,
     editing: Option<CellEditor>,
 }
 
@@ -87,6 +90,37 @@ impl RowsDelegate {
         self.fields
             .get(col)
             .is_some_and(|field| self.primary_keys.contains(&field.name))
+    }
+
+    /// Whether any column is one that masking would hide.
+    pub fn has_sensitive(&self) -> bool {
+        self.fields
+            .iter()
+            .any(|field| masking::category(&field.name).is_some())
+    }
+
+    /// The rows as they may be shown: a chart must not reveal what the grid hides.
+    pub fn visible_rows(&self) -> Vec<Map<String, Value>> {
+        let mut rows = self.rows.clone();
+        for col in 0..self.fields.len() {
+            let Some(category) = self.hidden_as(col) else {
+                continue;
+            };
+            let name = &self.fields[col].name;
+            for value in rows.iter_mut().filter_map(|row| row.get_mut(name)) {
+                if !value.is_null() {
+                    *value = Value::String(masking::mask(value, category));
+                }
+            }
+        }
+        rows
+    }
+
+    fn hidden_as(&self, col: usize) -> Option<masking::Category> {
+        if !self.masked {
+            return None;
+        }
+        masking::category(&self.fields.get(col)?.name)
     }
 
     /// Drops every staged change and closes any open cell editor.
@@ -323,6 +357,7 @@ impl TableDelegate for RowsDelegate {
         let value = self.current_value(row_ix, col_ix);
         let null = value.is_null();
         let numeric = self.is_numeric(col_ix);
+        let hidden = self.hidden_as(col_ix).filter(|_| !null);
         let cell = div()
             .size_full()
             .overflow_hidden()
@@ -332,22 +367,31 @@ impl TableDelegate for RowsDelegate {
             })
             .when(numeric && !null, |this| this.font_family("monospace"))
             .when(staged, |this| this.bg(cx.theme().secondary))
-            .child(if null {
-                "NULL".to_string()
-            } else {
-                display_text(&value)
+            .child(match hidden {
+                _ if null => "NULL".to_string(),
+                Some(category) => masking::mask(&value, category),
+                None => display_text(&value),
             });
-        if self.editable() && !self.is_primary_key(col_ix) {
-            cell.id(SharedString::from(format!("cell-{row_ix}-{col_ix}")))
-                .on_click(cx.listener(move |table, event: &ClickEvent, window, cx| {
-                    if event.click_count() >= 2 {
-                        begin_edit(table, row_ix, col_ix, window, cx);
-                    }
-                }))
-                .into_any_element()
-        } else {
-            cell.into_any_element()
+        // A hidden value can be neither read in full nor edited.
+        if hidden.is_some() {
+            return cell.into_any_element();
         }
+        // Double-click edits where editing is possible, and otherwise (or
+        // with Shift) opens the whole value.
+        let editable = self.editable() && !self.is_primary_key(col_ix);
+        let column = self.fields[col_ix].name.clone();
+        cell.id(SharedString::from(format!("cell-{row_ix}-{col_ix}")))
+            .on_click(cx.listener(move |table, event: &ClickEvent, window, cx| {
+                if event.click_count() < 2 {
+                    return;
+                }
+                if editable && !event.modifiers().shift {
+                    begin_edit(table, row_ix, col_ix, window, cx);
+                } else {
+                    super::cell_view::open(column.clone(), &value, window, cx);
+                }
+            }))
+            .into_any_element()
     }
 
     /// Header clicks cycle a column through descending, ascending and none. The
@@ -534,5 +578,18 @@ mod tests {
         assert!(delegate.editable());
         delegate.primary_keys.clear();
         assert!(!delegate.editable());
+    }
+
+    #[test]
+    fn hidden_columns_stay_hidden_outside_the_grid() {
+        let row = serde_json::json!({"email": "an@x.vn"});
+        let fields = vec![super::GridField {
+            name: "email".into(),
+            oid: 25,
+        }];
+        let mut grid = super::RowsDelegate::new(fields, vec![row.as_object().unwrap().clone()]);
+        grid.masked = true;
+        assert_eq!(grid.visible_rows()[0]["email"], "a***@x.vn");
+        assert_eq!(grid.rows[0]["email"], "an@x.vn");
     }
 }

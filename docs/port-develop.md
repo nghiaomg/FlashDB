@@ -19,7 +19,7 @@ Nguồn: `origin/develop` (`40ca878`), điểm rẽ nhánh `accbf93`. Đọc mã
 - [x] Hộp thoại kết nối: trường SSH và TLS
 - [ ] Cây sidebar (`SidebarTree`), thanh tab, thanh tiêu đề
 - [x] Trình soạn thảo: gợi ý SQL, QueryGuard, tham số, hủy truy vấn
-- [ ] Bảng dữ liệu: che dữ liệu nhạy cảm, ô phức tạp (`RichCellDrawer`). Đã xong: thống kê cột, chép Markdown
+- [x] Bảng dữ liệu: che dữ liệu nhạy cảm (bật/tắt cả bảng, chưa mở riêng từng ô), xem ô dài/JSON, thống kê cột, chép Markdown
 - [x] EXPLAIN: biểu đồ cây và phân tích điểm nghẽn
 - [ ] Snippet: thư mục, tag, so sánh (`snippetErExport`)
 
@@ -38,8 +38,8 @@ Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao 
 - [ ] MongoDB: công cụ kiểu Compass, sửa tài liệu BSON, biểu đồ EXPLAIN, NoSQL builder
 - [ ] Thao tác nâng cao MongoDB/MySQL/Redis
 - [ ] Visual query builder, join chéo cơ sở dữ liệu
-- [ ] Sinh dữ liệu mẫu, lint schema (xong phần lint)
-- [ ] Biểu đồ kết quả; profile dữ liệu, benchmark truy vấn (xong)
+- [x] Sinh dữ liệu mẫu, lint schema
+- [x] Biểu đồ kết quả (cột, đường, vùng, tròn; chưa có scatter và thẻ KPI); profile dữ liệu, benchmark truy vấn
 - [ ] Chạy trên nhiều môi trường và audit
 - [ ] Tự động hóa vận hành (tác vụ định kỳ, cảnh báo), giả lập `psql`/`mongosh`
 - [ ] AI copilot (gọi LLM; chỉ gửi metadata schema)
