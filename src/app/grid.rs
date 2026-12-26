@@ -5,6 +5,7 @@
 //! change. Staged changes are written only when the user applies them.
 
 use super::AppView;
+use super::ui;
 use crate::domain::format::display_text;
 use crate::domain::masking;
 use crate::domain::pg_types;
@@ -365,7 +366,7 @@ impl TableDelegate for RowsDelegate {
             .when(null, |this| {
                 this.italic().text_color(cx.theme().muted_foreground)
             })
-            .when(numeric && !null, |this| this.font_family("monospace"))
+            .when(numeric && !null, |this| this.font_family(ui::MONO))
             .when(staged, |this| this.bg(cx.theme().secondary))
             .child(match hidden {
                 _ if null => "NULL".to_string(),

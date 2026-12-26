@@ -542,7 +542,7 @@ impl Render for QueryBuilder {
                     .p_2()
                     .rounded_md()
                     .bg(cx.theme().muted)
-                    .font_family("monospace")
+                    .font_family(ui::MONO)
                     .text_xs()
                     .child(match &script {
                         Some(sql) => sql.clone(),

@@ -2,6 +2,7 @@
 //! per row and runs them in transactions of the chosen size. Port of
 //! `CsvImportDialog.svelte`.
 
+use super::ui;
 use super::{AppView, TabBody, run_backend};
 use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
@@ -420,7 +421,7 @@ impl CsvImportForm {
                         .flex_shrink_0()
                         .overflow_hidden()
                         .text_ellipsis()
-                        .font_family("monospace")
+                        .font_family(ui::MONO)
                         .child(header.clone()),
                 )
                 .child(div().w(px(220.)).flex_shrink_0().child(picker))
@@ -433,7 +434,7 @@ impl CsvImportForm {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(div().font_family("monospace").child(self.file_name.clone()))
+                    .child(div().font_family(ui::MONO).child(self.file_name.clone()))
                     .child(div().text_xs().text_color(muted).child(i18n::tp(
                         "csvImport.rowsDetected",
                         self.data.rows.len() as f64,

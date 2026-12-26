@@ -2,6 +2,7 @@
 //! time, plus index suggestions. Port of `PlanTreeNode.svelte`.
 
 use super::AppView;
+use super::ui;
 use crate::domain::plan_analyzer::{PlanNode, Severity, analyze};
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -151,7 +152,7 @@ pub fn render_plan(plan: &Value, cx: &mut Context<AppView>) -> impl IntoElement 
         .overflow_y_scroll()
         .gap_2()
         .p_2()
-        .font_family("monospace")
+        .font_family(ui::MONO)
         .children(nodes)
         .children(fallback.map(|text| div().child(text)))
         .children(indexes)

@@ -1003,7 +1003,7 @@ impl AppView {
         window.open_dialog(cx, move |dialog, _, cx| {
             let lines: Vec<_> = statements
                 .iter()
-                .map(|sql| div().font_family("monospace").text_sm().child(sql.clone()))
+                .map(|sql| div().font_family(ui::MONO).text_sm().child(sql.clone()))
                 .collect();
             let confirm_app = app.clone();
             let confirm_statements = statements.clone();

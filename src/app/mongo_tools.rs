@@ -108,7 +108,7 @@ fn code(text: String, cx: &App) -> Div {
         .p_2()
         .rounded_md()
         .bg(cx.theme().muted)
-        .font_family("monospace")
+        .font_family(ui::MONO)
         .text_xs()
         .child(text)
 }
@@ -669,7 +669,7 @@ impl MongoTools {
                     .child(
                         div()
                             .flex_1()
-                            .font_family("monospace")
+                            .font_family(ui::MONO)
                             .text_xs()
                             .child(key.clone()),
                     )

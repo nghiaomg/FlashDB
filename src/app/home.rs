@@ -184,7 +184,7 @@ impl AppView {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
-                        .font_family("monospace")
+                        .font_family(ui::MONO)
                         .text_xs()
                         .child(summary),
                 )

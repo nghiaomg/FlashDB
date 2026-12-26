@@ -288,7 +288,7 @@ fn query_row(id: u64, entry: &QueryHistoryEntry, cx: &mut Context<AppView>) -> S
         .rounded_md()
         .border_color(cx.theme().border)
         .cursor_pointer()
-        .child(div().text_xs().font_family("monospace").child(preview))
+        .child(div().text_xs().font_family(ui::MONO).child(preview))
         .child(
             h_flex()
                 .items_center()
@@ -393,7 +393,7 @@ fn deletion_row(id: u64, entry: &DeleteHistoryEntry, cx: &mut Context<AppView>) 
         .child(
             div()
                 .text_xs()
-                .font_family("monospace")
+                .font_family(ui::MONO)
                 .child(i18n::tv("query.keyLabel", &[("keys", keys)])),
         )
         .child(

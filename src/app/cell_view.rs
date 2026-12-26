@@ -1,5 +1,6 @@
 //! Reading one long value: a dialog with the whole text, JSON laid out.
 
+use super::ui;
 use crate::domain::format::display_text;
 use crate::i18n;
 use gpui_kit::component::WindowExt as _;
@@ -46,7 +47,7 @@ pub fn open(column: String, value: &Value, window: &mut Window, cx: &mut App) {
                         .border_1()
                         .border_color(cx.theme().border)
                         .rounded_md()
-                        .font_family("monospace")
+                        .font_family(ui::MONO)
                         .text_xs()
                         // An empty line keeps its height.
                         .children(

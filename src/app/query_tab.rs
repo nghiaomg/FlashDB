@@ -249,7 +249,7 @@ impl QueryTab {
                 .max_h(px(140.))
                 .overflow_y_scroll()
                 .text_xs()
-                .font_family("monospace")
+                .font_family(ui::MONO)
                 .text_color(cx.theme().muted_foreground)
                 .children(lines.into_iter().map(|line| div().child(line)))
         });

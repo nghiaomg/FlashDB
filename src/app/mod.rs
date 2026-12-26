@@ -69,6 +69,8 @@ actions!(
     [NewQuery, RunQuery, CloseTab, OpenPalette, OpenSettings]
 );
 
+pub use ui::load_fonts;
+
 /// Key bindings for the window-level actions.
 pub fn bind_keys(cx: &mut App) {
     // GPUI's `secondary-` alias needs the operating system at parse time, which

@@ -162,7 +162,7 @@ impl Render for SnippetForm {
                     .rounded_md()
                     .border_1()
                     .border_color(cx.theme().border)
-                    .font_family("monospace")
+                    .font_family(ui::MONO)
                     .text_xs()
                     .child(self.sql.clone()),
             )
