@@ -21,6 +21,7 @@ enum Tool {
     Monitor,
     Health,
     NewTable,
+    Builder,
     Diagram,
     Compare,
     Lint,
@@ -34,6 +35,7 @@ impl Tool {
             Tool::Query => ("empty-action", "tabs.newQuery", IconName::SquareTerminal),
             Tool::Monitor => ("home-monitor", "monitor.title", IconName::Activity),
             Tool::Health => ("home-health", "admin.health", IconName::HeartPulse),
+            Tool::Builder => ("home-builder", "builder.title", IconName::Blocks),
             Tool::NewTable => ("home-new-table", "admin.newTable", IconName::Table2),
             Tool::Diagram => ("home-diagram", "er.title", IconName::Network),
             Tool::Compare => ("home-compare", "diff.title", IconName::Replace),
@@ -92,6 +94,7 @@ impl AppView {
         }
         if driver.is_sql() {
             tools.extend([
+                Tool::Builder,
                 Tool::Diagram,
                 Tool::Compare,
                 Tool::Lint,
@@ -115,6 +118,7 @@ impl AppView {
                         Tool::Query => this.new_query_tab(None, window, cx),
                         Tool::Monitor => this.open_server_monitor(window, cx),
                         Tool::Health => this.open_table_health(cx),
+                        Tool::Builder => this.open_query_builder(window, cx),
                         Tool::NewTable => this.open_table_designer(window, cx),
                         Tool::Diagram => this.open_er_diagram(window, cx),
                         Tool::Compare => this.open_diff(window, cx),

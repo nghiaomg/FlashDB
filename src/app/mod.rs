@@ -4,6 +4,7 @@
 
 mod add_row;
 mod backup_dialog;
+mod builder;
 mod cell_view;
 mod chart_view;
 mod chat;

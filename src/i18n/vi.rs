@@ -189,6 +189,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("history.error", "lỗi"),
     ("history.pin", "Ghim"),
     ("snippets.tags", "Tag, cách nhau bằng dấu phẩy"),
+    ("builder.title", "Dựng truy vấn"),
+    ("builder.column", "Cột"),
+    ("builder.aggregate", "Hàm gộp"),
+    ("builder.chooseTable", "Chọn bảng"),
+    ("builder.join", "Nối bảng"),
+    ("builder.columns", "Cột (không chọn là lấy tất cả)"),
+    ("builder.filters", "Điều kiện lọc"),
+    ("builder.addFilter", "Thêm điều kiện"),
+    (
+        "builder.incomplete",
+        "Hãy chọn bảng và hai cột của mỗi phép nối.",
+    ),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

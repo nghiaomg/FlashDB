@@ -186,6 +186,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("history.error", "error"),
     ("history.pin", "Pin"),
     ("snippets.tags", "Tags, comma separated"),
+    ("builder.title", "Query builder"),
+    ("builder.column", "Column"),
+    ("builder.aggregate", "Aggregate"),
+    ("builder.chooseTable", "Choose a table"),
+    ("builder.join", "Join"),
+    ("builder.columns", "Columns (none means all)"),
+    ("builder.filters", "Filters"),
+    ("builder.addFilter", "Add filter"),
+    (
+        "builder.incomplete",
+        "Choose a table and both columns of every join.",
+    ),
     ("classic.export", "Export"),
     (
         "classic.runHint",

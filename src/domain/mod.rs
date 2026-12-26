@@ -20,6 +20,7 @@ pub mod pg_admin;
 pub mod pg_types;
 pub mod plan_analyzer;
 pub mod profile;
+pub mod query_builder;
 pub mod query_guard;
 pub mod result_stats;
 pub mod schema_diff;
