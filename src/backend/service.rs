@@ -18,7 +18,7 @@ use tokio::sync::{Mutex, oneshot};
 pub struct Backend {
     pub store: Store,
     conns: Mutex<HashMap<String, Arc<Conn>>>,
-    /// In-flight query cancel senders keyed by connection id: (generation, sender).
+    /// Cancel senders of the runs that can be stopped, by run key: (generation, sender).
     cancellations: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
     cancel_seq: AtomicU64,
     /// In-flight queries tracked by query id, independent of connection-level cancellation.
@@ -135,42 +135,42 @@ pub async fn connection_disconnect(backend: &Backend, id: &str) -> bool {
     true
 }
 
-async fn register_cancel(backend: &Backend, connection_id: &str) -> (u64, oneshot::Receiver<()>) {
+async fn register_cancel(backend: &Backend, key: &str) -> (u64, oneshot::Receiver<()>) {
     let (sender, receiver) = oneshot::channel();
     let token = backend.cancel_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let mut pending = backend.cancellations.lock().await;
-    if let Some((_, previous)) = pending.insert(connection_id.to_string(), (token, sender)) {
-        // A second query for the same connection supersedes the first one.
+    if let Some((_, previous)) = pending.insert(key.to_string(), (token, sender)) {
+        // A second run under the same key supersedes the first one.
         let _ = previous.send(());
     }
     (token, receiver)
 }
 
-async fn clear_cancel(backend: &Backend, connection_id: &str, token: u64) {
+async fn clear_cancel(backend: &Backend, key: &str, token: u64) {
     let mut pending = backend.cancellations.lock().await;
-    if pending.get(connection_id).map(|(current, _)| *current) == Some(token) {
-        pending.remove(connection_id);
+    if pending.get(key).map(|(current, _)| *current) == Some(token) {
+        pending.remove(key);
     }
 }
 
-/// Stops the query currently running on a connection. False when none is.
-pub async fn query_cancel(backend: &Backend, connection_id: &str) -> bool {
-    let pending = backend.cancellations.lock().await.remove(connection_id);
+/// Stops the run started under `key`. False when none is.
+pub async fn query_cancel(backend: &Backend, key: &str) -> bool {
+    let pending = backend.cancellations.lock().await.remove(key);
     pending.is_some_and(|(_, sender)| sender.send(()).is_ok())
 }
 
 /// Runs `work` until it finishes or [`query_cancel`] is called for the connection.
 async fn with_cancellation(
     backend: &Backend,
-    connection_id: &str,
+    key: &str,
     work: impl Future<Output = Value>,
 ) -> Value {
-    let (token, cancel) = register_cancel(backend, connection_id).await;
+    let (token, cancel) = register_cancel(backend, key).await;
     let reply = tokio::select! {
         reply = work => reply,
         _ = cancel => fail("Query canceled"),
     };
-    clear_cancel(backend, connection_id, token).await;
+    clear_cancel(backend, key, token).await;
     reply
 }
 
@@ -180,13 +180,10 @@ pub async fn query_run(backend: &Backend, connection_id: &str, sql: &str) -> Val
         Err(error) => return error,
     };
     let start = Instant::now();
-    with_cancellation(backend, connection_id, async {
-        match conn.run_query(sql).await {
-            Ok(out) => ok_query(out, start.elapsed().as_millis()),
-            Err(error) => fail(error),
-        }
-    })
-    .await
+    match conn.run_query(sql).await {
+        Ok(out) => ok_query(out, start.elapsed().as_millis()),
+        Err(error) => fail(error),
+    }
 }
 
 pub async fn query_explain(backend: &Backend, connection_id: &str, sql: &str) -> Value {
@@ -194,10 +191,26 @@ pub async fn query_explain(backend: &Backend, connection_id: &str, sql: &str) ->
         Ok(conn) => conn,
         Err(error) => return error,
     };
-    with_cancellation(backend, connection_id, async {
-        match conn.explain(sql).await {
-            Ok(plan) => json!({ "ok": true, "plan": plan }),
-            Err(error) => fail(error),
+    match conn.explain(sql).await {
+        Ok(plan) => json!({ "ok": true, "plan": plan }),
+        Err(error) => fail(error),
+    }
+}
+
+/// [`query_run`] or [`query_explain`] that [`query_cancel`] can stop. The key
+/// names one editor: other queries on the same connection are left alone.
+pub async fn run_cancellable(
+    backend: &Backend,
+    key: &str,
+    connection_id: &str,
+    sql: &str,
+    explain: bool,
+) -> Value {
+    with_cancellation(backend, key, async {
+        if explain {
+            query_explain(backend, connection_id, sql).await
+        } else {
+            query_run(backend, connection_id, sql).await
         }
     })
     .await
@@ -212,33 +225,30 @@ pub async fn query_run_batch(
         Ok(conn) => conn,
         Err(error) => return error,
     };
-    with_cancellation(backend, connection_id, async {
-        let mut results = Vec::new();
-        for statement in statements {
-            match conn.run_query(statement).await {
-                Ok(out) => {
-                    let row_count = if out.fields.is_empty() {
-                        out.affected
-                    } else {
-                        out.rows.len() as u64
-                    };
-                    results.push(json!({
-                        "ok": true,
-                        "sql": statement,
-                        "rows": out.rows,
-                        "fields": out.fields,
-                        "rowCount": row_count
-                    }));
-                }
-                Err(error) => {
-                    results.push(json!({ "ok": false, "sql": statement, "error": error.clone() }));
-                    return json!({ "ok": false, "results": results, "error": error });
-                }
+    let mut results = Vec::new();
+    for statement in statements {
+        match conn.run_query(statement).await {
+            Ok(out) => {
+                let row_count = if out.fields.is_empty() {
+                    out.affected
+                } else {
+                    out.rows.len() as u64
+                };
+                results.push(json!({
+                    "ok": true,
+                    "sql": statement,
+                    "rows": out.rows,
+                    "fields": out.fields,
+                    "rowCount": row_count
+                }));
+            }
+            Err(error) => {
+                results.push(json!({ "ok": false, "sql": statement, "error": error.clone() }));
+                return json!({ "ok": false, "results": results, "error": error });
             }
         }
-        json!({ "ok": true, "results": results })
-    })
-    .await
+    }
+    json!({ "ok": true, "results": results })
 }
 
 pub async fn query_transaction(

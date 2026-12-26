@@ -292,15 +292,12 @@ impl AppView {
 
         let target = connection_id.clone();
         let statement = sql.clone();
+        let run_key = run_key(tab_id);
         run_backend(
             cx,
             self.backend.clone(),
             move |backend| async move {
-                if explain {
-                    service::query_explain(&backend, &target, &statement).await
-                } else {
-                    service::query_run(&backend, &target, &statement).await
-                }
+                service::run_cancellable(&backend, &run_key, &target, &statement, explain).await
             },
             move |this, reply, cx| {
                 this.apply_query_reply(tab_id, connection_id, sql, explain, reply, cx)
@@ -310,13 +307,11 @@ impl AppView {
 
     /// Stops waiting for the query of a tab; its reply then arrives as "Query canceled".
     pub fn cancel_query(&mut self, tab_id: u64, cx: &mut Context<Self>) {
-        let Some(connection_id) = self.tab_connection(tab_id) else {
-            return;
-        };
+        let key = run_key(tab_id);
         run_backend(
             cx,
             self.backend.clone(),
-            move |backend| async move { service::query_cancel(&backend, &connection_id).await },
+            move |backend| async move { service::query_cancel(&backend, &key).await },
             |_, _, _| {},
         );
     }
@@ -476,6 +471,10 @@ impl AppView {
         self.set_status(i18n::t("result.copied"));
         cx.notify();
     }
+}
+
+fn run_key(tab_id: u64) -> String {
+    format!("tab-{tab_id}")
 }
 
 fn stats_line(name: &str, stats: &ColumnStats) -> String {
