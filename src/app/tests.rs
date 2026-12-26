@@ -37,14 +37,15 @@ impl Drop for TestApp {
     }
 }
 
-/// The shortcut modifier differs on macOS.
-fn platform_key(key: &str) -> String {
-    let modifier = if cfg!(target_os = "macos") {
-        "cmd"
-    } else {
-        "ctrl"
-    };
-    format!("{modifier}-{key}")
+/// A shortcut with the platform's modifier, which differs on macOS.
+fn platform_key(key: &str) -> &'static str {
+    let mac = cfg!(target_os = "macos");
+    match key {
+        "a" if mac => "cmd-a",
+        "a" => "ctrl-a",
+        _ if mac => "cmd-k",
+        _ => "ctrl-k",
+    }
 }
 
 impl TestApp {
@@ -188,7 +189,7 @@ impl TestApp {
             use gpui_kit::test::TestEventExt as _;
             window.pointer_down(field.center(), gpui_kit::MouseButton::Left, cx);
             window.pointer_up(field.center(), gpui_kit::MouseButton::Left, cx);
-            window.press(&platform_key("a"), cx);
+            window.press(platform_key("a"), cx);
             window.input(new_name, cx);
             window.click("rename-confirm", cx);
         });
@@ -406,7 +407,7 @@ async fn shortcuts_work_before_anything_is_clicked(cx: &mut TestAppContext) {
     app.in_window(cx, |window, cx| {
         use gpui_kit::component::WindowExt as _;
         window.dispatch_keystroke(
-            gpui_kit::Keystroke::parse(&platform_key("k")).expect("keystroke"),
+            gpui_kit::Keystroke::parse(platform_key("k")).expect("keystroke"),
             cx,
         );
         assert!(window.has_active_dialog(cx));
