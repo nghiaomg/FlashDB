@@ -201,6 +201,22 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "builder.incomplete",
         "Hãy chọn bảng và hai cột của mỗi phép nối.",
     ),
+    ("multiEnv.button", "So sánh"),
+    ("multiEnv.title", "Chạy trên nhiều kết nối"),
+    (
+        "multiEnv.hint",
+        "Chạy chỉ đọc trên các kết nối đã chọn cùng loại CSDL. Kết nối đầu là mốc so sánh; không xét thứ tự dòng.",
+    ),
+    ("multiEnv.run", "Chạy và so sánh"),
+    ("multiEnv.baseline", "mốc"),
+    ("multiEnv.same", "giống"),
+    ("multiEnv.differs", "khác"),
+    ("multiEnv.failed", "lỗi"),
+    ("multiEnv.rows", "{count} dòng · {ms} ms"),
+    (
+        "multiEnv.readOnly",
+        "Chỉ một câu lệnh đọc mới chạy được trên nhiều kết nối.",
+    ),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

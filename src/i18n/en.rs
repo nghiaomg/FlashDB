@@ -198,6 +198,22 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "builder.incomplete",
         "Choose a table and both columns of every join.",
     ),
+    ("multiEnv.button", "Compare"),
+    ("multiEnv.title", "Run on several connections"),
+    (
+        "multiEnv.hint",
+        "Runs read-only on the chosen connections of the same engine. The first one is the baseline; row order is ignored.",
+    ),
+    ("multiEnv.run", "Run and compare"),
+    ("multiEnv.baseline", "baseline"),
+    ("multiEnv.same", "same"),
+    ("multiEnv.differs", "differs"),
+    ("multiEnv.failed", "failed"),
+    ("multiEnv.rows", "{count} rows · {ms} ms"),
+    (
+        "multiEnv.readOnly",
+        "Only a single reading statement can run on several connections.",
+    ),
     ("classic.export", "Export"),
     (
         "classic.runHint",

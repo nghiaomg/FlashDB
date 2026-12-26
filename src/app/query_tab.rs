@@ -180,6 +180,16 @@ impl QueryTab {
                     }),
             )
             .child(div().flex_1())
+            .children(is_sql.then(|| {
+                Button::new(("multi-env", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Server))
+                    .label(i18n::t("multiEnv.button"))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_multi_env(id, window, cx)),
+                    )
+            }))
             .child(
                 Button::new(("history-toggle", id))
                     .ghost()

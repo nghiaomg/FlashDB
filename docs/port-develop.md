@@ -21,14 +21,14 @@ Nguồn: `origin/develop` (`40ca878`), điểm rẽ nhánh `accbf93`. Đọc mã
 - [x] Trình soạn thảo: gợi ý SQL, QueryGuard, tham số, hủy truy vấn
 - [x] Bảng dữ liệu: che dữ liệu nhạy cảm (bật/tắt cả bảng, chưa mở riêng từng ô), xem ô dài/JSON, thống kê cột, chép Markdown
 - [x] EXPLAIN: biểu đồ cây và phân tích điểm nghẽn
-- [ ] Snippet: thư mục, tag, so sánh (`snippetErExport`)
+- [ ] Snippet: thư mục, tag, tìm và sửa (xong); so sánh và xuất (`snippetErExport`) chưa
 
 ## 3. Tính năng mới
 
 Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao diện vào `src/app/`.
 
 - [ ] Command palette (xong, Ctrl/Cmd+K) và lưu trạng thái workspace
-- [ ] Lịch sử truy vấn nâng cao, bảng log (che bí mật trong log)
+- [ ] Lịch sử truy vấn: ghim, lọc lỗi, thời gian chạy (xong); bảng log (che bí mật trong log) chưa
 - [x] Nhập dữ liệu CSV/TSV/JSON; đọc và ghi XLSX
 - [ ] So sánh dữ liệu và schema (xong, mở từ command palette); phân tích ảnh hưởng migration
 - [x] Sơ đồ ER (đọc khóa ngoại thật)
@@ -37,10 +37,10 @@ Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao 
 - [ ] Công cụ quản trị PostgreSQL. Đã xong: xem đối tượng và vai trò, form tạo bảng và chỉ mục. Chưa: ALTER TABLE, khóa ngoại trong form, tạo vai trò, GRANT
 - [ ] MongoDB: công cụ kiểu Compass, sửa tài liệu BSON, biểu đồ EXPLAIN, NoSQL builder
 - [ ] Thao tác nâng cao MongoDB/MySQL/Redis
-- [ ] Visual query builder, join chéo cơ sở dữ liệu
+- [ ] Visual query builder (xong: nối, chọn cột, hàm gộp, lọc, sắp xếp); join chéo cơ sở dữ liệu chưa
 - [x] Sinh dữ liệu mẫu, lint schema
 - [x] Biểu đồ kết quả (cột, đường, vùng, tròn; chưa có scatter và thẻ KPI); profile dữ liệu, benchmark truy vấn
-- [ ] Chạy trên nhiều môi trường và audit
+- [ ] Chạy trên nhiều môi trường và so kết quả (xong); nhật ký audit chưa
 - [ ] Tự động hóa vận hành (tác vụ định kỳ, cảnh báo), giả lập `psql`/`mongosh`
 - [ ] AI copilot (gọi LLM; chỉ gửi metadata schema)
 - [ ] Biến đổi dữ liệu bằng script (`scriptTransformer`). Cần chọn engine chạy biểu thức vì không còn JavaScript

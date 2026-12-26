@@ -20,6 +20,7 @@ mod filter_builder;
 mod grid;
 mod history;
 mod home;
+mod multi_env;
 mod palette;
 mod plan_view;
 mod profile_dialog;

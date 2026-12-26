@@ -213,6 +213,23 @@ pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) 
     }
 }
 
+/// [`query_read_only`] on a connection opened for this call and dropped after
+/// it, for profiles the app need not be connected to.
+pub async fn query_once_read_only(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let Some(config) = stored_config(backend, connection_id) else {
+        return fail("Connection profile not found");
+    };
+    let conn = match Conn::open(&config).await {
+        Ok(conn) => conn,
+        Err(error) => return fail(error),
+    };
+    let start = Instant::now();
+    match conn.run_read_only(sql).await {
+        Ok(out) => ok_query(out, start.elapsed().as_millis()),
+        Err(error) => fail(error),
+    }
+}
+
 pub async fn query_explain(backend: &Backend, connection_id: &str, sql: &str) -> Value {
     let conn = match active_connection(backend, connection_id).await {
         Ok(conn) => conn,
