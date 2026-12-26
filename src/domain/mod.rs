@@ -8,6 +8,7 @@ pub mod export;
 pub mod format;
 pub mod pg_types;
 pub mod profile;
+pub mod query_guard;
 pub mod sql_builders;
 pub mod sql_format;
 pub mod workspace;

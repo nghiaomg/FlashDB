@@ -18,7 +18,7 @@ Nguồn: `origin/develop` (`40ca878`), điểm rẽ nhánh `accbf93`. Đọc mã
 
 - [x] Hộp thoại kết nối: trường SSH và TLS
 - [ ] Cây sidebar (`SidebarTree`), thanh tab, thanh tiêu đề
-- [ ] Trình soạn thảo: gợi ý SQL (`sqlAutocomplete`), QueryGuard/safe mode, tham số (`queryGuard`), hủy truy vấn
+- [ ] Trình soạn thảo: gợi ý SQL (`sqlAutocomplete`). Đã xong: QueryGuard, tham số, hủy truy vấn
 - [ ] Bảng dữ liệu: che dữ liệu nhạy cảm, thống kê kết quả, ô phức tạp (`RichCellDrawer`)
 - [ ] EXPLAIN: biểu đồ cây và phân tích điểm nghẽn (`planAnalyzer`, `PlanTreeNode`)
 - [ ] Snippet: thư mục, tag, so sánh (`snippetErExport`)

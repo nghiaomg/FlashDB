@@ -79,9 +79,9 @@ impl QueryTab {
                     .label(i18n::t("query.run"))
                     .loading(running)
                     .disabled(running)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let sql = this.tab_sql(id, cx);
-                        this.run_query(id, sql, false, cx);
+                        this.request_run(id, sql, false, window, cx);
                     })),
             )
             .when(running, |toolbar| {
@@ -99,9 +99,9 @@ impl QueryTab {
                     .small()
                     .label(i18n::t("query.explain"))
                     .disabled(running)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         let sql = this.tab_sql(id, cx);
-                        this.run_query(id, sql, true, cx);
+                        this.request_run(id, sql, true, window, cx);
                     })),
             )
             .child(

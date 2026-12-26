@@ -10,6 +10,7 @@ mod explorer;
 mod filter_builder;
 mod grid;
 mod history;
+mod query_guard;
 mod query_tab;
 mod rename;
 mod sidebar;
@@ -448,7 +449,7 @@ impl AppView {
         .detach();
     }
 
-    fn run_active_query(&mut self, cx: &mut Context<Self>) {
+    fn run_active_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.active_tab else {
             return;
         };
@@ -461,7 +462,7 @@ impl AppView {
             Some(TabBody::Query(query)) => query.editor_text(cx),
             _ => return,
         };
-        self.run_query(id, sql, false, cx);
+        self.request_run(id, sql, false, window, cx);
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -676,7 +677,9 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|this, _: &NewQuery, window, cx| this.new_query_tab(None, window, cx)),
             )
-            .on_action(cx.listener(|this, _: &RunQuery, _, cx| this.run_active_query(cx)))
+            .on_action(
+                cx.listener(|this, _: &RunQuery, window, cx| this.run_active_query(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                 if let Some(id) = this.active_tab {
                     this.close_tab(id, cx);
