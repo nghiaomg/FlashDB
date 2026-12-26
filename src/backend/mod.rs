@@ -5,6 +5,7 @@
 pub mod backup;
 pub mod db;
 pub mod drivers;
+pub mod llm_client;
 pub mod mongo;
 pub mod native_ops;
 pub mod prefs;

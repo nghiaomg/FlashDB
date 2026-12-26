@@ -859,4 +859,55 @@ mod tests {
         assert_eq!(after, before, "{}", backup.sql);
         run_all(&backend, "my", &["DROP TABLE orders", "DROP TABLE users"]).await;
     }
+
+    /// The chat mode's unreviewed scripts must not be able to write. Runs
+    /// against DuckDB always, and against the servers that are configured.
+    #[tokio::test]
+    async fn read_only_runs_cannot_write() {
+        let mut servers = vec![ConnectionConfig {
+            id: "ro".to_string(),
+            driver: Driver::DuckDb,
+            database: ":memory:".to_string(),
+            ..ConnectionConfig::default()
+        }];
+        for (variable, driver, port, user) in [
+            ("FLASHDB_TEST_PG", Driver::Postgres, 5432, "postgres"),
+            ("FLASHDB_TEST_MYSQL", Driver::MySql, 3306, "flash"),
+        ] {
+            if let Ok(host) = std::env::var(variable) {
+                servers.push(ConnectionConfig {
+                    id: "ro".to_string(),
+                    driver,
+                    host,
+                    port,
+                    user: user.to_string(),
+                    password: "test".to_string(),
+                    database: "shop".to_string(),
+                    ..ConnectionConfig::default()
+                });
+            }
+        }
+        for config in servers {
+            let backend = connect("ro", &config).await;
+            let store = serde_json::to_value([&config]).unwrap();
+            backend.store.set("connections", store).unwrap();
+            run_all(
+                &backend,
+                "ro",
+                &[
+                    "DROP TABLE IF EXISTS ro_probe",
+                    "CREATE TABLE ro_probe (n int)",
+                ],
+            )
+            .await;
+            let read = service::query_read_only(&backend, "ro", "SELECT 1 AS n").await;
+            assert_eq!(read["ok"], true, "{read}");
+            let write =
+                service::query_read_only(&backend, "ro", "INSERT INTO ro_probe VALUES (1)").await;
+            assert_eq!(write["ok"], false, "{:?} wrote", config.driver);
+            let rows = query(&backend, "ro", "SELECT * FROM ro_probe").await;
+            assert!(rows.expect("probe").is_empty());
+            run_all(&backend, "ro", &["DROP TABLE ro_probe"]).await;
+        }
+    }
 }

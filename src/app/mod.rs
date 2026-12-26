@@ -4,6 +4,9 @@
 
 mod add_row;
 mod backup_dialog;
+mod chat;
+mod chat_settings;
+mod chat_view;
 mod completion;
 mod connection_form;
 mod csv_import;
@@ -40,7 +43,7 @@ use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use query_tab::QueryTab;
@@ -129,6 +132,15 @@ fn adopt_old_settings(old: &std::path::Path, new: &std::path::Path) {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    /// Ask in plain words.
+    #[default]
+    Chat,
+    /// The explorer, query tabs and table grids.
+    Classic,
+}
+
 pub enum TabBody {
     Query(QueryTab),
     Table(TableTab),
@@ -142,6 +154,8 @@ pub struct Tab {
 }
 
 pub struct AppView {
+    pub mode: Mode,
+    pub chat: chat::ChatState,
     pub backend: Arc<Backend>,
     pub profiles: Vec<Profile>,
     pub connected: BTreeSet<String>,
@@ -191,6 +205,13 @@ impl AppView {
             }
         });
 
+        let (chat, chat_events) = chat::ChatState::new(&backend.store, window, cx);
+        let mode = if prefs::flag(&backend.store, "preferences.classicMode") {
+            Mode::Classic
+        } else {
+            Mode::Chat
+        };
+
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // Closing a tab or a dialog can remove whatever had focus.
@@ -199,6 +220,8 @@ impl AppView {
         });
 
         Self {
+            mode,
+            chat,
             backend,
             profiles,
             connected: BTreeSet::new(),
@@ -215,8 +238,25 @@ impl AppView {
             status: i18n::t("statusbar.disconnected").into(),
             filter,
             focus,
-            _subscriptions: vec![filter_events, focus_lost],
+            _subscriptions: vec![filter_events, focus_lost, chat_events],
         }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = mode;
+        prefs::set_flag(
+            &self.backend.store,
+            "preferences.classicMode",
+            mode == Mode::Classic,
+        );
+        match mode {
+            Mode::Chat => self
+                .chat
+                .input
+                .update(cx, |input, cx| input.focus(window, cx)),
+            Mode::Classic => window.focus(&self.focus, cx),
+        }
+        cx.notify();
     }
 
     pub fn set_status(&mut self, text: impl Into<SharedString>) {
@@ -392,6 +432,7 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.set_mode(Mode::Classic, window, cx);
         let number = self
             .tabs
             .iter()
@@ -436,6 +477,7 @@ impl AppView {
         let Some(connection_id) = self.active_connection.clone() else {
             return;
         };
+        self.set_mode(Mode::Classic, window, cx);
         let existing = self.tabs.iter().find_map(|tab| match &tab.body {
             TabBody::Table(view)
                 if view.schema == schema
@@ -492,7 +534,7 @@ impl AppView {
     }
 
     fn run_active_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.active_tab else {
+        let Some(id) = self.active_tab.filter(|_| self.mode == Mode::Classic) else {
             return;
         };
         let sql = match self
@@ -526,14 +568,16 @@ impl AppView {
                     .child("FlashDB"),
             )
             .child(div().flex_1())
-            .child(
+            .child(self.render_mode_switch(cx))
+            .child(div().flex_1())
+            .children((self.mode == Mode::Classic).then(|| {
                 Button::new("toolbar-snippets")
                     .ghost()
                     .small()
                     .label(i18n::t("titlebar.snippets"))
                     .tooltip(i18n::t("titlebar.toggleSnippets"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx))),
-            )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx)))
+            }))
             .child(
                 Button::new("toolbar-language")
                     .ghost()
@@ -557,6 +601,24 @@ impl AppView {
                     .tooltip(i18n::t("titlebar.toggleTheme"))
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_scheme(window, cx))),
             )
+    }
+
+    fn render_mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let option = |id: &'static str, label: &str, mode: Mode| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .selected(self.mode == mode)
+                .label(i18n::t(label))
+                .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
+        };
+        h_flex()
+            .gap_1()
+            .p(px(2.))
+            .rounded_lg()
+            .bg(cx.theme().muted)
+            .child(option("mode-chat", "chat.modeChat", Mode::Chat))
+            .child(option("mode-classic", "chat.modeClassic", Mode::Classic))
     }
 
     fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -720,7 +782,10 @@ impl Render for AppView {
             .text_color(cx.theme().foreground)
             .text_sm()
             .on_action(
-                cx.listener(|this, _: &NewQuery, window, cx| this.new_query_tab(None, window, cx)),
+                cx.listener(|this, _: &NewQuery, window, cx| match this.mode {
+                    Mode::Chat => this.new_chat(window, cx),
+                    Mode::Classic => this.new_query_tab(None, window, cx),
+                }),
             )
             .on_action(
                 cx.listener(|this, _: &RunQuery, window, cx| this.run_active_query(window, cx)),
@@ -729,19 +794,23 @@ impl Render for AppView {
                 cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
-                if let Some(id) = this.active_tab {
+                if let (Mode::Classic, Some(id)) = (this.mode, this.active_tab) {
                     this.close_tab(id, cx);
                 }
             }))
             .child(self.render_toolbar(cx))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.render_sidebar(cx))
-                    .child(self.render_main(cx)),
-            )
-            .child(self.render_statusbar(cx))
+            .map(|window| match self.mode {
+                Mode::Chat => window.child(self.render_chat(cx)),
+                Mode::Classic => window
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.render_sidebar(cx))
+                            .child(self.render_main(cx)),
+                    )
+                    .child(self.render_statusbar(cx)),
+            })
     }
 }
 

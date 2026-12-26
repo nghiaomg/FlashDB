@@ -37,6 +37,16 @@ impl Drop for TestApp {
     }
 }
 
+/// The shortcut modifier differs on macOS.
+fn platform_key(key: &str) -> String {
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    format!("{modifier}-{key}")
+}
+
 impl TestApp {
     /// Opens the app over a throwaway settings file with both connections up.
     async fn open(cx: &mut TestAppContext) -> TestApp {
@@ -178,7 +188,7 @@ impl TestApp {
             use gpui_kit::test::TestEventExt as _;
             window.pointer_down(field.center(), gpui_kit::MouseButton::Left, cx);
             window.pointer_up(field.center(), gpui_kit::MouseButton::Left, cx);
-            window.press("ctrl-a", cx);
+            window.press(&platform_key("a"), cx);
             window.input(new_name, cx);
             window.click("rename-confirm", cx);
         });
@@ -354,6 +364,7 @@ async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext
         super::AppView::open_schema_lint,
         super::AppView::open_backup,
         super::AppView::open_profile,
+        super::AppView::open_chat_settings,
     ] {
         app.update(cx, |view, window, cx| open(view, window, cx));
         app.in_window(cx, |window, cx| {
@@ -394,7 +405,33 @@ async fn shortcuts_work_before_anything_is_clicked(cx: &mut TestAppContext) {
     cx.update(super::bind_keys);
     app.in_window(cx, |window, cx| {
         use gpui_kit::component::WindowExt as _;
-        window.dispatch_keystroke(gpui_kit::Keystroke::parse("ctrl-k").expect("keystroke"), cx);
+        window.dispatch_keystroke(
+            gpui_kit::Keystroke::parse(&platform_key("k")).expect("keystroke"),
+            cx,
+        );
         assert!(window.has_active_dialog(cx));
+    });
+}
+
+#[gpui_kit::test]
+async fn a_chat_script_waits_for_the_user_and_can_be_declined(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.update(cx, |view, _, cx| {
+        let mut reply = crate::domain::llm::Reply::default();
+        reply
+            .line(
+                crate::domain::llm::Provider::OpenAi,
+                r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"{\"sql\":\"delete from t\"}"}}]}}]}"#,
+            )
+            .unwrap();
+        view.chat.auto_run = true;
+        view.chat.current.connection_id = STAGING.to_string();
+        view.receive_reply(Ok(reply), cx);
+        let state = |view: &AppView| view.chat.current.open_queries()[0].state.clone();
+        // A script that writes never runs on its own.
+        assert_eq!(state(view), crate::domain::chat::State::Waiting);
+        view.decline_chat_query("a", cx);
+        assert_eq!(state(view), crate::domain::chat::State::Declined);
+        assert!(view.chat.streaming.is_none());
     });
 }

@@ -3,6 +3,7 @@
 //! commands returned (`{ ok, … }`), so the UI logic that consumes those replies
 //! stays unchanged.
 
+use crate::backend::db::Driver;
 use crate::backend::db::{ConnectionConfig, QueryOutput};
 use crate::backend::drivers::Conn;
 use crate::backend::native_ops::ActiveQueryRegistry;
@@ -95,14 +96,18 @@ pub async fn connection_test(config: ConnectionConfig) -> Value {
     }
 }
 
+fn stored_config(backend: &Backend, id: &str) -> Option<ConnectionConfig> {
+    let connections = backend.store.get("connections");
+    let item = connections
+        .as_array()?
+        .iter()
+        .find(|item| item["id"].as_str() == Some(id))?;
+    serde_json::from_value(item.clone()).ok()
+}
+
 /// Opens a session for a stored profile and makes it the active connection.
 pub async fn connection_connect(backend: &Backend, id: &str) -> Value {
-    let connections = backend.store.get("connections");
-    let config = connections
-        .as_array()
-        .and_then(|items| items.iter().find(|item| item["id"].as_str() == Some(id)))
-        .and_then(|item| serde_json::from_value::<ConnectionConfig>(item.clone()).ok());
-    let Some(config) = config else {
+    let Some(config) = stored_config(backend, id) else {
         return fail("Connection profile not found");
     };
 
@@ -181,6 +186,28 @@ pub async fn query_run(backend: &Backend, connection_id: &str, sql: &str) -> Val
     };
     let start = Instant::now();
     match conn.run_query(sql).await {
+        Ok(out) => ok_query(out, start.elapsed().as_millis()),
+        Err(error) => fail(error),
+    }
+}
+
+/// [`query_run`] for a script nobody has reviewed: the database refuses writes.
+pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let mut conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    if conn.driver() == Driver::Postgres {
+        let Some(config) = stored_config(backend, connection_id) else {
+            return fail("Connection profile not found");
+        };
+        conn = match Conn::open(&config).await {
+            Ok(own) => Arc::new(own),
+            Err(error) => return fail(error),
+        };
+    }
+    let start = Instant::now();
+    match conn.run_read_only(sql).await {
         Ok(out) => ok_query(out, start.elapsed().as_millis()),
         Err(error) => fail(error),
     }

@@ -103,6 +103,52 @@ impl Conn {
         }
     }
 
+    /// Runs a script inside a transaction that the database itself keeps from
+    /// writing, then rolls it back.
+    ///
+    /// A PostgreSQL client is shared by every tab, so call this on a session
+    /// opened for it alone: see [`crate::backend::service::query_read_only`].
+    pub async fn run_read_only(&self, sql: &str) -> Result<QueryOutput, String> {
+        match &self.inner {
+            ConnKind::Postgres(client) => {
+                client
+                    .batch_execute("BEGIN READ ONLY")
+                    .await
+                    .map_err(driver_error)?;
+                let result = run_pg(client, sql).await;
+                let _ = client.batch_execute("ROLLBACK").await;
+                result
+            }
+            ConnKind::MySql(client) => {
+                let mut guard = client.lock().await;
+                guard
+                    .query_drop("START TRANSACTION READ ONLY")
+                    .await
+                    .map_err(driver_error)?;
+                let result = run_mysql_locked(&mut guard, sql).await;
+                let _ = guard.query_drop("ROLLBACK").await;
+                result
+            }
+            ConnKind::DuckDb(conn) => {
+                let (conn, sql) = (conn.clone(), sql.to_string());
+                tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(driver_error)?;
+                    guard
+                        .execute_batch("BEGIN TRANSACTION READ ONLY")
+                        .map_err(driver_error)?;
+                    let result = run_duckdb(&guard, &sql);
+                    let _ = guard.execute_batch("ROLLBACK");
+                    result
+                })
+                .await
+                .map_err(driver_error)?
+            }
+            ConnKind::Mongo(_) | ConnKind::Redis(_) => {
+                Err("Read-only runs need a SQL connection".to_string())
+            }
+        }
+    }
+
     pub async fn transaction(&self, statements: &[String]) -> Result<Vec<u64>, String> {
         match &self.inner {
             ConnKind::Postgres(client) => pg_transaction(client, statements).await,

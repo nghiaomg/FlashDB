@@ -2704,6 +2704,7 @@ dependencies = [
  "percent-encoding",
  "postgres-native-tls",
  "redis",
+ "reqwest",
  "russh",
  "rust_xlsxwriter",
  "rustls",

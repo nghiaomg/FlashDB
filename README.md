@@ -12,6 +12,21 @@ Tauri runtime.
 
 ---
 
+## Two modes
+
+**Chat** (the default): ask in plain words. The model proposes SQL as cards you
+run or decline, and the results appear in the conversation. Set it up under
+*AI model settings* with an Anthropic key, or any OpenAI-compatible server
+(OpenAI, OpenRouter, Ollama, …). SQL connections only.
+
+- Table and column names are sent to the model. Result rows are not, unless you
+  turn on *AI sees results*.
+- *Auto-run reads* is off by default. When on, read-only scripts run without
+  asking, inside a read-only transaction that the database enforces.
+- The API key and the conversations are saved in the settings file in plain text.
+
+**Classic**: the explorer, query tabs and table grids described below.
+
 ## Features
 
 - **Connection profiles** grouped by environment (prod, staging, dev, local,

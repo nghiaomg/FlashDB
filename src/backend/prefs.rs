@@ -3,6 +3,8 @@
 //! read and written through the JSON [`Store`].
 
 use crate::backend::store::Store;
+use crate::domain::chat::Conversation;
+use crate::domain::llm::Config;
 use crate::domain::profile::Profile;
 use crate::domain::workspace::{
     ColorScheme, DEFAULT_SIDEBAR_HEIGHT, DEFAULT_SIDEBAR_WIDTH, DeleteHistoryEntry, HISTORY_LIMIT,
@@ -165,4 +167,28 @@ pub fn sidebar_height(store: &Store) -> u32 {
 
 pub fn set_sidebar_height(store: &Store, height: u32) {
     save(store, "preferences.sidebarHeight", &height);
+}
+
+pub fn llm(store: &Store) -> Config {
+    load_or_default(store, "preferences.llm")
+}
+
+pub fn set_llm(store: &Store, config: &Config) {
+    save(store, "preferences.llm", config);
+}
+
+pub fn chats(store: &Store) -> Vec<Conversation> {
+    load_or_default(store, "chats")
+}
+
+pub fn set_chats(store: &Store, chats: &[Conversation]) {
+    save(store, "chats", &chats);
+}
+
+pub fn flag(store: &Store, key: &str) -> bool {
+    load_or_default(store, key)
+}
+
+pub fn set_flag(store: &Store, key: &str, on: bool) {
+    save(store, key, &on);
 }

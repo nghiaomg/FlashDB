@@ -3,6 +3,7 @@
 //! Nothing in here touches the GPU or a live database session.
 
 pub mod benchmark;
+pub mod chat;
 pub mod connection_url;
 pub mod data_diff;
 pub mod data_profile;
@@ -11,6 +12,7 @@ pub mod er_diagram;
 pub mod export;
 pub mod format;
 pub mod import_formats;
+pub mod llm;
 pub mod palette;
 pub mod pg_types;
 pub mod plan_analyzer;
