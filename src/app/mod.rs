@@ -1,0 +1,685 @@
+//! Application shell: the root view that owns the backend, the saved
+//! connections, the open tabs and the status line, and lays out the window.
+//! Each feature lives in its own submodule as an `impl AppView` block.
+
+mod add_row;
+mod connection_form;
+mod csv_import;
+mod diagnostics;
+mod explorer;
+mod filter_builder;
+mod grid;
+mod history;
+mod query_tab;
+mod rename;
+mod sidebar;
+mod snippets;
+mod table_tab;
+#[cfg(test)]
+mod tests;
+
+use crate::backend::db::Driver;
+use crate::backend::prefs;
+use crate::backend::service::{self, Backend};
+use crate::backend::store::Store;
+use crate::domain::profile::Profile;
+use crate::domain::workspace::{ColorScheme, Snippet};
+use crate::i18n::{self, Language};
+use diagnostics::DiagnosticsTab;
+use explorer::Explorer;
+use gpui_kit::base::Disableable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use query_tab::QueryTab;
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use table_tab::TableTab;
+
+actions!(flashpostgre, [NewQuery, RunQuery, CloseTab]);
+
+/// Key bindings for the window-level actions.
+pub fn bind_keys(cx: &mut App) {
+    // GPUI's `secondary-` alias needs the operating system at parse time, which
+    // `KeyBinding::new` does not have, so spell out the platform modifier.
+    let (new_query, run_query, close_tab) = if cfg!(target_os = "macos") {
+        ("cmd-t", "cmd-enter", "cmd-w")
+    } else {
+        ("ctrl-t", "ctrl-enter", "ctrl-w")
+    };
+    cx.bind_keys([
+        KeyBinding::new(new_query, NewQuery, Some("FlashPostgre")),
+        KeyBinding::new(run_query, RunQuery, Some("FlashPostgre")),
+        KeyBinding::new(close_tab, CloseTab, Some("FlashPostgre")),
+    ]);
+}
+
+/// The tokio runtime that runs the database drivers. GPUI's own executor
+/// drives the UI; database futures are blocked on this runtime from a
+/// background thread so a slow query never stalls rendering.
+pub fn backend_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("start the database runtime")
+    })
+}
+
+/// Runs a backend call off the UI thread and hands its result to `apply` on
+/// the entity's context once it completes.
+pub fn run_backend<E, T, Fut, Make, Apply>(
+    cx: &mut Context<E>,
+    backend: Arc<Backend>,
+    make: Make,
+    apply: Apply,
+) where
+    E: 'static,
+    T: Send + 'static,
+    Fut: Future<Output = T> + Send + 'static,
+    Make: FnOnce(Arc<Backend>) -> Fut + Send + 'static,
+    Apply: FnOnce(&mut E, T, &mut Context<E>) + 'static,
+{
+    cx.spawn(async move |this, cx| {
+        let value = cx
+            .background_executor()
+            .spawn(async move { backend_runtime().block_on(make(backend)) })
+            .await;
+        let _ = this.update(cx, |this, cx| apply(this, value, cx));
+    })
+    .detach();
+}
+
+/// Where the settings file lives: the same folder the Tauri build used.
+fn settings_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("dev.flashpostgre.app")
+        .join("flashpostgre.json")
+}
+
+pub enum TabBody {
+    Query(QueryTab),
+    Table(TableTab),
+    Diagnostics(DiagnosticsTab),
+}
+
+pub struct Tab {
+    pub id: u64,
+    pub title: SharedString,
+    pub body: TabBody,
+}
+
+pub struct AppView {
+    pub backend: Arc<Backend>,
+    pub profiles: Vec<Profile>,
+    pub connected: BTreeSet<String>,
+    pub active_connection: Option<String>,
+    pub scheme: ColorScheme,
+    pub language: Language,
+    pub explorer: Explorer,
+    pub snippets: Vec<Snippet>,
+    pub show_snippets: bool,
+    pub tabs: Vec<Tab>,
+    pub active_tab: Option<u64>,
+    pub next_tab_id: u64,
+    pub status: SharedString,
+    filter: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AppView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_store(Store::open(settings_path()), window, cx)
+    }
+
+    /// Builds the window over a given settings file.
+    pub fn with_store(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let backend = Arc::new(Backend::new(store));
+        let language = prefs::language(&backend.store);
+        i18n::set_language(language);
+        let scheme = prefs::theme(&backend.store);
+        if scheme == ColorScheme::Dark {
+            Theme::change(ThemeMode::Dark, Some(window), cx);
+        }
+        let profiles = prefs::connections(&backend.store);
+        let snippets = prefs::snippets(&backend.store);
+
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::t("connectionList.filterPlaceholder"))
+        });
+        let filter_events = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+
+        Self {
+            backend,
+            profiles,
+            connected: BTreeSet::new(),
+            active_connection: None,
+            scheme,
+            language,
+            explorer: Explorer::default(),
+            snippets,
+            show_snippets: false,
+            tabs: Vec::new(),
+            active_tab: None,
+            next_tab_id: 1,
+            status: i18n::t("statusbar.disconnected").into(),
+            filter,
+            _subscriptions: vec![filter_events],
+        }
+    }
+
+    pub fn set_status(&mut self, text: impl Into<SharedString>) {
+        self.status = text.into();
+    }
+
+    /// Reply error text, translated when the backend sent a known sentence.
+    pub fn reply_error(reply: &Value) -> String {
+        let message = reply["error"].as_str().unwrap_or("");
+        i18n::translate_error(message)
+    }
+
+    pub fn filter_text(&self, cx: &App) -> String {
+        self.filter
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase()
+            .to_string()
+    }
+
+    pub fn save_profiles(&self) {
+        prefs::set_connections(&self.backend.store, &self.profiles);
+    }
+
+    /// Adds a profile, or replaces the one with the same id, then persists.
+    pub fn upsert_profile(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        match self
+            .profiles
+            .iter()
+            .position(|item| item.config.id == profile.config.id)
+        {
+            Some(index) => self.profiles[index] = profile,
+            None => self.profiles.push(profile),
+        }
+        self.save_profiles();
+        cx.notify();
+    }
+
+    pub fn delete_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.connected.contains(id) {
+            self.disconnect(id.to_string(), cx);
+        }
+        self.profiles.retain(|item| item.config.id != id);
+        self.save_profiles();
+        cx.notify();
+    }
+
+    pub fn profile(&self, id: &str) -> Option<&Profile> {
+        self.profiles.iter().find(|item| item.config.id == id)
+    }
+
+    pub fn connect(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(name) = self.profile(&id).map(|p| p.config.name.clone()) else {
+            return;
+        };
+        self.set_status(format!("{} {name}…", i18n::t("connectionList.connecting")));
+        cx.notify();
+        let target = id.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::connection_connect(&backend, &target).await },
+            move |this, reply, cx| {
+                if reply["ok"].as_bool() == Some(true) {
+                    this.connected.insert(id.clone());
+                    this.active_connection = Some(id.clone());
+                    this.follow_active_connection(cx);
+                    let version = reply["serverVersion"].as_str().unwrap_or("").to_string();
+                    this.set_status(format!("{name} · {version}"));
+                    this.load_schemas(id, cx);
+                } else {
+                    let message = Self::reply_error(&reply);
+                    this.set_status(format!(
+                        "{}: {message}",
+                        i18n::t("connectionList.connectionFailed")
+                    ));
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn disconnect(&mut self, id: String, cx: &mut Context<Self>) {
+        let target = id.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::connection_disconnect(&backend, &target).await },
+            move |this, _, cx| {
+                this.connected.remove(&id);
+                if this.active_connection.as_deref() == Some(id.as_str()) {
+                    this.active_connection = None;
+                    this.explorer = Explorer::default();
+                }
+                this.follow_active_connection(cx);
+                this.set_status(i18n::t("statusbar.disconnected"));
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn toggle_snippets(&mut self, cx: &mut Context<Self>) {
+        self.show_snippets = !self.show_snippets;
+        cx.notify();
+    }
+
+    pub fn toggle_scheme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scheme = self.scheme.toggled();
+        let mode = match self.scheme {
+            ColorScheme::Light => ThemeMode::Light,
+            ColorScheme::Dark => ThemeMode::Dark,
+        };
+        Theme::change(mode, Some(window), cx);
+        prefs::set_theme(&self.backend.store, self.scheme);
+        cx.notify();
+    }
+
+    pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
+        self.language = match self.language {
+            Language::English => Language::Vietnamese,
+            Language::Vietnamese => Language::English,
+        };
+        i18n::set_language(self.language);
+        prefs::set_language(&self.backend.store, self.language);
+        cx.notify();
+    }
+
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    pub fn activate_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.active_tab = Some(id);
+        cx.notify();
+    }
+
+    pub fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.tabs.retain(|tab| tab.id != id);
+        if self.active_tab == Some(id) {
+            self.active_tab = self.tabs.last().map(|tab| tab.id);
+        }
+        cx.notify();
+    }
+
+    /// Opens a new query tab on the active connection, seeded with `sql`.
+    pub fn new_query_tab(
+        &mut self,
+        sql: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection_id) = self.active_connection.clone() else {
+            self.set_status(i18n::t("messages.noActiveConnection"));
+            cx.notify();
+            return;
+        };
+        self.new_query_tab_on(connection_id, sql, window, cx);
+    }
+
+    /// Opens a new query tab on a given connection, whichever one is active.
+    ///
+    /// SQL generated from a table tab, a dialog or a history entry must open
+    /// here with the connection it was generated for: the active connection
+    /// may have changed since, and Run would then hit the wrong database.
+    pub fn new_query_tab_on(
+        &mut self,
+        connection_id: String,
+        sql: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let number = self
+            .tabs
+            .iter()
+            .filter(|tab| matches!(tab.body, TabBody::Query(_)))
+            .count()
+            + 1;
+        let id = self.next_id();
+        let title = i18n::tv("tabs.queryTitle", &[("n", number.to_string())]);
+        let driver = self.table_driver(&connection_id);
+        let body = QueryTab::new(connection_id, driver, sql, window, cx);
+        self.tabs.push(Tab {
+            id,
+            title: title.into(),
+            body: TabBody::Query(body),
+        });
+        self.active_tab = Some(id);
+        cx.notify();
+    }
+
+    /// Opens the data preview of a table (or reuses its open tab).
+    pub fn open_table(
+        &mut self,
+        schema: String,
+        table: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection_id) = self.active_connection.clone() else {
+            return;
+        };
+        let existing = self.tabs.iter().find_map(|tab| match &tab.body {
+            TabBody::Table(view)
+                if view.schema == schema
+                    && view.table == table
+                    && view.connection_id == connection_id =>
+            {
+                Some(tab.id)
+            }
+            _ => None,
+        });
+        if let Some(id) = existing {
+            self.active_tab = Some(id);
+            cx.notify();
+            return;
+        }
+        let id = self.next_id();
+        let driver = self.table_driver(&connection_id);
+        let body = TableTab::new(id, connection_id, schema, table.clone(), driver, window, cx);
+        self.tabs.push(Tab {
+            id,
+            title: table.into(),
+            body: TabBody::Table(body),
+        });
+        self.active_tab = Some(id);
+        self.load_table(id, cx);
+        cx.notify();
+    }
+
+    /// Writes text to a file the user picks in the native save dialog.
+    pub fn save_text_file(&mut self, suggested: &str, content: String, cx: &mut Context<Self>) {
+        let directory = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picked = cx.prompt_for_new_path(&directory, Some(suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = picked.await {
+                let result = std::fs::write(&path, content.as_bytes());
+                let _ = this.update(cx, |this, cx| {
+                    let message = match result {
+                        Ok(()) => format!("{} {}", i18n::t("result.copied"), path.display()),
+                        Err(error) => error.to_string(),
+                    };
+                    this.set_status(message);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn run_active_query(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.active_tab else {
+            return;
+        };
+        let sql = match self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| &tab.body)
+        {
+            Some(TabBody::Query(query)) => query.editor_text(cx),
+            _ => return,
+        };
+        self.run_query(id, sql, false, cx);
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = cx.theme().primary;
+        let is_dark = self.scheme == ColorScheme::Dark;
+        h_flex()
+            .h(px(40.))
+            .flex_shrink_0()
+            .px_3()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().title_bar)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent)
+                    .child("FlashPostgre"),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("toolbar-snippets")
+                    .ghost()
+                    .small()
+                    .label(i18n::t("titlebar.snippets"))
+                    .tooltip(i18n::t("titlebar.toggleSnippets"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx))),
+            )
+            .child(
+                Button::new("toolbar-language")
+                    .ghost()
+                    .small()
+                    .label(if self.language == Language::English {
+                        "VI"
+                    } else {
+                        "EN"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
+            )
+            .child(
+                Button::new("toolbar-theme")
+                    .ghost()
+                    .small()
+                    .label(if is_dark {
+                        i18n::t("titlebar.switchToLight")
+                    } else {
+                        i18n::t("titlebar.switchToDark")
+                    })
+                    .tooltip(i18n::t("titlebar.toggleTheme"))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_scheme(window, cx))),
+            )
+    }
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_connection = self.active_connection.is_some();
+        h_flex()
+            .h(px(34.))
+            .flex_shrink_0()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .overflow_x_hidden()
+            .children(self.tabs.iter().map(|tab| {
+                let id = tab.id;
+                let active = self.active_tab == Some(id);
+                h_flex()
+                    .id(("tab", id))
+                    .h(px(28.))
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(active, |this| this.bg(cx.theme().secondary))
+                    .child(div().child(tab.title.clone()))
+                    .child(
+                        Button::new(("close-tab", id))
+                            .ghost()
+                            .xsmall()
+                            .label("×")
+                            .tooltip(i18n::t("tabs.closeTab"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(id, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(id, cx)))
+            }))
+            .child(
+                Button::new("new-query")
+                    .ghost()
+                    .xsmall()
+                    .label("+")
+                    .tooltip(i18n::t("tabs.newQuery"))
+                    .disabled(!has_connection)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_query_tab(None, window, cx)),
+                    ),
+            )
+    }
+
+    fn render_main(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.active_tab;
+        let body = match active.and_then(|id| self.tabs.iter().position(|tab| tab.id == id)) {
+            Some(index) => {
+                let id = self.tabs[index].id;
+                match &self.tabs[index].body {
+                    TabBody::Query(query) => query.render(id, cx).into_any_element(),
+                    TabBody::Table(table) => table.render(id, cx).into_any_element(),
+                    TabBody::Diagnostics(diag) => {
+                        let is_postgres = diag.connection_id.as_deref().is_some_and(|connection| {
+                            self.table_driver(connection) == Driver::Postgres
+                        });
+                        diag.render(id, is_postgres, cx)
+                    }
+                }
+            }
+            None => self.render_empty_state(cx).into_any_element(),
+        };
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(self.render_tab_bar(cx))
+            .child(div().flex_1().min_h_0().min_w_0().child(body))
+    }
+
+    fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (title, description) = if self.active_connection.is_none() {
+            (
+                i18n::t("empty.noConnectionTitle"),
+                i18n::t("empty.noConnectionDescription"),
+            )
+        } else {
+            (i18n::t("empty.pickTitle"), i18n::t("empty.pickDescription"))
+        };
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .p_8()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .max_w(px(420.))
+                    .text_center()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(description),
+            )
+    }
+
+    /// Names the connection the visible tab runs against, which can differ from
+    /// the one active in the sidebar. Without a tab it names the active one.
+    fn connection_label(&self) -> String {
+        let disconnected = i18n::t("statusbar.disconnected");
+        let Some(profile) = self
+            .active_tab
+            .and_then(|id| self.tab_connection(id))
+            .or_else(|| self.active_connection.clone())
+            .and_then(|id| self.profile(&id))
+        else {
+            return disconnected;
+        };
+        let label = format!("{} · {}", profile.config.name, profile.env_name());
+        if self.connected.contains(&profile.config.id) {
+            label
+        } else {
+            format!("{label} · {disconnected}")
+        }
+    }
+
+    fn render_statusbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let connection = self.connection_label();
+        h_flex()
+            .h(px(24.))
+            .flex_shrink_0()
+            .px_3()
+            .gap_3()
+            .items_center()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(self.status.clone()),
+            )
+            .child(div().whitespace_nowrap().child(connection))
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .key_context("FlashPostgre")
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .text_sm()
+            .on_action(
+                cx.listener(|this, _: &NewQuery, window, cx| this.new_query_tab(None, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &RunQuery, _, cx| this.run_active_query(cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
+                if let Some(id) = this.active_tab {
+                    this.close_tab(id, cx);
+                }
+            }))
+            .child(self.render_toolbar(cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_sidebar(cx))
+                    .child(self.render_main(cx)),
+            )
+            .child(self.render_statusbar(cx))
+    }
+}
+
+/// Accent colour `0xRRGGBB` parsed from a profile's `#rrggbb` value.
+pub fn parse_hex_color(value: &str) -> u32 {
+    let digits = value.trim().trim_start_matches('#');
+    u32::from_str_radix(digits, 16).unwrap_or(0x8b8d98)
+}

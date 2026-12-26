@@ -1,0 +1,13 @@
+//! Pure application logic shared by the UI: SQL dialects, safe SQL builders,
+//! value formatting, connection-string parsers, profiles and workspace records.
+//! Nothing in here touches the GPU or a live database session.
+
+pub mod connection_url;
+pub mod dialect;
+pub mod export;
+pub mod format;
+pub mod pg_types;
+pub mod profile;
+pub mod sql_builders;
+pub mod sql_format;
+pub mod workspace;
