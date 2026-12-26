@@ -16,7 +16,7 @@ Nguồn: `origin/develop` (`40ca878`), điểm rẽ nhánh `accbf93`. Đọc mã
 
 ## 2. Thay đổi trên giao diện đã có
 
-- [ ] Hộp thoại kết nối: trường SSH và TLS
+- [x] Hộp thoại kết nối: trường SSH và TLS
 - [ ] Cây sidebar (`SidebarTree`), thanh tab, thanh tiêu đề
 - [ ] Trình soạn thảo: gợi ý SQL (`sqlAutocomplete`), QueryGuard/safe mode, tham số (`queryGuard`), hủy truy vấn
 - [ ] Bảng dữ liệu: che dữ liệu nhạy cảm, thống kê kết quả, ô phức tạp (`RichCellDrawer`)

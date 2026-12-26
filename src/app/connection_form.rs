@@ -4,6 +4,7 @@
 use super::{AppView, run_backend};
 use crate::backend::db::{ConnectionConfig, Driver, SslSetting};
 use crate::backend::service::{self, Backend};
+use crate::backend::types::SshTunnelSettings;
 use crate::domain::connection_url::{format_connection_url, url_to_profile};
 use crate::domain::dialect::driver_label;
 use crate::domain::profile::{Environment, Profile, new_profile_id};
@@ -11,6 +12,7 @@ use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::sync::Arc;
 
@@ -27,27 +29,47 @@ enum SslChoice {
     Off,
     Prefer,
     Require,
+    VerifyCa,
+    VerifyFull,
 }
 
 impl SslChoice {
-    fn setting(self) -> Option<SslSetting> {
+    /// The `sslMode` value stored with the profile; empty when TLS is off.
+    fn mode(self) -> &'static str {
         match self {
-            SslChoice::Off => None,
-            SslChoice::Prefer => Some(SslSetting::Mode("prefer".to_string())),
-            SslChoice::Require => Some(SslSetting::Mode("require".to_string())),
+            SslChoice::Off => "",
+            SslChoice::Prefer => "prefer",
+            SslChoice::Require => "require",
+            SslChoice::VerifyCa => "verify-ca",
+            SslChoice::VerifyFull => "verify-full",
         }
     }
 
-    fn from_setting(setting: &Option<SslSetting>) -> SslChoice {
-        match setting {
-            None => SslChoice::Off,
-            Some(SslSetting::Bool(false)) => SslChoice::Off,
-            Some(SslSetting::Bool(true)) => SslChoice::Prefer,
-            Some(SslSetting::Mode(mode)) => match mode.to_ascii_lowercase().as_str() {
-                "require" => SslChoice::Require,
-                "prefer" => SslChoice::Prefer,
-                _ => SslChoice::Off,
+    fn from_mode(mode: &str) -> SslChoice {
+        match mode.to_ascii_lowercase().as_str() {
+            "prefer" => SslChoice::Prefer,
+            "require" => SslChoice::Require,
+            "verify-ca" => SslChoice::VerifyCa,
+            "verify-full" => SslChoice::VerifyFull,
+            _ => SslChoice::Off,
+        }
+    }
+
+    /// Writes both TLS fields, so a stale `sslMode` cannot turn TLS back on.
+    fn apply(self, config: &mut ConnectionConfig) {
+        config.ssl = (self != SslChoice::Off).then(|| SslSetting::Mode(self.mode().to_string()));
+        config.ssl_mode = self.mode().to_string();
+    }
+
+    fn from_config(config: &ConnectionConfig) -> SslChoice {
+        match SslChoice::from_mode(&config.ssl_mode) {
+            SslChoice::Off => match &config.ssl {
+                None => SslChoice::Off,
+                Some(SslSetting::Bool(enabled)) if *enabled => SslChoice::Prefer,
+                Some(SslSetting::Bool(_)) => SslChoice::Off,
+                Some(SslSetting::Mode(mode)) => SslChoice::from_mode(mode),
             },
+            choice => choice,
         }
     }
 }
@@ -60,6 +82,8 @@ pub struct ConnectionForm {
     env: Environment,
     ssl: SslChoice,
     url_mode: bool,
+    ssh_enabled: bool,
+    ssh_key_auth: bool,
     testing: bool,
     message: Option<(bool, SharedString)>,
     name: Entity<InputState>,
@@ -69,6 +93,15 @@ pub struct ConnectionForm {
     user: Entity<InputState>,
     password: Entity<InputState>,
     url: Entity<InputState>,
+    ssh_host: Entity<InputState>,
+    ssh_port: Entity<InputState>,
+    ssh_user: Entity<InputState>,
+    ssh_password: Entity<InputState>,
+    ssh_key_path: Entity<InputState>,
+    ssh_passphrase: Entity<InputState>,
+    ca_cert: Entity<InputState>,
+    client_cert: Entity<InputState>,
+    client_key: Entity<InputState>,
 }
 
 fn text_input(
@@ -111,8 +144,10 @@ impl ConnectionForm {
             backend,
             driver: config.driver,
             env: base.env,
-            ssl: SslChoice::from_setting(&config.ssl),
+            ssl: SslChoice::from_config(&config),
             url_mode: false,
+            ssh_enabled: config.ssh_enabled,
+            ssh_key_auth: uses_key(&config),
             testing: false,
             message: None,
             name: text_input(&config.name, false, window, cx),
@@ -122,6 +157,15 @@ impl ConnectionForm {
             user: text_input(&config.user, false, window, cx),
             password: text_input(&config.password, true, window, cx),
             url: text_input(&format_connection_url(&config, false), false, window, cx),
+            ssh_host: text_input(&config.ssh_host, false, window, cx),
+            ssh_port: text_input(&config.ssh_port.to_string(), false, window, cx),
+            ssh_user: text_input(&config.ssh_user, false, window, cx),
+            ssh_password: text_input(&config.ssh_password, true, window, cx),
+            ssh_key_path: text_input(&config.ssh_private_key_path, false, window, cx),
+            ssh_passphrase: text_input(&config.ssh_passphrase, true, window, cx),
+            ca_cert: text_input(&config.ca_cert_path, false, window, cx),
+            client_cert: text_input(&config.client_cert_path, false, window, cx),
+            client_key: text_input(&config.client_key_path, false, window, cx),
             base,
         }
     }
@@ -140,9 +184,18 @@ impl ConnectionForm {
             let url = self.read(&self.url, cx);
             let import =
                 url_to_profile(&url, Some(&self.base)).map_err(|error| url_error_text(&error))?;
-            import.profile
+            let mut profile = import.profile;
+            // The URL decides whether TLS is on; keep a stricter stored mode only while it is.
+            if !profile
+                .config
+                .ssl
+                .as_ref()
+                .is_some_and(SslSetting::is_enabled)
+            {
+                profile.config.ssl_mode.clear();
+            }
+            profile
         } else {
-            let mut profile = self.base.clone();
             let port_text = self.read(&self.port, cx);
             let port: u16 = if port_text.is_empty() {
                 self.driver.default_port()
@@ -151,19 +204,37 @@ impl ConnectionForm {
                     .parse()
                     .map_err(|_| i18n::t("connectionDialog.portInvalid"))?
             };
-            profile.config.driver = self.driver;
-            profile.config.host = self.read(&self.host, cx);
-            profile.config.port = port;
-            profile.config.database = self.read(&self.database, cx);
-            profile.config.user = self.read(&self.user, cx);
-            profile.config.password = self.password.read(cx).value().to_string();
-            profile.config.ssl = self.ssl.setting();
-            profile
+            self.form_profile(port, cx)
         };
         profile.config.id = self.base.config.id.clone();
         profile.config.name = name;
         profile.env = self.env;
         Ok(profile)
+    }
+
+    fn form_profile(&self, port: u16, cx: &App) -> Profile {
+        let secret = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        let mut profile = self.base.clone();
+        let config = &mut profile.config;
+        config.driver = self.driver;
+        config.host = self.read(&self.host, cx);
+        config.port = port;
+        config.database = self.read(&self.database, cx);
+        config.user = self.read(&self.user, cx);
+        config.password = secret(&self.password);
+        self.ssl.apply(config);
+        config.ssh_enabled = self.ssh_enabled && self.driver != Driver::DuckDb;
+        config.ssh_host = self.read(&self.ssh_host, cx);
+        config.ssh_port = self.read(&self.ssh_port, cx).parse().unwrap_or(22);
+        config.ssh_user = self.read(&self.ssh_user, cx);
+        config.ssh_auth_method = if self.ssh_key_auth { "key" } else { "password" }.to_string();
+        config.ssh_password = secret(&self.ssh_password);
+        config.ssh_private_key_path = self.read(&self.ssh_key_path, cx);
+        config.ssh_passphrase = secret(&self.ssh_passphrase);
+        config.ca_cert_path = self.read(&self.ca_cert, cx);
+        config.client_cert_path = self.read(&self.client_cert, cx);
+        config.client_key_path = self.read(&self.client_key, cx);
+        profile
     }
 
     fn set_driver(&mut self, driver: Driver, window: &mut Window, cx: &mut Context<Self>) {
@@ -198,18 +269,13 @@ impl ConnectionForm {
                 Err(error) => self.message = Some((false, error.into())),
             }
         } else {
-            let profile = self.base.clone();
-            let mut draft = profile;
-            draft.config.driver = self.driver;
-            draft.config.ssl = self.ssl.setting();
-            draft.config.host = self.read(&self.host, cx);
-            draft.config.port = self
+            let port = self
                 .read(&self.port, cx)
                 .parse()
                 .unwrap_or(self.driver.default_port());
-            draft.config.database = self.read(&self.database, cx);
-            draft.config.user = self.read(&self.user, cx);
-            draft.config.password = self.password.read(cx).value().to_string();
+            let draft = self.form_profile(port, cx);
+            // The URL has no room for SSH or certificate fields: keep them in the base.
+            self.base = draft.clone();
             let url = format_connection_url(&draft.config, false);
             self.url
                 .update(cx, |input, cx| input.set_value(url, window, cx));
@@ -222,7 +288,9 @@ impl ConnectionForm {
     fn load_profile(&mut self, profile: &Profile, window: &mut Window, cx: &mut Context<Self>) {
         let config = &profile.config;
         self.driver = config.driver;
-        self.ssl = SslChoice::from_setting(&config.ssl);
+        self.ssl = SslChoice::from_config(config);
+        self.ssh_enabled = config.ssh_enabled;
+        self.ssh_key_auth = uses_key(config);
         self.env = profile.env;
         self.base = profile.clone();
         let fields = [
@@ -232,6 +300,15 @@ impl ConnectionForm {
             (&self.database, config.database.clone()),
             (&self.user, config.user.clone()),
             (&self.password, config.password.clone()),
+            (&self.ssh_host, config.ssh_host.clone()),
+            (&self.ssh_port, config.ssh_port.to_string()),
+            (&self.ssh_user, config.ssh_user.clone()),
+            (&self.ssh_password, config.ssh_password.clone()),
+            (&self.ssh_key_path, config.ssh_private_key_path.clone()),
+            (&self.ssh_passphrase, config.ssh_passphrase.clone()),
+            (&self.ca_cert, config.ca_cert_path.clone()),
+            (&self.client_cert, config.client_cert_path.clone()),
+            (&self.client_key, config.client_key_path.clone()),
         ];
         for (input, value) in fields {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
@@ -328,6 +405,10 @@ impl ConnectionForm {
     }
 }
 
+fn uses_key(config: &ConnectionConfig) -> bool {
+    SshTunnelSettings::from_config(config).uses_private_key()
+}
+
 fn url_error_text(error: &crate::domain::connection_url::UrlParseError) -> String {
     use crate::domain::connection_url::UrlErrorCode;
     match error.code {
@@ -403,6 +484,11 @@ impl Render for ConnectionForm {
                 (SslChoice::Off, i18n::t("connectionDialog.sslDisabled")),
                 (SslChoice::Prefer, i18n::t("connectionDialog.sslPrefer")),
                 (SslChoice::Require, i18n::t("connectionDialog.sslRequire")),
+                (SslChoice::VerifyCa, i18n::t("connectionDialog.sslVerifyCa")),
+                (
+                    SslChoice::VerifyFull,
+                    i18n::t("connectionDialog.sslVerifyFull"),
+                ),
             ]
             .into_iter()
             .enumerate()
@@ -419,6 +505,94 @@ impl Render for ConnectionForm {
                 )
             }),
         );
+
+        let certificates = (self.ssl != SslChoice::Off).then(|| {
+            v_flex()
+                .gap_2()
+                .child(self.field_row(i18n::t("connectionDialog.caCert"), &self.ca_cert, cx))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(self.field_row(
+                            i18n::t("connectionDialog.clientCert"),
+                            &self.client_cert,
+                            cx,
+                        ))
+                        .child(self.field_row(
+                            i18n::t("connectionDialog.clientKey"),
+                            &self.client_key,
+                            cx,
+                        )),
+                )
+        });
+
+        let ssh_toggle = self.choice_button(
+            70,
+            i18n::t("connectionDialog.sshTunnel"),
+            self.ssh_enabled,
+            |this, _, cx| {
+                this.ssh_enabled = !this.ssh_enabled;
+                cx.notify();
+            },
+            cx,
+        );
+        let ssh_fields = self.ssh_enabled.then(|| {
+            let auth_row = h_flex().gap_1().children(
+                [
+                    (false, "connectionDialog.password"),
+                    (true, "connectionDialog.sshKey"),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(index, (key_auth, label))| {
+                    self.choice_button(
+                        71 + index,
+                        i18n::t(label),
+                        self.ssh_key_auth == key_auth,
+                        move |this, _, cx| {
+                            this.ssh_key_auth = key_auth;
+                            cx.notify();
+                        },
+                        cx,
+                    )
+                }),
+            );
+            let secrets = if self.ssh_key_auth {
+                h_flex()
+                    .gap_2()
+                    .child(self.field_row(
+                        i18n::t("connectionDialog.sshKeyPath"),
+                        &self.ssh_key_path,
+                        cx,
+                    ))
+                    .child(self.field_row(
+                        i18n::t("connectionDialog.sshPassphrase"),
+                        &self.ssh_passphrase,
+                        cx,
+                    ))
+            } else {
+                h_flex().child(self.field_row(
+                    i18n::t("connectionDialog.password"),
+                    &self.ssh_password,
+                    cx,
+                ))
+            };
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(self.field_row(i18n::t("connectionDialog.host"), &self.ssh_host, cx))
+                        .child(div().w(px(120.)).child(self.field_row(
+                            i18n::t("connectionDialog.port"),
+                            &self.ssh_port,
+                            cx,
+                        ))),
+                )
+                .child(self.field_row(i18n::t("connectionDialog.user"), &self.ssh_user, cx))
+                .child(auth_row)
+                .child(secrets)
+        });
 
         let body = if self.url_mode {
             let ignored: Vec<String> = url_to_profile(&self.read(&self.url, cx), Some(&self.base))
@@ -479,6 +653,10 @@ impl Render for ConnectionForm {
                         )
                         .child(ssl_row),
                 )
+                .children(certificates)
+                .when(self.driver != Driver::DuckDb, |body| {
+                    body.child(h_flex().child(ssh_toggle)).children(ssh_fields)
+                })
                 .into_any_element()
         };
 
@@ -554,5 +732,78 @@ impl AppView {
                 .width(px(640.))
                 .child(form.clone())
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ConnectionForm, SslChoice};
+    use crate::backend::db::{ConnectionConfig, SslSetting};
+    use crate::backend::service::Backend;
+    use crate::backend::store::Store;
+    use crate::domain::profile::Profile;
+    use gpui_kit::{AppContext as _, TestAppContext, WeakEntity, WindowOptions};
+    use std::sync::Arc;
+
+    #[gpui_kit::test]
+    async fn ssh_and_tls_settings_survive_editing_and_url_mode(cx: &mut TestAppContext) {
+        let directory =
+            std::env::temp_dir().join(format!("flashdb-form-test-{}", std::process::id()));
+        let store = Store::open(directory.join("flashdb.json")).expect("test store");
+        let existing = Profile {
+            config: ConnectionConfig {
+                id: "c1".to_string(),
+                name: "behind bastion".to_string(),
+                ssl: Some(SslSetting::Mode("verify-ca".to_string())),
+                ssl_mode: "verify-ca".to_string(),
+                ca_cert_path: "/certs/ca.pem".to_string(),
+                ssh_enabled: true,
+                ssh_host: "bastion".to_string(),
+                ssh_port: 2222,
+                ssh_user: "jump".to_string(),
+                ssh_auth_method: "key".to_string(),
+                ssh_private_key_path: "/keys/id".to_string(),
+                ssh_passphrase: " keep spaces ".to_string(),
+                ..ConnectionConfig::default()
+            },
+            ..Profile::default()
+        };
+        let expected = existing.config.clone();
+        let backend = Arc::new(Backend::new(store));
+        let opened = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    ConnectionForm::new(
+                        WeakEntity::new_invalid(),
+                        backend,
+                        Some(existing),
+                        window,
+                        cx,
+                    )
+                })
+            })
+        });
+        let (window, form) = opened.await.expect("open the test window");
+
+        cx.update_window(window, |_, window, cx| {
+            form.update(cx, |form, cx| {
+                assert_eq!(form.collect(cx).expect("form").config, expected);
+
+                form.toggle_url_mode(window, cx);
+                let saved = form.collect(cx).expect("url").config;
+                assert!(saved.ssh_enabled);
+                assert_eq!(saved.ssh_passphrase, expected.ssh_passphrase);
+                assert_eq!(saved.ca_cert_path, expected.ca_cert_path);
+
+                form.toggle_url_mode(window, cx);
+                form.ssl = SslChoice::Off;
+                let off = form.collect(cx).expect("form").config;
+                assert_eq!(off.ssl, None);
+                assert_eq!(off.ssl_mode, "");
+            });
+        })
+        .expect("the test window is open");
+        let _ = std::fs::remove_dir_all(directory);
     }
 }
