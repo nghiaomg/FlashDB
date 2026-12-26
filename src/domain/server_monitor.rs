@@ -179,3 +179,52 @@ mod tests {
         assert_eq!(kill_command(Driver::DuckDb, "1", false), None);
     }
 }
+
+/// Needs a PostgreSQL server: set `FLASHDB_TEST_PG` to its host (password
+/// `test`, database `shop`) and run with `--ignored`.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use crate::backend::db::ConnectionConfig;
+    use crate::backend::drivers::Conn;
+
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server"]
+    async fn lists_a_blocked_session_and_ends_it() {
+        let config = ConnectionConfig {
+            host: std::env::var("FLASHDB_TEST_PG").expect("FLASHDB_TEST_PG"),
+            user: "postgres".to_string(),
+            password: "test".to_string(),
+            database: "shop".to_string(),
+            ..ConnectionConfig::default()
+        };
+        let open = || async { Conn::open(&config).await.expect("connect") };
+        let (holder, waiter, monitor) = (open().await, open().await, open().await);
+        holder
+            .run_query("SELECT pg_advisory_lock(4242)")
+            .await
+            .expect("lock");
+        let blocked =
+            tokio::spawn(async move { waiter.run_query("SELECT pg_advisory_lock(4242)").await });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        let sql = activity_query(Driver::Postgres).expect("query");
+        let out = monitor.run_query(sql).await.expect("activity");
+        let rows: Vec<_> = out
+            .rows
+            .iter()
+            .filter_map(|row| serde_json::to_value(row).ok()?.as_object().cloned())
+            .collect();
+        let sessions = parse_sessions(Driver::Postgres, &rows);
+        let waiting = sessions
+            .iter()
+            .find(|session| !session.blocked_by.is_empty())
+            .expect("a blocked session");
+        assert!(sessions.iter().any(|s| s.id == waiting.blocked_by[0]));
+        assert!(waiting.command.contains("pg_advisory_lock"));
+
+        let kill = kill_command(Driver::Postgres, &waiting.id, false).expect("command");
+        monitor.run_query(&kill).await.expect("cancel");
+        assert!(blocked.await.expect("join").is_err());
+    }
+}
