@@ -323,3 +323,28 @@ async fn status_bar_names_the_connection_of_the_visible_tab(cx: &mut TestAppCont
     assert_ne!(after_disconnect, on_table, "a lost connection is marked");
     assert!(without_tabs.starts_with(PRODUCTION), "{without_tabs}");
 }
+
+/// The palette and the monitor open dialogs and start background loads; none
+/// of that may panic, and a palette action must reach the app.
+#[gpui_kit::test]
+async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.update(cx, |view, window, cx| {
+        view.active_connection = Some(STAGING.to_string());
+        view.open_palette(window, cx);
+    });
+    app.in_window(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        assert!(window.has_active_dialog(cx));
+        window.close_dialog(cx);
+    });
+    app.update(cx, |view, window, cx| {
+        view.run_palette_action(super::palette::PaletteAction::NewQuery, window, cx);
+        assert_eq!(view.tabs.len(), 1);
+        view.open_server_monitor(window, cx);
+    });
+    app.in_window(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        assert!(window.has_active_dialog(cx));
+    });
+}

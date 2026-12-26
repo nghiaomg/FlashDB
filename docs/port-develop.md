@@ -27,12 +27,12 @@ Nguồn: `origin/develop` (`40ca878`), điểm rẽ nhánh `accbf93`. Đọc mã
 
 Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao diện vào `src/app/`.
 
-- [ ] Command palette và lưu trạng thái workspace
+- [ ] Command palette (xong, Ctrl/Cmd+K) và lưu trạng thái workspace
 - [ ] Lịch sử truy vấn nâng cao, bảng log (che bí mật trong log)
 - [ ] Nhập dữ liệu CSV/TSV/JSON; đọc và ghi XLSX
 - [ ] So sánh dữ liệu và schema; phân tích tác động migration
 - [ ] Sơ đồ ER
-- [ ] Giám sát server, sức khỏe lưu trữ PostgreSQL
+- [ ] Giám sát server (xong), sức khỏe lưu trữ PostgreSQL
 - [ ] Sao lưu/khôi phục và kiểm tra sức khỏe bản sao lưu
 - [ ] Công cụ quản trị PostgreSQL (designer, advanced suite)
 - [ ] MongoDB: công cụ kiểu Compass, sửa tài liệu BSON, biểu đồ EXPLAIN, NoSQL builder

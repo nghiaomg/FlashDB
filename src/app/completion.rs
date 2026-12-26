@@ -20,7 +20,7 @@ use std::rc::Rc;
 pub struct SchemaCache {
     pub schema: Schema,
     /// Which schema each table was found in, for loading its columns.
-    locations: Vec<(String, String)>,
+    pub locations: Vec<(String, String)>,
     requested_columns: HashSet<String>,
 }
 

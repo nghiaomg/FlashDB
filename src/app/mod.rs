@@ -11,10 +11,12 @@ mod explorer;
 mod filter_builder;
 mod grid;
 mod history;
+mod palette;
 mod plan_view;
 mod query_guard;
 mod query_tab;
 mod rename;
+mod server_monitor;
 mod sidebar;
 mod snippets;
 mod table_tab;
@@ -45,21 +47,22 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use table_tab::TableTab;
 
-actions!(flashdb, [NewQuery, RunQuery, CloseTab]);
+actions!(flashdb, [NewQuery, RunQuery, CloseTab, OpenPalette]);
 
 /// Key bindings for the window-level actions.
 pub fn bind_keys(cx: &mut App) {
     // GPUI's `secondary-` alias needs the operating system at parse time, which
     // `KeyBinding::new` does not have, so spell out the platform modifier.
-    let (new_query, run_query, close_tab) = if cfg!(target_os = "macos") {
-        ("cmd-t", "cmd-enter", "cmd-w")
+    let (new_query, run_query, close_tab, palette) = if cfg!(target_os = "macos") {
+        ("cmd-t", "cmd-enter", "cmd-w", "cmd-k")
     } else {
-        ("ctrl-t", "ctrl-enter", "ctrl-w")
+        ("ctrl-t", "ctrl-enter", "ctrl-w", "ctrl-k")
     };
     cx.bind_keys([
         KeyBinding::new(new_query, NewQuery, Some("FlashDB")),
         KeyBinding::new(run_query, RunQuery, Some("FlashDB")),
         KeyBinding::new(close_tab, CloseTab, Some("FlashDB")),
+        KeyBinding::new(palette, OpenPalette, Some("FlashDB")),
     ]);
 }
 
@@ -699,6 +702,9 @@ impl Render for AppView {
             )
             .on_action(
                 cx.listener(|this, _: &RunQuery, window, cx| this.run_active_query(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
                 if let Some(id) = this.active_tab {
