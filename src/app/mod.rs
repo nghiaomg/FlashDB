@@ -15,6 +15,7 @@ mod grid;
 mod history;
 mod palette;
 mod plan_view;
+mod profile_dialog;
 mod query_guard;
 mod query_tab;
 mod rename;

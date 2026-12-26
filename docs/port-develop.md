@@ -39,7 +39,7 @@ Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao 
 - [ ] Thao tác nâng cao MongoDB/MySQL/Redis
 - [ ] Visual query builder, join chéo cơ sở dữ liệu
 - [ ] Sinh dữ liệu mẫu, lint schema (xong phần lint)
-- [ ] Biểu đồ kết quả, profile dữ liệu, benchmark truy vấn
+- [ ] Biểu đồ kết quả; profile dữ liệu, benchmark truy vấn (xong)
 - [ ] Chạy trên nhiều môi trường và audit
 - [ ] Tự động hóa vận hành (tác vụ định kỳ, cảnh báo), giả lập `psql`/`mongosh`
 - [ ] AI copilot (gọi LLM; chỉ gửi metadata schema)

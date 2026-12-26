@@ -2,8 +2,10 @@
 //! value formatting, connection-string parsers, profiles and workspace records.
 //! Nothing in here touches the GPU or a live database session.
 
+pub mod benchmark;
 pub mod connection_url;
 pub mod data_diff;
+pub mod data_profile;
 pub mod dialect;
 pub mod er_diagram;
 pub mod export;

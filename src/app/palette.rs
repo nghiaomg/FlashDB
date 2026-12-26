@@ -21,6 +21,7 @@ pub enum PaletteAction {
     ErDiagram,
     SchemaLint,
     Backup,
+    Profile,
     Connect(String),
     OpenTable(String, String),
 }
@@ -128,6 +129,7 @@ impl AppView {
             command(PaletteAction::ErDiagram, "er.title", &workspace),
             command(PaletteAction::SchemaLint, "lint.title", &workspace),
             command(PaletteAction::Backup, "backup.title", &workspace),
+            command(PaletteAction::Profile, "profile.title", &workspace),
             command(
                 PaletteAction::ToggleTheme,
                 "commandPalette.toggleTheme",
@@ -210,6 +212,7 @@ impl AppView {
             PaletteAction::ErDiagram => self.open_er_diagram(window, cx),
             PaletteAction::SchemaLint => self.open_schema_lint(window, cx),
             PaletteAction::Backup => self.open_backup(window, cx),
+            PaletteAction::Profile => self.open_profile(window, cx),
             PaletteAction::Connect(id) => self.connect(id, cx),
             PaletteAction::OpenTable(schema, table) => self.open_table(schema, table, window, cx),
         }
