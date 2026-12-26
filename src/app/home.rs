@@ -76,7 +76,21 @@ impl AppView {
                         .items_center()
                         .gap_4()
                         .child(heading(profile.config.name.clone(), subtitle, cx))
-                        .child(new_query),
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                // MongoDB and Redis have no grid of tools.
+                                .children((!driver.is_sql()).then(|| {
+                                    Button::new("home-backup")
+                                        .outline()
+                                        .icon(ui::icon(IconName::HardDrive))
+                                        .label(i18n::t("backup.title"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_backup(window, cx)
+                                        }))
+                                }))
+                                .child(new_query),
+                        ),
                 )
                 .children(self.render_tools(driver, cx))
                 // Two columns of one width and one height.

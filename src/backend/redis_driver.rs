@@ -8,8 +8,23 @@ use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 
 const MAX_SCAN_KEYS: usize = 2000;
+const MAX_DUMP_KEYS: usize = 100_000;
 const SCAN_BATCH: usize = 500;
 const MAX_PREVIEW_ITEMS: i64 = 1000;
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).ok())
+        .collect()
+}
 
 /// Redact credential-bearing text before it crosses the IPC boundary.
 fn driver_error<E: std::fmt::Display>(error: E) -> String {
@@ -339,6 +354,87 @@ impl RedisSession {
         }
 
         Ok(rows_output(rows, key_type.to_ascii_uppercase()))
+    }
+
+    /// Every key of the database as the server serialises it (`DUMP`), with
+    /// the time it has left.
+    pub async fn dump(&self) -> Result<Vec<Value>, String> {
+        let mut guard = self.conn.lock().await;
+        select_db(&mut guard, self.default_db).await?;
+        let mut keys = BTreeSet::new();
+        let mut cursor = 0u64;
+        loop {
+            let (next, batch): (u64, Vec<Vec<u8>>) = cmd("SCAN")
+                .arg(cursor)
+                .arg("COUNT")
+                .arg(SCAN_BATCH)
+                .query_async(&mut *guard)
+                .await
+                .map_err(driver_error)?;
+            keys.extend(batch);
+            if keys.len() > MAX_DUMP_KEYS {
+                return Err(format!(
+                    "more than {MAX_DUMP_KEYS} keys; use an RDB snapshot"
+                ));
+            }
+            cursor = next;
+            if cursor == 0 {
+                break;
+            }
+        }
+        let mut objects = Vec::new();
+        for key in keys {
+            let ttl: i64 = cmd("PTTL")
+                .arg(&key)
+                .query_async(&mut *guard)
+                .await
+                .map_err(driver_error)?;
+            let dump: Option<Vec<u8>> = cmd("DUMP")
+                .arg(&key)
+                .query_async(&mut *guard)
+                .await
+                .map_err(driver_error)?;
+            // A key can expire between the scan and the read.
+            let Some(dump) = dump else {
+                continue;
+            };
+            objects.push(serde_json::json!({
+                "name": String::from_utf8_lossy(&key),
+                "key": to_hex(&key),
+                "ttl": ttl.max(0),
+                "dump": to_hex(&dump),
+            }));
+        }
+        Ok(objects)
+    }
+
+    /// Writes the keys of [`RedisSession::dump`] back. Returns how many were
+    /// written and how many already existed and were left alone.
+    pub async fn restore(&self, objects: &[Value], replace: bool) -> Result<(u64, u64), String> {
+        let mut guard = self.conn.lock().await;
+        select_db(&mut guard, self.default_db).await?;
+        let (mut written, mut skipped) = (0, 0);
+        for object in objects {
+            let bytes = |field: &str| {
+                from_hex(object[field].as_str().unwrap_or_default())
+                    .ok_or_else(|| "The backup holds a damaged key".to_string())
+            };
+            let mut request = cmd("RESTORE");
+            request
+                .arg(bytes("key")?)
+                .arg(object["ttl"].as_u64().unwrap_or(0))
+                .arg(bytes("dump")?);
+            if replace {
+                request.arg("REPLACE");
+            }
+            let reply: Result<(), redis::RedisError> = request.query_async(&mut *guard).await;
+            match reply {
+                Ok(()) => written += 1,
+                Err(error) if error.code() == Some("BUSYKEY") => skipped += 1,
+                Err(error) => return Err(driver_error(error)),
+            }
+        }
+        Ok((written, skipped))
     }
 
     pub async fn run_query(&self, text: &str) -> Result<QueryOutput, String> {

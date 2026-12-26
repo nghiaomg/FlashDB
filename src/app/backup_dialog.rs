@@ -4,7 +4,8 @@
 use super::{AppView, run_backend};
 use crate::backend::backup::{self, Mode, Options};
 use crate::backend::db::{ConnectionConfig, Driver};
-use crate::backend::service::Backend;
+use crate::backend::service::{self, Backend};
+use crate::domain::backup_file::{self, Problem};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -12,6 +13,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -20,8 +22,20 @@ enum Pending {
     Script {
         statements: Vec<String>,
         drops: bool,
+        /// What the check of the file found.
+        warnings: Vec<Problem>,
+        verified: bool,
     },
     Dump(String),
+    /// A MongoDB or Redis backup.
+    Objects {
+        objects: Vec<Value>,
+        items: usize,
+    },
+}
+
+fn nosql(driver: Driver) -> bool {
+    matches!(driver, Driver::MongoDb | Driver::Redis)
 }
 
 struct BackupForm {
@@ -84,6 +98,34 @@ impl BackupForm {
         );
     }
 
+    fn export_json(&mut self, cx: &mut Context<Self>) {
+        self.start(cx);
+        let config = self.config.clone();
+        let file = format!("{}.json", config.name);
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { backup::export_json(&backend, &config).await },
+            move |this: &mut Self, result, cx| match result {
+                Ok(backup) => {
+                    let summary = i18n::tv(
+                        "backup.contents",
+                        &[
+                            ("objects", backup.tables.to_string()),
+                            ("items", backup.rows.to_string()),
+                        ],
+                    );
+                    let json = backup.sql.into_bytes();
+                    let _ = this
+                        .app
+                        .update(cx, |app, cx| app.save_file(&file, json, cx));
+                    this.finish(Ok(summary), cx);
+                }
+                Err(error) => this.finish(Err(error), cx),
+            },
+        );
+    }
+
     fn export_dump(&mut self, cx: &mut Context<Self>) {
         let picked =
             cx.prompt_for_new_path(&directory(), Some(&format!("{}.dump", self.config.name)));
@@ -139,9 +181,42 @@ impl BackupForm {
             self.pending = Some((name, Pending::Dump(path)));
         } else {
             match std::fs::read_to_string(&path) {
+                Ok(text) if nosql(self.config.driver) => {
+                    match backup::open_json(self.config.driver, &text) {
+                        Ok(objects) => {
+                            let items = objects
+                                .iter()
+                                .map(|o| o["documents"].as_array().map_or(1, Vec::len))
+                                .sum();
+                            self.pending = Some((name, Pending::Objects { objects, items }));
+                        }
+                        Err(problem) => {
+                            self.failed = true;
+                            self.message = Some(i18n::t(problem.key()).into());
+                        }
+                    }
+                }
                 Ok(sql) => {
                     let (statements, drops) = backup::plan_restore(self.config.driver, &sql);
-                    self.pending = Some((name, Pending::Script { statements, drops }));
+                    let checksum = backup_file::verify_sql(&sql);
+                    let mut warnings = Vec::new();
+                    if checksum == Some(false) {
+                        warnings.push(Problem::Checksum);
+                    }
+                    if statements.is_empty() {
+                        warnings.push(Problem::Empty);
+                    } else if !backup_file::is_complete_sql(&sql) {
+                        warnings.push(Problem::Truncated);
+                    }
+                    self.pending = Some((
+                        name,
+                        Pending::Script {
+                            statements,
+                            drops,
+                            warnings,
+                            verified: checksum == Some(true),
+                        },
+                    ));
                 }
                 Err(error) => {
                     self.failed = true;
@@ -168,9 +243,32 @@ impl BackupForm {
                             .await
                             .map(|count| i18n::tp("diff.ran", count as f64, &[]))
                     }
-                    Pending::Dump(path) => backup::pg_restore(&config, &path, clean)
-                        .await
-                        .map(|()| i18n::t("backup.restored")),
+                    Pending::Objects { objects, .. } => {
+                        backup::restore_json(&backend, &config, &objects, clean)
+                            .await
+                            .map(|(written, skipped)| {
+                                i18n::tv(
+                                    "backup.restoredItems",
+                                    &[
+                                        ("written", written.to_string()),
+                                        ("skipped", skipped.to_string()),
+                                    ],
+                                )
+                            })
+                    }
+                    Pending::Dump(path) => {
+                        let start = std::time::Instant::now();
+                        let result = backup::pg_restore(&config, &path, clean).await;
+                        service::record(
+                            &backend,
+                            &config.id,
+                            "RESTORE with pg_restore",
+                            start,
+                            None,
+                            result.as_ref().err().map(String::as_str),
+                        );
+                        result.map(|()| i18n::t("backup.restored"))
+                    }
                 }
             },
             |this: &mut Self, result, cx| {
@@ -216,6 +314,26 @@ impl Render for BackupForm {
             .child(mode("backup-full", "backup.full", Mode::Full))
             .child(mode("backup-schema", "backup.schemaOnly", Mode::SchemaOnly))
             .child(mode("backup-data", "backup.dataOnly", Mode::DataOnly));
+        let export_nosql = nosql(self.config.driver).then(|| {
+            v_flex()
+                .gap_2()
+                .child(heading("backup.backup"))
+                .child(hint(if self.config.driver == Driver::Redis {
+                    "backup.redisHint"
+                } else {
+                    "backup.mongoHint"
+                }))
+                .child(
+                    h_flex().child(
+                        Button::new("backup-json")
+                            .primary()
+                            .small()
+                            .disabled(self.busy)
+                            .label(i18n::t("backup.saveJson"))
+                            .on_click(cx.listener(|this, _, _, cx| this.export_json(cx))),
+                    ),
+                )
+        });
         let export = v_flex()
             .gap_2()
             .child(heading("backup.backup"))
@@ -256,7 +374,12 @@ impl Render for BackupForm {
             );
         let chosen = self.pending.as_ref().map(|(name, pending)| {
             let detail = match pending {
-                Pending::Script { statements, drops } => {
+                Pending::Script {
+                    statements,
+                    drops,
+                    warnings,
+                    verified,
+                } => {
                     let count = i18n::tv(
                         "backup.statements",
                         &[("count", statements.len().to_string())],
@@ -264,6 +387,16 @@ impl Render for BackupForm {
                     let warning = drops.then(|| i18n::t("backup.drops"));
                     v_flex()
                         .child(div().child(count))
+                        .children(verified.then(|| {
+                            div()
+                                .text_color(cx.theme().success)
+                                .child(i18n::t("backup.verified"))
+                        }))
+                        .children(warnings.iter().map(|problem| {
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(i18n::t(problem.key()))
+                        }))
                         .children(
                             warning.map(|text| div().text_color(cx.theme().danger).child(text)),
                         )
@@ -271,6 +404,33 @@ impl Render for BackupForm {
                             view.child(div().child(i18n::t("backup.mysqlPartial")))
                         })
                 }
+                Pending::Objects { objects, items } => v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_color(cx.theme().success)
+                            .child(i18n::t("backup.verified")),
+                    )
+                    .child(i18n::tv(
+                        "backup.contents",
+                        &[
+                            ("objects", objects.len().to_string()),
+                            ("items", items.to_string()),
+                        ],
+                    ))
+                    .child(
+                        Checkbox::new("backup-overwrite")
+                            .checked(self.clean)
+                            .label(i18n::t(if self.config.driver == Driver::Redis {
+                                "backup.replaceKeys"
+                            } else {
+                                "backup.dropCollections"
+                            }))
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.clean = *checked;
+                                cx.notify();
+                            })),
+                    ),
                 Pending::Dump(_) => v_flex().child(
                     Checkbox::new("backup-clean")
                         .checked(self.clean)
@@ -303,7 +463,11 @@ impl Render for BackupForm {
         let restore = v_flex()
             .gap_2()
             .child(heading("backup.restore"))
-            .child(hint("backup.restoreHint"))
+            .child(hint(if nosql(self.config.driver) {
+                "backup.jsonHint"
+            } else {
+                "backup.restoreHint"
+            }))
             .child(
                 h_flex().child(
                     Button::new("backup-choose")
@@ -317,7 +481,10 @@ impl Render for BackupForm {
             .children(chosen);
         v_flex()
             .gap_4()
-            .child(export)
+            .child(match export_nosql {
+                Some(section) => section,
+                None => export,
+            })
             .child(div().h(px(1.)).bg(cx.theme().border))
             .child(restore)
             .children(self.message.clone().map(|message| {
@@ -341,11 +508,6 @@ impl AppView {
             cx.notify();
             return;
         };
-        if matches!(config.driver, Driver::MongoDb | Driver::Redis) {
-            self.set_status(i18n::t("backup.unsupported"));
-            cx.notify();
-            return;
-        }
         let app = cx.weak_entity();
         let form = cx.new(|_| BackupForm {
             app,

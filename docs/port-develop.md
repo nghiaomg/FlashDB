@@ -28,19 +28,19 @@ Nguồn: `origin/develop` (`40ca878`), điểm rẽ nhánh `accbf93`. Đọc mã
 Phần logic thuần trong `lib/*.ts` port vào `src/domain/` (kèm test), giao diện vào `src/app/`.
 
 - [ ] Command palette (xong, Ctrl/Cmd+K) và lưu trạng thái workspace
-- [ ] Lịch sử truy vấn: ghim, lọc lỗi, thời gian chạy (xong); bảng log (che bí mật trong log) chưa
+- [x] Lịch sử truy vấn: ghim, lọc lỗi, thời gian chạy; nhật ký hoạt động có che bí mật, lọc, tìm, xuất CSV/JSON
 - [x] Nhập dữ liệu CSV/TSV/JSON; đọc và ghi XLSX
-- [ ] So sánh dữ liệu và schema (xong, mở từ command palette); phân tích ảnh hưởng migration
+- [ ] So sánh dữ liệu và schema (xong, mở từ command palette); phân tích ảnh hưởng khi xóa bảng/cột (xong, PostgreSQL); chuyển bảng giữa hai loại cơ sở dữ liệu chưa
 - [x] Sơ đồ ER (đọc khóa ngoại thật)
 - [x] Giám sát server, sức khỏe bảng PostgreSQL (dung lượng, dòng chết, VACUUM/REINDEX)
-- [ ] Sao lưu/khôi phục (xong cho SQL, kèm pg_dump/pg_restore; chưa có MongoDB/Redis, định dạng JSON) và kiểm tra sức khỏe bản sao lưu
+- [x] Sao lưu/khôi phục: SQL (kèm pg_dump/pg_restore), MongoDB và Redis bằng tệp JSON, checksum và kiểm tra tệp trước khi khôi phục. Chưa: định dạng JSON/NDJSON cho SQL, chẩn đoán độ trễ kết nối
 - [x] Công cụ quản trị PostgreSQL: xem đối tượng và vai trò, form tạo bảng (kèm khóa ngoại) và chỉ mục, ALTER TABLE, tạo vai trò, GRANT/REVOKE
 - [x] MongoDB: công cụ kiểu Compass (tài liệu, cấu trúc theo mẫu, chỉ mục và số lần dùng, sửa/thêm/xóa bằng Extended JSON, biểu đồ EXPLAIN, aggregation builder), chỉ mục TTL/wildcard/sparse, quy tắc validation (collMod)
 - [ ] Thao tác nâng cao MongoDB/MySQL/Redis
 - [ ] Visual query builder (xong: nối, chọn cột, hàm gộp, lọc, sắp xếp); join chéo cơ sở dữ liệu chưa
 - [x] Sinh dữ liệu mẫu, lint schema
 - [x] Biểu đồ kết quả (cột, đường, vùng, tròn; chưa có scatter và thẻ KPI); profile dữ liệu, benchmark truy vấn
-- [ ] Chạy trên nhiều môi trường và so kết quả (xong); nhật ký audit chưa
+- [x] Chạy trên nhiều môi trường và so kết quả; mỗi lần chạy được ghi vào nhật ký
 - [ ] Tự động hóa vận hành (tác vụ định kỳ, cảnh báo), giả lập `psql`/`mongosh`
 - [ ] AI copilot (gọi LLM; chỉ gửi metadata schema)
 - [ ] Biến đổi dữ liệu bằng script (`scriptTransformer`). Cần chọn engine chạy biểu thức vì không còn JavaScript

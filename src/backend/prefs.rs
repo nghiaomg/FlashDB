@@ -3,6 +3,7 @@
 //! read and written through the JSON [`Store`].
 
 use crate::backend::store::Store;
+use crate::domain::activity::{self, Entry};
 use crate::domain::chat::Conversation;
 use crate::domain::llm::Config;
 use crate::domain::profile::Profile;
@@ -15,6 +16,7 @@ use crate::i18n::Language;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::Mutex;
 
 fn load<T: DeserializeOwned>(store: &Store, key: &str) -> Option<T> {
     serde_json::from_value(store.get(key)).ok()
@@ -78,6 +80,27 @@ pub fn delete_query_history(store: &Store, id: &str) {
     let mut history = query_history(store);
     history.retain(|entry| entry.id != id);
     save(store, "preferences.queryHistory", &history);
+}
+
+/// What was run, newest first.
+pub fn activity(store: &Store) -> Vec<Entry> {
+    load_or_default(store, "preferences.activityLog")
+}
+
+pub fn push_activity(store: &Store, entry: Entry) {
+    // Queries finish on several threads; the list is read and written whole.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _guard = WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut log = activity(store);
+    log.insert(0, entry);
+    log.truncate(activity::LIMIT);
+    save(store, "preferences.activityLog", &log);
+}
+
+pub fn clear_activity(store: &Store) {
+    save(store, "preferences.activityLog", &Vec::<Entry>::new());
 }
 
 pub fn snippets(store: &Store) -> Vec<Snippet> {

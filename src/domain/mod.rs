@@ -2,6 +2,8 @@
 //! value formatting, connection-string parsers, profiles and workspace records.
 //! Nothing in here touches the GPU or a live database session.
 
+pub mod activity;
+pub mod backup_file;
 pub mod benchmark;
 pub mod chart;
 pub mod chat;
@@ -12,6 +14,7 @@ pub mod dialect;
 pub mod er_diagram;
 pub mod export;
 pub mod format;
+pub mod impact;
 pub mod import_formats;
 pub mod llm;
 pub mod masking;

@@ -341,7 +341,9 @@ impl AddRowForm {
         run_backend(
             cx,
             backend,
-            move |backend| async move { service::query_run(&backend, &connection_id, &sql).await },
+            move |backend| async move {
+                service::query_run_logged(&backend, &connection_id, &sql).await
+            },
             move |this, reply, cx| {
                 this.loading = false;
                 if reply["ok"].as_bool() == Some(true) {

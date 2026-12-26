@@ -7,7 +7,10 @@ use crate::backend::db::Driver;
 use crate::backend::db::{ConnectionConfig, QueryOutput};
 use crate::backend::drivers::Conn;
 use crate::backend::native_ops::ActiveQueryRegistry;
+use crate::backend::prefs;
 use crate::backend::store::Store;
+use crate::domain::activity;
+use crate::domain::secrets::Secrets;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -224,11 +227,27 @@ pub async fn query_once_read_only(backend: &Backend, connection_id: &str, sql: &
         Err(error) => return fail(error),
     };
     let start = Instant::now();
-    match conn.run_read_only(sql).await {
+    let reply = match conn.run_read_only(sql).await {
         Ok(out) => ok_query(out, start.elapsed().as_millis()),
         Err(error) => fail(error),
-    }
+    };
+    record_reply(backend, connection_id, sql, start, &reply);
+    reply
 }
+
+const MONGO_CHANGES: [&str; 11] = [
+    "insert",
+    "update",
+    "delete",
+    "findAndModify",
+    "create",
+    "drop",
+    "createIndexes",
+    "dropIndexes",
+    "collMod",
+    "dropDatabase",
+    "renameCollection",
+];
 
 /// A MongoDB command; `documents` holds the reply in Extended JSON.
 pub async fn mongo_command(
@@ -241,10 +260,57 @@ pub async fn mongo_command(
         Ok(conn) => conn,
         Err(error) => return error,
     };
-    match conn.mongo_command(database, command).await {
+    let start = Instant::now();
+    // The command's name is its first key; only changes are worth a line.
+    let changes = command
+        .as_object()
+        .and_then(|map| map.keys().next())
+        .is_some_and(|name| MONGO_CHANGES.contains(&name.as_str()));
+    let text = changes.then(|| command.to_string());
+    let result = conn.mongo_command(database, command).await;
+    if let Some(text) = text {
+        let error = result.as_ref().err().map(String::as_str);
+        record(backend, connection_id, &text, start, None, error);
+    }
+    match result {
         Ok(documents) => json!({ "ok": true, "documents": documents }),
         Err(error) => fail(error),
     }
+}
+
+pub async fn dump(
+    backend: &Backend,
+    connection_id: &str,
+    database: &str,
+) -> Result<Vec<Value>, String> {
+    match active_connection(backend, connection_id).await {
+        Ok(conn) => conn.dump(database).await,
+        Err(error) => Err(error["error"].as_str().unwrap_or_default().to_string()),
+    }
+}
+
+pub async fn restore_dump(
+    backend: &Backend,
+    connection_id: &str,
+    database: &str,
+    objects: &[Value],
+    overwrite: bool,
+) -> Result<(u64, u64), String> {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return Err(error["error"].as_str().unwrap_or_default().to_string()),
+    };
+    let start = Instant::now();
+    let result = conn.restore_dump(database, objects, overwrite).await;
+    record(
+        backend,
+        connection_id,
+        &format!("RESTORE backup of {} objects", objects.len()),
+        start,
+        result.as_ref().ok().map(|(written, _)| *written),
+        result.as_ref().err().map(String::as_str),
+    );
+    result
 }
 
 pub async fn query_explain(backend: &Backend, connection_id: &str, sql: &str) -> Value {
@@ -267,14 +333,65 @@ pub async fn run_cancellable(
     sql: &str,
     explain: bool,
 ) -> Value {
-    with_cancellation(backend, key, async {
+    let start = Instant::now();
+    let reply = with_cancellation(backend, key, async {
         if explain {
             query_explain(backend, connection_id, sql).await
         } else {
             query_run(backend, connection_id, sql).await
         }
     })
-    .await
+    .await;
+    if !explain {
+        record_reply(backend, connection_id, sql, start, &reply);
+    }
+    reply
+}
+
+/// [`query_run`] for a statement a form wrote, which belongs in the log.
+pub async fn query_run_logged(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let start = Instant::now();
+    let reply = query_run(backend, connection_id, sql).await;
+    record_reply(backend, connection_id, sql, start, &reply);
+    reply
+}
+
+fn record_reply(backend: &Backend, id: &str, sql: &str, start: Instant, reply: &Value) {
+    let error =
+        (reply["ok"].as_bool() != Some(true)).then(|| reply["error"].as_str().unwrap_or_default());
+    let rows = reply["rowCount"].as_u64();
+    record(backend, id, sql, start, rows, error);
+}
+
+/// Adds one line to the activity log, with passwords masked.
+pub fn record(
+    backend: &Backend,
+    connection_id: &str,
+    statement: &str,
+    start: Instant,
+    rows: Option<u64>,
+    error: Option<&str>,
+) {
+    let profiles = prefs::connections(&backend.store);
+    let secrets = Secrets::collect(profiles.iter().map(|profile| &profile.config), "");
+    let connection = profiles
+        .iter()
+        .find(|profile| profile.config.id == connection_id)
+        .map(|profile| profile.config.name.clone())
+        .unwrap_or_default();
+    let statement = activity::sanitize(&secrets.redact(statement));
+    let error = error.map(|error| activity::sanitize_error(&secrets.redact(error), &statement));
+    prefs::push_activity(
+        &backend.store,
+        activity::Entry {
+            ts: chrono::Utc::now().timestamp_millis(),
+            connection,
+            statement,
+            duration_ms: start.elapsed().as_millis() as u64,
+            rows,
+            error,
+        },
+    );
 }
 
 pub async fn query_run_batch(
@@ -321,9 +438,18 @@ pub async fn query_transaction(
         Ok(conn) => conn,
         Err(error) => return error,
     };
+    let start = Instant::now();
+    let script = statements.join(";\n");
     match conn.transaction(statements).await {
-        Ok(affected_counts) => json!({ "ok": true, "affectedCounts": affected_counts }),
-        Err(error) => fail(error),
+        Ok(affected_counts) => {
+            let rows = affected_counts.iter().sum();
+            record(backend, connection_id, &script, start, Some(rows), None);
+            json!({ "ok": true, "affectedCounts": affected_counts })
+        }
+        Err(error) => {
+            record(backend, connection_id, &script, start, None, Some(&error));
+            fail(error)
+        }
     }
 }
 

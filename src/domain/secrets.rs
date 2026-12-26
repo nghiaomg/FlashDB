@@ -294,7 +294,7 @@ fn cut(text: &str, secret: &str) -> String {
     out
 }
 
-fn is_secret_name(name: &str) -> bool {
+pub(crate) fn is_secret_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
         "password",

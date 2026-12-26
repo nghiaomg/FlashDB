@@ -215,6 +215,29 @@ impl Conn {
         }
     }
 
+    /// The objects of a MongoDB database or a Redis database, for a backup.
+    pub async fn dump(&self, database: &str) -> Result<Vec<Value>, String> {
+        match &self.inner {
+            ConnKind::Mongo(session) => session.dump(database).await,
+            ConnKind::Redis(session) => session.dump().await,
+            _ => Err("This needs a MongoDB or Redis connection".to_string()),
+        }
+    }
+
+    /// Writes dumped objects back: (written, already there).
+    pub async fn restore_dump(
+        &self,
+        database: &str,
+        objects: &[Value],
+        overwrite: bool,
+    ) -> Result<(u64, u64), String> {
+        match &self.inner {
+            ConnKind::Mongo(session) => session.restore(database, objects, overwrite).await,
+            ConnKind::Redis(session) => session.restore(objects, overwrite).await,
+            _ => Err("This needs a MongoDB or Redis connection".to_string()),
+        }
+    }
+
     pub async fn explain(&self, sql: &str) -> Result<Value, String> {
         match self.driver() {
             Driver::MongoDb => Err("EXPLAIN is not available for MongoDB".to_string()),

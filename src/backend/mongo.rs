@@ -1,12 +1,15 @@
 use crate::backend::db::{self, ConnectionConfig, Field, QueryOutput};
 use crate::backend::types::TlsSettings;
 use mongodb::bson::{Bson, Document, doc, to_bson};
+use mongodb::error::ErrorKind;
 use mongodb::options::{ClientOptions, FindOptions};
+use mongodb::results::CollectionType;
 use mongodb::{Client, Database};
 use serde_json::{Map, Number, Value};
 use std::time::Duration;
 
 const MAX_CURSOR_DOCS: usize = 1000;
+const MAX_DUMP_DOCS: usize = 200_000;
 const SAMPLE_DOCS: i64 = 25;
 
 /// Redact credential-bearing text before it crosses the IPC boundary.
@@ -349,6 +352,146 @@ impl MongoSession {
             .into_iter()
             .map(|document| Bson::Document(document).into_relaxed_extjson())
             .collect())
+    }
+
+    /// Every collection of `database` with its options, indexes and documents,
+    /// in canonical Extended JSON so that each value keeps its BSON type.
+    pub async fn dump(&self, database: &str) -> Result<Vec<Value>, String> {
+        let db = self.client.database(database);
+        let mut collections = db.list_collections().await.map_err(driver_error)?;
+        let mut specs = Vec::new();
+        while collections.advance().await.map_err(driver_error)? {
+            let spec = collections.deserialize_current().map_err(driver_error)?;
+            let view = matches!(spec.collection_type, CollectionType::View);
+            if !view && !spec.name.starts_with("system.") {
+                specs.push(spec);
+            }
+        }
+        let canonical = |document: Document| Bson::Document(document).into_canonical_extjson();
+        let mut objects = Vec::new();
+        let mut total = 0;
+        for spec in specs {
+            let options = match to_bson(&spec.options).map_err(driver_error)? {
+                Bson::Document(options) => canonical(options),
+                _ => Value::Object(Map::new()),
+            };
+            let list = db
+                .run_command(doc! { "listIndexes": &spec.name })
+                .await
+                .map_err(driver_error)?;
+            let indexes: Vec<Value> = list
+                .get_document("cursor")
+                .and_then(|cursor| cursor.get_array("firstBatch"))
+                .into_iter()
+                .flatten()
+                .filter_map(Bson::as_document)
+                .filter(|index| index.get_str("name") != Ok("_id_"))
+                .map(|index| {
+                    let mut index = index.clone();
+                    index.remove("v");
+                    index.remove("ns");
+                    canonical(index)
+                })
+                .collect();
+            let mut cursor = db
+                .collection::<Document>(&spec.name)
+                .find(doc! {})
+                .await
+                .map_err(driver_error)?;
+            let mut documents = Vec::new();
+            while cursor.advance().await.map_err(driver_error)? {
+                total += 1;
+                if total > MAX_DUMP_DOCS {
+                    return Err(format!(
+                        "more than {MAX_DUMP_DOCS} documents; use mongodump"
+                    ));
+                }
+                let document = cursor.deserialize_current().map_err(driver_error)?;
+                documents.push(canonical(document));
+            }
+            objects.push(serde_json::json!({
+                "name": spec.name,
+                "options": options,
+                "indexes": indexes,
+                "documents": documents,
+            }));
+        }
+        Ok(objects)
+    }
+
+    /// Writes the collections of [`MongoSession::dump`] back. Returns how many
+    /// documents went in and how many were already there.
+    pub async fn restore(
+        &self,
+        database: &str,
+        objects: &[Value],
+        drop_first: bool,
+    ) -> Result<(u64, u64), String> {
+        let db = self.client.database(database);
+        let document = |value: &Value| match Bson::try_from(value.clone()) {
+            Ok(Bson::Document(document)) => Ok(document),
+            _ => Err("The backup holds something that is not a document".to_string()),
+        };
+        let (mut inserted, mut skipped) = (0, 0);
+        for object in objects {
+            let name = object["name"].as_str().unwrap_or_default();
+            if name.is_empty() || name.starts_with("system.") {
+                return Err(format!("invalid collection name: {name}"));
+            }
+            let collection = db.collection::<Document>(name);
+            if drop_first {
+                collection.drop().await.map_err(driver_error)?;
+            }
+            let exists = db
+                .list_collection_names()
+                .await
+                .map_err(driver_error)?
+                .iter()
+                .any(|existing| existing == name);
+            if !exists {
+                let mut create = doc! { "create": name };
+                create.extend(document(&object["options"])?);
+                db.run_command(create).await.map_err(driver_error)?;
+            }
+            let documents = object["documents"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(document)
+                .collect::<Result<Vec<_>, _>>()?;
+            for batch in documents.chunks(500) {
+                match collection.insert_many(batch).ordered(false).await {
+                    Ok(result) => inserted += result.inserted_ids.len() as u64,
+                    Err(error) => match error.kind.as_ref() {
+                        ErrorKind::InsertMany(failed)
+                            if failed
+                                .write_errors
+                                .iter()
+                                .flatten()
+                                .all(|e| e.code == 11000) =>
+                        {
+                            let duplicates =
+                                failed.write_errors.as_ref().map_or(0, Vec::len) as u64;
+                            skipped += duplicates;
+                            inserted += batch.len() as u64 - duplicates;
+                        }
+                        _ => return Err(driver_error(error)),
+                    },
+                }
+            }
+            let indexes = object["indexes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(document)
+                .collect::<Result<Vec<_>, _>>()?;
+            if !indexes.is_empty() {
+                db.run_command(doc! { "createIndexes": name, "indexes": indexes })
+                    .await
+                    .map_err(driver_error)?;
+            }
+        }
+        Ok((inserted, skipped))
     }
 
     pub async fn run_query(&self, text: &str) -> Result<QueryOutput, String> {

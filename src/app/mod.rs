@@ -2,6 +2,7 @@
 //! connections, the open tabs and the status line, and lays out the window.
 //! Each feature lives in its own submodule as an `impl AppView` block.
 
+mod activity_log;
 mod add_row;
 mod backup_dialog;
 mod builder;
@@ -20,6 +21,7 @@ mod filter_builder;
 mod grid;
 mod history;
 mod home;
+mod impact_form;
 mod mongo_tools;
 mod multi_env;
 mod palette;
@@ -617,6 +619,13 @@ impl AppView {
             .child(div().flex_1())
             .child(self.render_mode_switch(cx))
             .child(div().flex_1())
+            .child(
+                Button::new("toolbar-activity")
+                    .ghost()
+                    .small()
+                    .label(i18n::t("activity.title"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx))),
+            )
             .children((self.mode == Mode::Classic).then(|| {
                 Button::new("toolbar-snippets")
                     .ghost()

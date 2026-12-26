@@ -445,7 +445,7 @@ impl RoleForm {
         run_backend(
             cx,
             self.backend.clone(),
-            move |backend| async move { service::query_run(&backend, &connection, &sql).await },
+            move |backend| async move { service::query_run_logged(&backend, &connection, &sql).await },
             move |this: &mut Self, reply: Value, cx| {
                 this.busy = false;
                 if reply["ok"].as_bool() == Some(true) {

@@ -244,6 +244,7 @@ impl TableTab {
                 .when(postgres, |menu| {
                     let target = (connection.clone(), schema.clone(), table.clone());
                     let grant_target = target.clone();
+                    let impact_target = target.clone();
                     let (connection, schema, table) = target.clone();
                     menu.item(ui::menu_item(
                         &app,
@@ -251,6 +252,14 @@ impl TableTab {
                         move |this, window, cx| {
                             let (connection, schema, table) = target.clone();
                             this.open_alter_form(connection, schema, table, window, cx)
+                        },
+                    ))
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::t("impact.title"),
+                        move |this, window, cx| {
+                            let (connection, schema, table) = impact_target.clone();
+                            this.open_impact(connection, schema, table, window, cx)
                         },
                     ))
                     .item(ui::menu_item(

@@ -6,6 +6,7 @@ use crate::backend::db::{ConnectionConfig, Driver, split_sql_statements};
 use crate::backend::native_ops::{NativeCliRequest, run_native_db_cli};
 use crate::backend::service::{self, Backend};
 use crate::backend::snapshot::{self, TableInfo};
+use crate::domain::backup_file::{self, Problem};
 use crate::domain::dialect::{quote_ident, quote_qualified, string_literal};
 use crate::domain::sql_builders::value_to_sql_literal;
 use serde_json::{Map, Value};
@@ -485,10 +486,68 @@ pub async fn export(
     }
     let tables = dependency_order(tables);
     Ok(Backup {
-        sql: script(driver, options, &tables),
+        sql: backup_file::seal_sql(&script(driver, options, &tables)),
         tables: tables.len(),
         rows: tables.iter().map(|t| t.rows.len()).sum(),
     })
+}
+
+/// The engine name a JSON backup carries.
+fn engine(driver: Driver) -> &'static str {
+    match driver {
+        Driver::Redis => "redis",
+        _ => "mongodb",
+    }
+}
+
+fn database(config: &ConnectionConfig) -> Result<&str, String> {
+    if config.driver == Driver::MongoDb && config.database.is_empty() {
+        return Err("Set a database on the connection first".to_string());
+    }
+    Ok(&config.database)
+}
+
+/// A MongoDB or Redis database as a JSON file; `rows` counts documents or keys.
+pub async fn export_json(backend: &Backend, config: &ConnectionConfig) -> Result<Backup, String> {
+    let objects = service::dump(backend, &config.id, database(config)?).await?;
+    let (tables, rows) = match config.driver {
+        Driver::Redis => (objects.len(), objects.len()),
+        _ => (
+            objects.len(),
+            objects
+                .iter()
+                .filter_map(|o| o["documents"].as_array())
+                .map(Vec::len)
+                .sum(),
+        ),
+    };
+    let created = chrono::Utc::now().timestamp_millis();
+    Ok(Backup {
+        sql: backup_file::snapshot(engine(config.driver), &config.database, created, objects),
+        tables,
+        rows,
+    })
+}
+
+/// The objects of a JSON backup made from the same kind of database.
+pub fn open_json(driver: Driver, text: &str) -> Result<Vec<Value>, Problem> {
+    let (from, objects) = backup_file::open_snapshot(text)?;
+    if from != engine(driver) {
+        return Err(Problem::Engine);
+    }
+    if objects.is_empty() {
+        return Err(Problem::Empty);
+    }
+    Ok(objects)
+}
+
+pub async fn restore_json(
+    backend: &Backend,
+    config: &ConnectionConfig,
+    objects: &[Value],
+    overwrite: bool,
+) -> Result<(u64, u64), String> {
+    service::restore_dump(backend, &config.id, database(config)?, objects, overwrite).await
 }
 
 /// The statements of a backup file, and whether any of them drops something.
@@ -909,5 +968,87 @@ mod tests {
             assert!(rows.expect("probe").is_empty());
             run_all(&backend, "ro", &["DROP TABLE ro_probe"]).await;
         }
+    }
+
+    /// Set `FLASHDB_TEST_MONGO` and `FLASHDB_TEST_REDIS` to servers without
+    /// authentication.
+    #[tokio::test]
+    #[ignore = "needs MongoDB and Redis servers"]
+    async fn json_backups_restore_what_was_deleted() {
+        let server = |id: &str, driver, variable: &str, port, database: &str| ConnectionConfig {
+            id: id.to_string(),
+            driver,
+            host: std::env::var(variable).expect(variable),
+            port,
+            database: database.to_string(),
+            ..ConnectionConfig::default()
+        };
+
+        let config = server(
+            "mo",
+            Driver::MongoDb,
+            "FLASHDB_TEST_MONGO",
+            27017,
+            "flashdb_test",
+        );
+        let backend = connect("mongo", &config).await;
+        let run = |command: Value| service::mongo_command(&backend, "mo", "flashdb_test", command);
+        run(serde_json::json!({ "dropDatabase": 1 })).await;
+        for command in [
+            serde_json::json!({ "insert": "t", "documents": [
+                { "_id": 1, "big": { "$numberLong": "9007199254740993" },
+                  "at": { "$date": { "$numberLong": "86400000" } },
+                  "half": { "$numberDouble": "1.0" } }
+            ] }),
+            serde_json::json!({ "createIndexes": "t", "indexes": [
+                { "key": { "at": 1 }, "name": "at_1", "unique": true }
+            ] }),
+        ] {
+            let reply = run(command).await;
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
+        let before = service::dump(&backend, "mo", "flashdb_test").await.unwrap();
+        let file = export_json(&backend, &config).await.expect("backup").sql;
+        run(serde_json::json!({ "dropDatabase": 1 })).await;
+        let objects = open_json(Driver::MongoDb, &file).expect("readable");
+        assert_eq!(
+            restore_json(&backend, &config, &objects, false).await,
+            Ok((1, 0))
+        );
+        assert_eq!(
+            service::dump(&backend, "mo", "flashdb_test").await.unwrap(),
+            before
+        );
+        // A second restore leaves what is there.
+        assert_eq!(
+            restore_json(&backend, &config, &objects, false).await,
+            Ok((0, 1))
+        );
+        run(serde_json::json!({ "dropDatabase": 1 })).await;
+
+        let config = server("re", Driver::Redis, "FLASHDB_TEST_REDIS", 6379, "7");
+        let backend = connect("redis", &config).await;
+        run_all(
+            &backend,
+            "re",
+            &["FLUSHDB", "SET a hello", "HSET h f v", "EXPIRE h 1000"],
+        )
+        .await;
+        let file = export_json(&backend, &config).await.expect("backup").sql;
+        run_all(&backend, "re", &["FLUSHDB"]).await;
+        let objects = open_json(Driver::Redis, &file).expect("readable");
+        assert_eq!(open_json(Driver::MongoDb, &file), Err(Problem::Engine));
+        assert_eq!(
+            restore_json(&backend, &config, &objects, false).await,
+            Ok((2, 0))
+        );
+        assert_eq!(
+            restore_json(&backend, &config, &objects, false).await,
+            Ok((0, 2))
+        );
+        let value = service::query_run(&backend, "re", "HGET h f").await;
+        assert_eq!(value["ok"], true, "{value}");
+        assert!(value["rows"].to_string().contains('v'), "{value}");
+        run_all(&backend, "re", &["FLUSHDB"]).await;
     }
 }

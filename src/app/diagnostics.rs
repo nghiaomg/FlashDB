@@ -960,7 +960,7 @@ impl AppView {
             cx,
             self.backend.clone(),
             move |backend| async move {
-                let reply = service::query_run(&backend, &connection, &sql).await;
+                let reply = service::query_run_logged(&backend, &connection, &sql).await;
                 match succeeded(&reply) {
                     true => Ok(sql),
                     false => Err(failure(&reply, "diagnostics.failedData")),
