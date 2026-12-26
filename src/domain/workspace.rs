@@ -145,9 +145,60 @@ pub fn record_run(
     }
 }
 
+/// Tags typed as "a, b, #c": trimmed, without '#', no blanks or repeats.
+pub fn parse_tags(text: &str) -> Vec<String> {
+    let mut tags: Vec<String> = Vec::new();
+    for tag in text.split(',') {
+        let tag = tag.trim().trim_start_matches('#').trim();
+        if !tag.is_empty() && !tags.iter().any(|old| old.eq_ignore_ascii_case(tag)) {
+            tags.push(tag.to_string());
+        }
+    }
+    tags
+}
+
+/// Snippets matching `query` in name, SQL or tags, grouped by folder. Folders
+/// are in name order; snippets keep their stored order.
+pub fn group_snippets<'a>(snippets: &'a [Snippet], query: &str) -> Vec<(String, Vec<&'a Snippet>)> {
+    let query = query.trim().to_lowercase();
+    let hit = |text: &str| text.to_lowercase().contains(&query);
+    let mut groups: std::collections::BTreeMap<String, Vec<&Snippet>> = Default::default();
+    for snippet in snippets {
+        let tagged = snippet.tags.iter().flatten().any(|tag| hit(tag));
+        if tagged || hit(&snippet.name) || hit(&snippet.sql) {
+            groups
+                .entry(snippet.folder.clone())
+                .or_default()
+                .push(snippet);
+        }
+    }
+    groups.into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{QueryHistoryEntry, record_run};
+    use super::{QueryHistoryEntry, Snippet, group_snippets, parse_tags, record_run};
+
+    #[test]
+    fn snippets_group_by_folder_and_match_tags() {
+        let snippet = |name: &str, folder: &str, tags: &str| Snippet {
+            id: name.to_string(),
+            name: name.to_string(),
+            folder: folder.to_string(),
+            sql: "select 1".to_string(),
+            description: None,
+            tags: Some(parse_tags(tags)),
+            created_at: 0,
+            updated_at: 0,
+        };
+        assert_eq!(parse_tags(" #a, b,,A "), ["a", "b"]);
+        let list = [snippet("z", "Ops", "nightly"), snippet("a", "Billing", "")];
+        let all = group_snippets(&list, "");
+        assert_eq!([all[0].0.as_str(), all[1].0.as_str()], ["Billing", "Ops"]);
+        let found = group_snippets(&list, "NIGHT");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1[0].name, "z");
+    }
 
     #[test]
     fn pins_survive_reruns_and_trimming() {

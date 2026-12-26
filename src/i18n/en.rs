@@ -185,6 +185,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("history.failed", "Failed"),
     ("history.error", "error"),
     ("history.pin", "Pin"),
+    ("snippets.tags", "Tags, comma separated"),
     ("classic.export", "Export"),
     (
         "classic.runHint",

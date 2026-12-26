@@ -188,6 +188,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("history.failed", "Bị lỗi"),
     ("history.error", "lỗi"),
     ("history.pin", "Ghim"),
+    ("snippets.tags", "Tag, cách nhau bằng dấu phẩy"),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

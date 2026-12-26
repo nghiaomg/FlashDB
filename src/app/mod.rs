@@ -185,6 +185,9 @@ pub struct AppView {
     /// Table and column names per connection, for editor completion.
     schemas: std::collections::HashMap<String, completion::SharedSchema>,
     filter: Entity<InputState>,
+    snippet_search: Entity<InputState>,
+    /// Snippet folders the user has collapsed.
+    closed_folders: std::collections::HashSet<String>,
     /// Held while no input has focus, so that shortcuts still reach the window.
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -212,6 +215,13 @@ impl AppView {
 
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(i18n::t("connectionList.filterPlaceholder"))
+        });
+        let snippet_search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(i18n::t("common.searchPlaceholder")));
+        let search_events = cx.subscribe(&snippet_search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
         });
         let filter_events = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -252,8 +262,10 @@ impl AppView {
             schemas: Default::default(),
             status: i18n::t("statusbar.disconnected").into(),
             filter,
+            snippet_search,
+            closed_folders: Default::default(),
             focus,
-            _subscriptions: vec![filter_events, focus_lost, chat_events],
+            _subscriptions: vec![filter_events, search_events, focus_lost, chat_events],
         }
     }
 
