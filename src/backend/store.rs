@@ -264,7 +264,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
         }
-        assert_eq!(mode_of(&path), 0o644);
+        // Windows has no mode bits to loosen or tighten.
+        assert_eq!(mode_of(&path), if cfg!(unix) { 0o644 } else { 0o600 });
         let _store = Store::open(path.clone()).unwrap();
         assert_eq!(
             mode_of(&path),

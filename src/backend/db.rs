@@ -684,7 +684,8 @@ pub fn duckdb_target(database: &str) -> Result<DuckDbTarget, String> {
         return Err("invalid DuckDB path: NUL byte is not allowed".to_string());
     }
     let path = Path::new(trimmed);
-    if path.is_absolute() {
+    // On Windows `\dir\file` has a root but is not "absolute".
+    if path.is_absolute() || path.has_root() {
         return Err("invalid DuckDB path: absolute paths are not allowed".to_string());
     }
     if path
