@@ -11,8 +11,32 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_postgres::SimpleQueryMessage;
 
 /// All driver errors cross IPC; strip URI userinfo/passwords before returning.
-pub(crate) fn driver_error<E: std::fmt::Display>(error: E) -> String {
-    db::redact_credentials(&error.to_string())
+pub(crate) fn driver_error<E: std::fmt::Display + 'static>(error: E) -> String {
+    let text = match (&error as &dyn std::any::Any).downcast_ref::<tokio_postgres::Error>() {
+        Some(error) => postgres_error(error),
+        None => error.to_string(),
+    };
+    db::redact_credentials(&text)
+}
+
+/// `tokio_postgres` prints a server error as just "db error": take the message
+/// the server sent, or the cause of a client-side failure.
+fn postgres_error(error: &tokio_postgres::Error) -> String {
+    let Some(server) = error.as_db_error() else {
+        return match std::error::Error::source(error) {
+            Some(cause) => format!("{error}: {cause}"),
+            None => error.to_string(),
+        };
+    };
+    let mut text = server.message().to_string();
+    // The prefix matters: text for the AI is cut at "DETAIL".
+    if let Some(detail) = server.detail() {
+        text += &format!("\nDETAIL: {detail}");
+    }
+    if let Some(hint) = server.hint() {
+        text += &format!("\nHINT: {hint}");
+    }
+    text
 }
 
 fn read_cert(path: &str, kind: &str) -> Result<Vec<u8>, String> {
@@ -132,7 +156,7 @@ impl Conn {
             ConnKind::DuckDb(conn) => {
                 let (conn, sql) = (conn.clone(), sql.to_string());
                 tokio::task::spawn_blocking(move || {
-                    let guard = conn.lock().map_err(driver_error)?;
+                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
                     guard
                         .execute_batch("BEGIN TRANSACTION READ ONLY")
                         .map_err(driver_error)?;
@@ -937,7 +961,7 @@ async fn run_duckdb_async(
     sql: String,
 ) -> Result<QueryOutput, String> {
     tokio::task::spawn_blocking(move || {
-        let guard = connection.lock().map_err(driver_error)?;
+        let guard = connection.lock().map_err(|e| driver_error(e.to_string()))?;
         run_duckdb(&guard, &sql)
     })
     .await
@@ -949,7 +973,7 @@ async fn duckdb_transaction(
     statements: Vec<String>,
 ) -> Result<Vec<u64>, String> {
     tokio::task::spawn_blocking(move || {
-        let guard = connection.lock().map_err(driver_error)?;
+        let guard = connection.lock().map_err(|e| driver_error(e.to_string()))?;
         guard
             .execute_batch("BEGIN TRANSACTION")
             .map_err(driver_error)?;

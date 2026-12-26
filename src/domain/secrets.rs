@@ -422,4 +422,18 @@ mod tests {
             json!({"Password": HIDDEN, "note": HIDDEN, "who": HIDDEN, "n": 3})
         );
     }
+
+    #[test]
+    fn a_login_error_reaches_the_model_without_the_account() {
+        let secrets = Secrets {
+            passwords: vec!["s3cret".to_string()],
+            accounts: vec!["shop_admin".to_string()],
+        };
+        let sent = secrets.error(
+            "password authentication failed for user \"shop_admin\"\nDETAIL: s3cret",
+            "select 1",
+        );
+        assert!(!sent.contains("shop_admin"), "{sent}");
+        assert!(!sent.contains("s3cret"), "{sent}");
+    }
 }
