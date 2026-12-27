@@ -4,12 +4,15 @@
 //! "staging" is MySQL and "production" is PostgreSQL, so SQL built for the
 //! wrong connection also shows up as the wrong identifier quoting.
 
-use super::{AppView, TabBody};
+use super::{AppView, Mode, TabBody};
+use crate::core::export::FileFormat;
+use crate::core::model::conversation::{Item, Query, State};
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::profile::Profile;
 use crate::core::model::session::SavedTab;
 use crate::core::model::snapshot::ForeignKey;
 use crate::core::model::workspace::{RenameHistoryEntry, RenameKind};
+use crate::core::service;
 use crate::core::sql::sql_builders::ColumnInfo;
 use crate::core::storage::prefs;
 use crate::core::storage::store::Store;
@@ -103,6 +106,28 @@ impl TestApp {
             .expect("the test window is open");
         cx.run_until_parked();
         result
+    }
+
+    /// Adds a DuckDB connection kept in memory, open, under the id `duck`.
+    fn connect_duck(&self, cx: &mut TestAppContext) {
+        let duck = Profile {
+            config: ConnectionConfig {
+                id: "duck".into(),
+                driver: Driver::DuckDb,
+                database: ":memory:".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let backend = self.update(cx, |view, _, _| {
+            view.profiles.push(duck.clone());
+            view.connected.insert("duck".to_string());
+            view.backend.clone()
+        });
+        prefs::set_connections(&backend.store, &[duck]);
+        let connected =
+            super::backend_runtime().block_on(service::connection_connect(&backend, "duck"));
+        assert_eq!(connected["ok"], true, "{connected}");
     }
 
     /// Opens `shop.users` on staging with one loaded row, then makes
@@ -507,7 +532,7 @@ async fn a_restart_brings_the_tabs_back(cx: &mut TestAppContext) {
         view.open_table("shop".into(), "users".into(), window, cx);
         view.new_query_tab_on(
             STAGING.to_string(),
-            Some("alter user a password 'x'".into()),
+            Some("select 2; alter user a password 'hunter2'".into()),
             window,
             cx,
         );
@@ -519,13 +544,12 @@ async fn a_restart_brings_the_tabs_back(cx: &mut TestAppContext) {
     let session = prefs::session(&store);
     assert_eq!(session.tabs.len(), 3);
     assert_eq!(session.active, Some(0));
-    assert_eq!(
-        session.tabs[2],
-        SavedTab::Query {
-            connection: STAGING.to_string(),
-            sql: String::new(),
-        }
-    );
+    let SavedTab::Query { sql, .. } = &session.tabs[2] else {
+        panic!("a query tab: {:?}", session.tabs[2]);
+    };
+    assert!(sql.starts_with("select 2; "), "{sql}");
+    assert!(sql.contains("PASSWORD_NOT_SAVED"), "{sql}");
+    assert!(!sql.contains("hunter2"), "{sql}");
     let opened = cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| AppView::with_store(store, window, cx))
@@ -593,4 +617,175 @@ async fn a_delete_is_counted_before_it_runs(cx: &mut TestAppContext) {
         view.request_run(tab, "delete from a where b = 1".into(), false, window, cx);
     });
     assert!(app.in_window(cx, |window, cx| window.has_active_dialog(cx)));
+}
+
+/// A result longer than a page is saved whole, not just the rows on screen.
+#[gpui_kit::test]
+async fn exporting_a_long_result_writes_every_row(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let path = app.directory.join("all.csv");
+    app.connect_duck(cx);
+    let tab = app.update(cx, |view, window, cx| {
+        view.new_query_tab_on("duck".to_string(), None, window, cx);
+        let tab = view.active_tab.expect("a query tab");
+        let sql = "SELECT * FROM generate_series(1, 1500) t(n)".to_string();
+        view.request_run(tab, sql, false, window, cx);
+        tab
+    });
+    app.update(cx, |view, _, cx| view.export_tab(tab, true, cx));
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+
+    let text = std::fs::read_to_string(&path).expect("the exported file");
+    let lines: Vec<&str> = text.split("\r\n").collect();
+    assert_eq!((lines.len(), lines[0], lines[1500]), (1501, "n", "1500"));
+    app.update(cx, |view, _, _| {
+        let job = view.export.as_ref().expect("the export's note");
+        assert!(matches!(&job.outcome, Some(Ok(text)) if text.contains("1500")));
+    });
+}
+
+/// A chat result can be charted, and saved whole past the rows its card holds.
+#[gpui_kit::test]
+async fn a_chat_result_is_charted_and_saved_whole(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let path = app.directory.join("chat.csv");
+    app.connect_duck(cx);
+    app.update(cx, |view, window, cx| {
+        view.set_mode(Mode::Chat, window, cx);
+        view.chat.current.connection_id = "duck".to_string();
+        let row = |n: u32| json!({ "n": n }).as_object().unwrap().clone();
+        view.chat.current.items.push(Item::Assistant {
+            text: String::new(),
+            queries: vec![Query {
+                id: "a".into(),
+                sql: "SELECT * FROM generate_series(1, 1500) t(n)".into(),
+                state: State::Done,
+                row_count: 1500,
+                columns: vec!["n".into()],
+                rows: (1..=1000).map(row).collect(),
+                ..Query::default()
+            }],
+            blocks: Vec::new(),
+        });
+        cx.notify();
+    });
+    app.in_window(cx, |window, cx| window.click(("chat-chart", 0usize), cx));
+    app.update(cx, |view, _, cx| {
+        assert_eq!(view.chat.charts.len(), 1);
+        let card = (view.chat.current.id.clone(), 0, 0);
+        view.export_chat_result(card, FileFormat::Csv, cx);
+    });
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+
+    let text = std::fs::read_to_string(&path).expect("the exported file");
+    assert_eq!(text.split("\r\n").count(), 1501);
+}
+
+/// A failed statement can be sent for a fix, which only reaches the editor when
+/// the user puts it there.
+#[gpui_kit::test]
+async fn a_suggested_fix_waits_to_be_put_in_the_editor(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.connect_duck(cx);
+    let failing = "SELECT nam FROM generate_series(1, 3) t(n)";
+    let fixed = "SELECT n FROM generate_series(1, 3) t(n)";
+    let tab = app.update(cx, |view, window, cx| {
+        view.new_query_tab_on("duck".to_string(), Some(failing.into()), window, cx);
+        let tab = view.active_tab.expect("a query tab");
+        view.request_run(tab, failing.into(), false, window, cx);
+        tab
+    });
+    app.update(cx, |view, _, cx| {
+        let query = view.query_tab_mut(tab).expect("the tab");
+        assert!(query.error.is_some());
+        assert_eq!(query.fix.as_ref().expect("an offer").sql, failing);
+        let reply = format!("No column `nam`.\n```sql\n{fixed}\n```");
+        view.receive_fix(tab, 0, Ok(reply), cx);
+        // Nothing changes before the user says so.
+        assert_eq!(view.tab_sql(tab, cx), failing);
+    });
+    app.in_window(cx, |window, cx| window.click(("fix-apply", tab), cx));
+    app.update(cx, |view, _, cx| {
+        assert_eq!(view.tab_sql(tab, cx), fixed);
+        assert!(view.query_tab_mut(tab).expect("the tab").fix.is_none());
+    });
+}
+
+/// The dry run of a statement that does not work offers the same fix; with no
+/// model set up it leads to the settings, and nothing is sent.
+#[gpui_kit::test]
+async fn a_failed_dry_run_offers_a_fix(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.connect_duck(cx);
+    let tab = app.update(cx, |view, window, cx| {
+        view.new_query_tab_on("duck".to_string(), None, window, cx);
+        let tab = view.active_tab.expect("a query tab");
+        view.request_run(tab, "DELETE FROM no_such_table".into(), false, window, cx);
+        tab
+    });
+    app.in_window(cx, |window, cx| window.click("guard-fix", cx));
+    app.update(cx, |view, _, _| {
+        assert!(view.settings.is_some());
+        let query = view.query_tab_mut(tab).expect("the tab");
+        assert!(query.error.is_some() && query.fix.is_some());
+    });
+}
+
+/// On Redis and MongoDB a change waits for the user even with auto-run on, and
+/// a command that reaches accounts is never offered.
+#[gpui_kit::test]
+async fn chat_commands_for_redis_and_mongodb_are_held_to_their_lists(cx: &mut TestAppContext) {
+    use crate::core::model::conversation::State;
+    let app = TestApp::open(cx).await;
+    for (driver, private, change) in [
+        (Driver::Redis, "ACL LIST", "DEL a"),
+        (
+            Driver::MongoDb,
+            r#"{"operation":"find","database":"admin","collection":"system.users"}"#,
+            r#"{"operation":"deleteMany","database":"shop","collection":"orders"}"#,
+        ),
+    ] {
+        app.update(cx, |view, _, cx| {
+            let id = format!("{driver:?}");
+            view.profiles.push(Profile {
+                config: ConnectionConfig {
+                    id: id.clone(),
+                    driver,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let calls: Vec<serde_json::Value> = [private, change]
+                .iter()
+                .enumerate()
+                .map(|(index, script)| {
+                    let arguments = json!({ "sql": script }).to_string();
+                    json!({ "index": index, "id": format!("{id}-{index}"),
+                        "function": { "arguments": arguments } })
+                })
+                .collect();
+            let event = json!({ "choices": [{ "delta": { "tool_calls": calls } }] });
+            let mut reply = crate::core::llm::Reply::default();
+            reply
+                .line(
+                    crate::core::llm::Provider::OpenAi,
+                    &format!("data: {event}"),
+                )
+                .unwrap();
+            view.chat.auto_run = true;
+            view.chat.current = Default::default();
+            view.chat.current.connection_id = id;
+            view.receive_reply(Ok(reply), cx);
+            let states: Vec<State> = view
+                .chat
+                .current
+                .open_queries()
+                .iter()
+                .map(|query| query.state.clone())
+                .collect();
+            assert_eq!(states, [State::Failed, State::Waiting], "{driver:?}");
+        });
+    }
 }

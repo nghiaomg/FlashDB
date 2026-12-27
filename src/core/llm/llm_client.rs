@@ -1,6 +1,6 @@
 //! Sends a chat request and streams the reply.
 
-use crate::core::llm::{Config, Message, Reply, request};
+use crate::core::llm::{Config, Message, Reply, Request, request, request_text};
 use crate::i18n;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -15,10 +15,28 @@ pub async fn stream(
     messages: &[Message],
     text: UnboundedSender<String>,
 ) -> Result<Reply, String> {
+    send(config, request(config, system, messages), text).await
+}
+
+/// The whole reply to a question the model answers in words, with no tool.
+pub async fn stream_text(
+    config: &Config,
+    system: &str,
+    messages: &[Message],
+) -> Result<Reply, String> {
+    // Nobody shows the pieces as they come.
+    let (text, _) = tokio::sync::mpsc::unbounded_channel();
+    send(config, request_text(config, system, messages), text).await
+}
+
+async fn send(
+    config: &Config,
+    request: Request,
+    text: UnboundedSender<String>,
+) -> Result<Reply, String> {
     if config.leaks_key() {
         return Err(i18n::t("chat.plainHttp"));
     }
-    let request = request(config, system, messages);
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .read_timeout(SILENCE)

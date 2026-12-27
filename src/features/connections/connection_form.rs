@@ -2,6 +2,7 @@
 //! a connection string, with a test button. Port of `ConnectionDialog.svelte`.
 
 use crate::app::{AppView, run_backend};
+use crate::core::engine::ssh_tunnel::KnownHosts;
 use crate::core::engine::types::SshTunnelSettings;
 use crate::core::model::driver::{ConnectionConfig, Driver, SslSetting};
 use crate::core::model::profile::{Environment, Profile, new_profile_id};
@@ -179,6 +180,42 @@ impl ConnectionForm {
 
     fn read(&self, input: &Entity<InputState>, cx: &App) -> String {
         input.read(cx).value().trim().to_string()
+    }
+
+    /// The key saved for the SSH server typed in, and the way to forget it
+    /// after the server's key was really changed.
+    fn saved_host_key(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let host = self.read(&self.ssh_host, cx);
+        let port = self.read(&self.ssh_port, cx).parse().unwrap_or(22);
+        let fingerprint = KnownHosts::standard().saved(&host, port)?;
+        Some(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(i18n::tv(
+                            "connectionDialog.sshHostKey",
+                            &[("key", fingerprint)],
+                        )),
+                )
+                .child(
+                    Button::new("ssh-forget-key")
+                        .ghost()
+                        .small()
+                        .label(i18n::t("connectionDialog.sshForgetKey"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            if let Err(error) = KnownHosts::standard().forget(&host, port) {
+                                eprintln!("{error}");
+                            }
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 
     /// Builds the profile from the field values, or parses the URL box.
@@ -631,6 +668,7 @@ impl Render for ConnectionForm {
                 .child(self.field_row(i18n::t("connectionDialog.user"), &self.ssh_user, cx))
                 .child(auth_row)
                 .child(secrets)
+                .children(self.saved_host_key(cx))
         });
 
         let body = if self.url_mode {

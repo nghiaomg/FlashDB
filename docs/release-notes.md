@@ -1,61 +1,85 @@
-# FlashDB 0.1.8
+# FlashDB 0.2.0
 
-Installers, and updates from inside the app. For those coming from 0.1.3, this
-release also brings the safety work of 0.1.7.
+The AI agent does more, and results leave the app whole.
+
+## AI agent
+
+- **Chat works with MongoDB and Redis.** The model writes JSON commands or Redis
+  commands, and you run or decline them as with SQL. Only known data commands
+  run: nothing that reads accounts, server settings or scripts.
+- **Explain and fix.** A statement that fails, in the editor or in a dry run,
+  can be sent to the model with its error. You see the change before it goes
+  into the editor, and nothing runs until you run it.
+- **Charts and files from chat.** A result card draws charts and saves CSV, JSON
+  or XLSX, without going through the model.
+
+As before, database accounts and passwords are not given to the model, and
+result rows are not unless you turn on *AI sees results*.
+
+## Results
+
+- **Export the whole result.** A long result, or a filtered table, can be saved
+  in full to CSV, JSON or XLSX, with a running count and a button to stop.
+- **Stable pages.** *Load more* and export order a plain read of one table by
+  its primary key, so rows are neither repeated nor skipped.
+
+## Fixed
+
+- **The chat could be given what it must not see.** On DuckDB it could read
+  files on your computer. On MariaDB and MySQL it could read the table of
+  accounts and password hashes. The message of a failing statement, and the
+  column names of a DuckDB `PIVOT`, could carry values from rows while *AI sees
+  results* was off. 0.1.3 to 0.1.8 have this: update.
+- **An SSH tunnel accepted any server key**, so someone in between could read the
+  SSH password and the traffic. The first key is now saved and a different one is
+  refused; *Forget saved key* in the connection's SSH settings is for a server
+  whose key was really changed.
+- **A link in an AI answer opened whatever it named**, a program or a file
+  included. A link now shows its address first, and only web addresses open.
+- **The chat could learn the names of other accounts** on PostgreSQL, from the
+  views of grants and the permissions of a table. Those views are refused, and
+  the server's account names are hidden in the rows the model sees. So are
+  functions that run SQL handed to them as a string, such as `ts_stat` and
+  `crosstab`, which could read password hashes.
+- **Stop only stopped the waiting.** The statement ran on, holding the session,
+  and on MariaDB and MySQL the next one could then fail. PostgreSQL, MariaDB,
+  MySQL and DuckDB are now told to cancel it. Scripts the AI ran by itself
+  could not be stopped at all and were missing from the activity log.
+- **A MongoDB read could run JavaScript on the server unasked** (`$where`,
+  `$function`, `$accumulator`), for as long as it liked. The chat refuses these.
+- **Some passwords were not recognised.** A field named `pass`, as in a Redis
+  hash, reached the model, and several ways of typing a password, such as on a
+  later line of a Redis script, were kept in the history and activity log.
+- **An update could be an old release under a new number**, if somebody got into
+  the GitHub account. The signature now covers the version.
+- A MongoDB backup file could name another collection to create than the one
+  restored, and the temporary file of a client certificate is now private from
+  the start and removed once read.
+- Reopening the app emptied a whole query tab that had a password in it. Now
+  only the statement with the password is left out.
+- A reopened chat now says that its tables and charts were not saved, and that
+  exporting runs the query again.
+- DuckDB statements that start with `FROM`, `PIVOT`, `UNPIVOT` or `CALL` showed
+  an empty result.
+- **MariaDB and MySQL errors did not reach the model**, so neither the chat nor
+  *Explain and fix* could tell what was wrong with a statement.
+- **The app closed on accented text**, such as a chat question in Vietnamese,
+  or *Explain* on a column with such a name. 0.1.3 to 0.1.8 have this: update.
+- *Load more* on a statement that changes data, such as
+  `WITH x AS (DELETE … RETURNING *) SELECT …`, ran it again. Only reads are
+  paged now. If you use 0.1.7 or 0.1.8, update.
+- A `SELECT` that calls a function which writes data ran it more than once, or
+  for the first 1001 rows only. Such a read now runs once, whole, also when
+  timing a query.
+- The Windows executable has its icon.
+- Long names under a chart no longer run into each other, and an error of
+  several lines stays inside the status bar.
 
 ## Installing and updating
 
-- A **setup program** for Windows, **FlashDB.app** in a disk image for macOS,
-  and an **AppImage** and a **.deb** for Linux. The portable archives are still
-  there.
-- FlashDB now tells you when a newer release is out. Installed with the Windows
-  setup program, as the macOS app or as the AppImage, it downloads the new
-  version, installs it and restarts. Otherwise it opens the download page.
-- The update waits while a transaction is open, table edits are not yet saved or
-  a query is running.
-- At start, the app asks GitHub for the newest release. Nothing about your
-  databases is sent, and you can turn the check off under *Settings › About*.
-
-**Coming from 0.1.3 or 0.1.7:** those versions do not look for updates, so
-download this one yourself.
-
-## Data safety (from 0.1.7)
-
-- **Passwords and the API key** move to the system keychain. Where there is none,
-  they stay in the settings file as before.
-- **Read-only connections**, on by default for *Production*.
-- **Transactions**: begin, commit and roll back from the editor, with a banner
-  while one is open.
-- **Dry run** before `INSERT` / `UPDATE` / `DELETE`: the statement is tried and
-  rolled back, the changed rows are shown as `old → new`, and nothing is written
-  until you press *Apply*.
-
-## Daily work (from 0.1.7)
-
-- Tabs, unfinished queries and the connection come back after a restart.
-- A script shows one result per statement, and long reads load 1000 rows at a
-  time with *Load more*.
-- Foreign-key cells in a table open the referenced row (PostgreSQL and MySQL).
-- *Test connection* shows each step, its time, and what to check when it fails.
-
-## Fixed since 0.1.3
-
-- *Explain* on a script of several statements ran the later ones for real. It
-  now takes one statement.
-- MySQL: a statement commented out with `#` still ran, and `1--1` was read as a
-  comment.
-- Chat mode: a comment in front of `COPY`, `DO`, `CALL` and similar statements
-  got them past the check that guards accounts and passwords.
-- CSV export: cells that a spreadsheet would run as a formula now start with
-  `'`, which FlashDB removes again on import.
-- The API key is no longer sent over plain HTTP, except to this computer.
-- A `LIKE` filter finds values that contain a quote.
-- Chat mode: the sidebar buttons are aligned again.
-
-## Upgrading
-
-Passwords moved to the keychain cannot be read by a version older than 0.1.7:
-after going back to 0.1.3, type them again.
+From 0.1.8, FlashDB offers this version itself. Coming from 0.1.7 or earlier,
+download it here: those versions do not look for updates. Passwords moved to the
+system keychain cannot be read by a version older than 0.1.7.
 
 ## Downloads
 
@@ -74,6 +98,5 @@ checksum of every file.
 
 - Unsigned builds: macOS may ask again for keychain access after an update.
 - Read-only for DuckDB, MongoDB and Redis is checked by the app, not the server.
-- The Windows executable has no icon yet.
 - Some features of the Tauri build are not ported yet, among them JSON backups
   of SQL databases and copying tables between two kinds of database.

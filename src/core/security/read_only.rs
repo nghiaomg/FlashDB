@@ -110,7 +110,7 @@ const WRITING: &[&str] = &[
 ];
 
 /// The names `tokens` call as functions, quoted or not, in lower case.
-fn calls<'a>(tokens: &'a [(Kind, &str)]) -> impl Iterator<Item = String> + 'a {
+pub fn calls<'a>(tokens: &'a [(Kind, &str)]) -> impl Iterator<Item = String> + 'a {
     let code: Vec<&(Kind, &str)> = tokens
         .iter()
         .filter(|(kind, _)| !matches!(kind, Kind::Space | Kind::Comment))
@@ -136,8 +136,9 @@ fn unquoted(name: &str) -> String {
     inner.replace(&format!("{quote}{quote}"), &quote.to_string())
 }
 
-/// Whether one statement only reads.
-fn statement_reads(driver: Driver, statement: &str) -> bool {
+/// Whether `statement` calls, or may hide a call of, a built-in that does what
+/// running it again would repeat.
+pub fn calls_a_writer(driver: Driver, statement: &str) -> bool {
     let tokens = tokenize(driver, statement);
     // MySQL runs what such a comment holds.
     let hidden = driver == Driver::MySql
@@ -148,14 +149,18 @@ fn statement_reads(driver: Driver, statement: &str) -> bool {
     let escaped = tokens.windows(3).any(|three| {
         three[0].1.eq_ignore_ascii_case("u") && three[1].1 == "&" && three[2].0 == Kind::Quoted
     });
-    if hidden
+    hidden
         || escaped
         || calls(&tokens)
             .any(|name| IRREVERSIBLE.contains(&name.as_str()) || WRITING.contains(&name.as_str()))
-    {
+}
+
+/// Whether one statement only reads.
+fn statement_reads(driver: Driver, statement: &str) -> bool {
+    if calls_a_writer(driver, statement) {
         return false;
     }
-    let words: Vec<String> = tokens
+    let words: Vec<String> = tokenize(driver, statement)
         .iter()
         .filter(|(kind, _)| *kind == Kind::Word)
         .map(|(_, text)| text.to_ascii_lowercase())

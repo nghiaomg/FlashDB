@@ -225,6 +225,63 @@ impl Conn {
             .unwrap_or(0))
     }
 
+    /// The `SELECT` behind a table's rows, filtered and sorted, without a page.
+    #[allow(clippy::too_many_arguments)]
+    pub fn preview_sql(
+        &self,
+        schema: &str,
+        table: &str,
+        order_by: Option<&str>,
+        order_dir: &str,
+        where_clause: Option<&str>,
+        select_fields: Option<&[String]>,
+        join_clause: Option<&str>,
+        tie_breakers: &[String],
+    ) -> Result<String, String> {
+        let driver = self.driver();
+        let select_clause = match select_fields {
+            Some(fields) if !fields.is_empty() => fields
+                .iter()
+                .map(|field| {
+                    if field.contains('.') {
+                        let parts: Vec<&str> = field.split('.').collect();
+                        format!(
+                            "{} AS {}",
+                            crate::core::sql::quote::quote_qualified(driver, &parts),
+                            crate::core::sql::quote::quote_ident(driver, field)
+                        )
+                    } else {
+                        crate::core::sql::quote::quote_ident(driver, field)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => "*".to_string(),
+        };
+        let join = clause(join_clause)?;
+        let filter = where_suffix(where_clause)?;
+        let mut order = crate::core::sql::quote::order_by_clause(driver, order_by, order_dir)
+            .unwrap_or_default();
+        // The key settles ties, so that two pages never hold the same row.
+        let direction = if order_dir.eq_ignore_ascii_case("DESC") {
+            "DESC"
+        } else {
+            "ASC"
+        };
+        for column in tie_breakers {
+            let parts: Vec<&str> = column.split('.').collect();
+            let lead = if order.is_empty() { " ORDER BY" } else { "," };
+            order.push_str(&format!(
+                "{lead} {} {direction}",
+                crate::core::sql::quote::quote_qualified(driver, &parts)
+            ));
+        }
+        Ok(format!(
+            "SELECT {select_clause} FROM {}{join}{filter}{order}",
+            crate::core::sql::quote::quote_qualified(driver, &[schema, table])
+        ))
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn preview(
         &self,
@@ -237,6 +294,7 @@ impl Conn {
         where_clause: Option<&str>,
         select_fields: Option<&[String]>,
         join_clause: Option<&str>,
+        tie_breakers: &[String],
     ) -> Result<QueryOutput, String> {
         match &self.inner {
             ConnKind::Mongo(session) => {
@@ -271,36 +329,19 @@ impl Conn {
             }
             _ => {}
         }
-        let driver = self.driver();
-        let select_clause = match select_fields {
-            Some(fields) if !fields.is_empty() => fields
-                .iter()
-                .map(|field| {
-                    if field.contains('.') {
-                        let parts: Vec<&str> = field.split('.').collect();
-                        format!(
-                            "{} AS {}",
-                            crate::core::sql::quote::quote_qualified(driver, &parts),
-                            crate::core::sql::quote::quote_ident(driver, field)
-                        )
-                    } else {
-                        crate::core::sql::quote::quote_ident(driver, field)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
-            _ => "*".to_string(),
-        };
-        let join = clause(join_clause)?;
-        let filter = where_suffix(where_clause)?;
-        let order = crate::core::sql::quote::order_by_clause(driver, order_by, order_dir)
-            .unwrap_or_default();
         let safe_limit = limit.clamp(1, 1000);
         let safe_offset = offset.max(0);
-        let sql = format!(
-            "SELECT {select_clause} FROM {}{join}{filter}{order} LIMIT {safe_limit} OFFSET {safe_offset}",
-            crate::core::sql::quote::quote_qualified(driver, &[schema, table])
-        );
+        let sql = self.preview_sql(
+            schema,
+            table,
+            order_by,
+            order_dir,
+            where_clause,
+            select_fields,
+            join_clause,
+            tie_breakers,
+        )?;
+        let sql = format!("{sql} LIMIT {safe_limit} OFFSET {safe_offset}");
         let mut out = self.run_query(&sql).await?;
         out.fields.retain(|field| field.name != "ctid");
         Ok(out)

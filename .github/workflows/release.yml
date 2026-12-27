@@ -140,8 +140,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # VERSION puts the version among the signed checksums: the app refuses
+      # files signed for another one.
       - name: Checksums
-        run: cd dist && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
+        run: |
+          printf '%s\n' "${GITHUB_REF_NAME#v}" > dist/VERSION
+          cd dist && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS .
 
       # Required once packaging/update-key.pub holds a key: the app then
       # refuses a release without a matching signature.

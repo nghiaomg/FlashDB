@@ -13,7 +13,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.welcome", "Bạn muốn biết gì về dữ liệu?"),
     (
         "chat.welcomeHint",
-        "Chọn một kết nối rồi hỏi bằng lời của bạn. Mọi câu SQL đều hiện ra trước khi chạy.",
+        "Chọn một kết nối rồi hỏi bằng lời của bạn. Mọi câu lệnh đều hiện ra trước khi chạy.",
     ),
     ("chat.setUp", "Kết nối API mô hình AI"),
     ("chat.suggestTables", "Database này có những gì?"),
@@ -26,7 +26,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.autoRun", "Tự chạy lệnh đọc"),
     (
         "chat.autoRunHint",
-        "Script chỉ đọc chạy không cần hỏi, trong transaction chỉ đọc.",
+        "Lệnh chỉ đọc được chạy mà không hỏi. Với cơ sở dữ liệu SQL, chúng chạy trong giao dịch chỉ đọc.",
     ),
     ("chat.shareRows", "AI thấy kết quả"),
     (
@@ -35,7 +35,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "chat.disclaimer",
-        "AI có thể sai. Hãy đọc kỹ câu SQL trước khi chạy.",
+        "AI có thể sai. Hãy đọc kỹ câu lệnh trước khi chạy.",
     ),
     ("chat.noConnection", "Chưa chọn kết nối"),
     (
@@ -45,10 +45,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "chat.needsConnection",
         "Hãy kết nối tới database của cuộc trò chuyện này trước.",
-    ),
-    (
-        "chat.sqlOnly",
-        "Chat dùng cho database SQL. Với MongoDB và Redis hãy dùng Classic.",
     ),
     ("chat.refused", "Mô hình từ chối trả lời yêu cầu này."),
     ("chat.truncated", "Câu trả lời đã chạm giới hạn độ dài."),
@@ -69,6 +65,19 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.decline", "Từ chối"),
     ("chat.openClassic", "Mở trong Classic"),
     ("chat.rows", "{count} dòng"),
+    (
+        "chat.rowsNotKept",
+        "{count} dòng. Bảng và biểu đồ không được lưu cùng cuộc trò chuyện.",
+    ),
+    (
+        "chat.exportAgain",
+        "Câu lệnh sẽ chạy lại: file chứa dữ liệu ở thời điểm này.",
+    ),
+    (
+        "chat.chartPartial",
+        "Biểu đồ và bảng xem trước dùng {count} dòng đầu.",
+    ),
+    ("chat.exportPartial", "Chỉ lưu được {count} dòng đầu."),
     ("chat.moreColumns", " · thêm {count} cột"),
     ("chat.openAiCompatible", "Tương thích OpenAI"),
     ("chat.apiKey", "API key"),
@@ -401,9 +410,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.set", "Kết quả {n}"),
     (
         "result.partial",
-        "Đang hiện {count} dòng đầu. Xuất file và biểu đồ chỉ dùng phần đã tải.",
+        "Đang hiện {count} dòng đầu. Biểu đồ chỉ vẽ phần này; xuất file ghi đủ tất cả.",
     ),
     ("result.loadMore", "Tải thêm"),
+    (
+        "result.orderedBy",
+        "Sắp theo {key} để các trang không chồng nhau.",
+    ),
     ("data.openReference", "Mở dòng được tham chiếu"),
     ("diagnose.dns", "Tra tên máy chủ"),
     ("diagnose.tcp", "Kết nối tới cổng"),
@@ -462,6 +475,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("classic.search", "Tìm lệnh, bảng…"),
     ("chat.save", "Lưu"),
     ("common.cancel", "Hủy"),
+    ("link.title", "Mở liên kết này?"),
+    ("link.refused", "Không mở liên kết"),
+    (
+        "link.check",
+        "Hãy xem kỹ địa chỉ. Nó do người viết đoạn văn này đặt, không phải FlashDB.",
+    ),
+    (
+        "link.webOnly",
+        "Ở đây chỉ mở được địa chỉ web (http và https).",
+    ),
+    ("link.open", "Mở bằng trình duyệt"),
+    ("link.copy", "Sao chép địa chỉ"),
     ("common.close", "Đóng"),
     ("common.saveChanges", "Lưu thay đổi"),
     ("common.refresh", "Làm mới"),
@@ -496,6 +521,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("tabs.newQuery", "Tab truy vấn mới"),
     ("tabs.closeTab", "Đóng tab"),
     ("tabs.starterSql", "-- Viết SQL của bạn ở đây\n"),
+    (
+        "session.passwordNotSaved",
+        "Không được lưu: câu lệnh này có mật khẩu. Hãy gõ lại.",
+    ),
     ("empty.noConnectionTitle", "Không có kết nối"),
     (
         "empty.noConnectionDescription",
@@ -512,6 +541,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("connectionDialog.sshKey", "Khóa riêng"),
     ("connectionDialog.sshKeyPath", "Đường dẫn khóa riêng"),
     ("connectionDialog.sshPassphrase", "Cụm mật khẩu"),
+    ("connectionDialog.sshHostKey", "Khóa máy chủ đã lưu: {key}"),
+    ("connectionDialog.sshForgetKey", "Quên khóa đã lưu"),
     ("connectionDialog.sslVerifyCa", "Xác minh CA"),
     ("connectionDialog.sslVerifyFull", "Xác minh đầy đủ"),
     ("connectionDialog.caCert", "Đường dẫn chứng chỉ CA"),
@@ -741,6 +772,42 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.exportCsv", "Xuất CSV"),
     ("result.exportJson", "Xuất JSON"),
     ("result.noRows", "Truy vấn không trả về dòng nào."),
+    ("fix.button", "Giải thích và sửa"),
+    (
+        "fix.sends",
+        "Gửi câu lệnh, lỗi, tên bảng và tên cột cho AI. Không bao giờ gửi tài khoản, mật khẩu hay dữ liệu.",
+    ),
+    (
+        "fix.asking",
+        "Đang hỏi {model}. Đã gửi: câu lệnh, lỗi, tên bảng và tên cột.",
+    ),
+    (
+        "fix.private",
+        "Câu lệnh này đụng tới tài khoản, mật khẩu hoặc file trên máy chủ nên không được gửi cho AI.",
+    ),
+    (
+        "fix.hidden",
+        "Một phần câu lệnh đã bị che với AI nên không thể áp dụng nguyên văn gợi ý.",
+    ),
+    (
+        "fix.writes",
+        "Câu gợi ý làm thay đổi dữ liệu hoặc cấu trúc. Hãy đọc kỹ trước khi chạy.",
+    ),
+    ("fix.apply", "Đưa vào editor"),
+    ("fix.dismiss", "Bỏ qua"),
+    (
+        "chat.suggestDocuments",
+        "Mỗi collection có bao nhiêu document?",
+    ),
+    ("chat.suggestKeys", "Ở đây có những loại key nào?"),
+    ("chat.suggestExpiry", "Key nào không bao giờ hết hạn?"),
+    (
+        "chat.unchecked",
+        "Không chạy: ứng dụng không kiểm tra được lệnh ở dạng này.",
+    ),
+    ("export.busy", "Đang có một lần xuất file khác."),
+    ("export.running", "Đang xuất ra {file}: đã ghi {count} dòng"),
+    ("export.done", "Đã xuất {count} dòng ra {path}"),
     ("plan.bottleneck", "ĐIỂM NGHẼN"),
     ("plan.onRelation", "trên {relation}"),
     ("plan.selfCost", "Chi phí riêng:"),
@@ -983,6 +1050,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "messages.desktopOnly",
         "Lớp cơ sở dữ liệu chỉ khả dụng trong ứng dụng desktop.",
     ),
+    ("messages.canceled", "Đã hủy."),
     (
         "messages.noActiveConnection",
         "Chưa có kết nối. Hãy kết nối trước.",

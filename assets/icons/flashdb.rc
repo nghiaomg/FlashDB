@@ -1,0 +1,2 @@
+// Resource 1 is the icon of the executable, and the one GPUI loads for the window.
+1 ICON "icon.ico"

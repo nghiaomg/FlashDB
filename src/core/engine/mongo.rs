@@ -21,20 +21,21 @@ fn driver_error<E: std::fmt::Display>(error: E) -> String {
 pub struct MongoSession {
     client: Client,
     default_database: String,
-    tls_bundle: Option<std::path::PathBuf>,
 }
 
-impl Drop for MongoSession {
+/// The client certificate and its key in one file, which goes when this is
+/// dropped.
+struct Bundle(std::path::PathBuf);
+
+impl Drop for Bundle {
     fn drop(&mut self) {
-        if let Some(path) = self.tls_bundle.take() {
-            let _ = std::fs::remove_file(path);
-        }
+        let _ = std::fs::remove_file(&self.0);
     }
 }
 
 /// MongoDB expects a single certificate/key bundle; combine the two PEM files
-/// into a private temporary file that is removed when the session is dropped.
-fn mtls_bundle(tls: &TlsSettings) -> Result<Option<std::path::PathBuf>, String> {
+/// into a temporary file that only this user can read, from its first byte.
+fn mtls_bundle(tls: &TlsSettings) -> Result<Option<Bundle>, String> {
     if !tls.requires_client_certificate() {
         return Ok(None);
     }
@@ -54,22 +55,36 @@ fn mtls_bundle(tls: &TlsSettings) -> Result<Option<std::path::PathBuf>, String> 
     let mut combined = cert;
     combined.push(b'\n');
     combined.extend_from_slice(&key);
-    std::fs::write(&path, combined)
-        .map_err(|_| "client certificate bundle could not be written".to_string())?;
+    let failed = |_| "client certificate bundle could not be written".to_string();
+    let mut options = std::fs::OpenOptions::new();
+    // Never a file, or a link, that somebody else put there.
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(Some(path))
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&path).map_err(failed)?;
+    let bundle = Bundle(path);
+    std::io::Write::write_all(&mut file, &combined).map_err(failed)?;
+    Ok(Some(bundle))
+}
+
+/// The command that makes the collection `name` with the options a backup
+/// holds. The file is not trusted: nothing in it may say what is created.
+fn create_command(name: &str, options: Document) -> Document {
+    let mut create = doc! { "create": name };
+    create.extend(
+        options
+            .into_iter()
+            .filter(|(key, _)| key != "create" && !key.starts_with('$')),
+    );
+    create
 }
 
 impl MongoSession {
     pub async fn open(config: &ConnectionConfig) -> Result<MongoSession, String> {
         let tls = TlsSettings::from_config(config);
         tls.validate()?;
-        let tls_bundle = mtls_bundle(&tls)?;
-        let uri = mongo_uri(config, &tls, tls_bundle.as_deref())?;
+        let bundle = mtls_bundle(&tls)?;
+        let uri = mongo_uri(config, &tls, bundle.as_ref().map(|b| b.0.as_path()))?;
         let mut options = ClientOptions::parse(&uri).await.map_err(driver_error)?;
         if options.app_name.is_none() {
             options.app_name = Some("FlashDB".to_string());
@@ -78,6 +93,9 @@ impl MongoSession {
         options.connect_timeout = Some(timeout);
         options.server_selection_timeout = Some(timeout);
         let client = Client::with_options(options).map_err(driver_error)?;
+        // The driver reads the certificate as the client is built, so the file
+        // need not outlive that, nor be left behind by a crash.
+        drop(bundle);
         let default_database = {
             let database = config.database.trim();
             if database.is_empty() {
@@ -89,7 +107,6 @@ impl MongoSession {
         Ok(MongoSession {
             client,
             default_database,
-            tls_bundle,
         })
     }
 
@@ -162,7 +179,10 @@ impl MongoSession {
             sampled += 1;
             for (name, value) in &document {
                 if !types.contains_key(name) {
-                    order.push(name.clone());
+                    // `_id` leads the list already.
+                    if name != "_id" {
+                        order.push(name.clone());
+                    }
                     types.insert(name.clone(), bson_type_name(value).to_string());
                 } else if types.get(name).map(String::as_str) != Some(bson_type_name(value)) {
                     types.insert(name.clone(), "mixed".to_string());
@@ -450,8 +470,7 @@ impl MongoSession {
                 .iter()
                 .any(|existing| existing == name);
             if !exists {
-                let mut create = doc! { "create": name };
-                create.extend(document(&object["options"])?);
+                let create = create_command(name, document(&object["options"])?);
                 db.run_command(create).await.map_err(driver_error)?;
             }
             let documents = object["documents"]
@@ -1205,6 +1224,43 @@ pub fn split_json_statements(text: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use mongodb::bson::oid::ObjectId;
+
+    #[test]
+    fn a_backup_cannot_say_what_is_created() {
+        let options = doc! { "capped": true, "create": "other", "$db": "admin", "size": 10 };
+        let command = create_command("orders", options);
+        assert_eq!(
+            command,
+            doc! { "create": "orders", "capped": true, "size": 10 }
+        );
+    }
+
+    #[test]
+    fn the_certificate_file_is_private_and_does_not_stay() {
+        let dir = std::env::temp_dir().join(format!("flashdb-mtls-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (cert, key) = (dir.join("cert.pem"), dir.join("key.pem"));
+        std::fs::write(&cert, "CERT").unwrap();
+        std::fs::write(&key, "KEY").unwrap();
+        let tls = TlsSettings {
+            mode: "require".to_string(),
+            ca_cert_path: String::new(),
+            client_cert_path: cert.display().to_string(),
+            client_key_path: key.display().to_string(),
+        };
+        let bundle = mtls_bundle(&tls).unwrap().unwrap();
+        let path = bundle.0.clone();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "CERT\nKEY");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        drop(bundle);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn splits_json_commands_on_top_level_semicolons() {

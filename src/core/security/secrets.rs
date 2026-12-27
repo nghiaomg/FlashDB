@@ -5,7 +5,10 @@
 //! masked. A name check cannot see through a view or function that already
 //! exists in the database; a login with few rights is what closes that.
 
+use crate::core::engine::drivers::OPEN_TRANSACTION;
 use crate::core::model::driver::{ConnectionConfig, Driver};
+use crate::core::security::duckdb_sources;
+use crate::core::security::read_only::REFUSED;
 use crate::core::security::redact::redact_credentials;
 use crate::core::sql::lexer::{Kind, tokenize};
 use crate::core::sql::split::split_sql_statements;
@@ -48,6 +51,25 @@ const NAMES: &[&str] = &[
     "user_attributes",
     "applicable_roles",
     "enabled_roles",
+    "administrable_role_authorizations",
+    "role_table_grants",
+    "role_column_grants",
+    "role_routine_grants",
+    "role_udt_grants",
+    "role_usage_grants",
+    "table_privileges",
+    "column_privileges",
+    "routine_privileges",
+    "udt_privileges",
+    "usage_privileges",
+    "schema_privileges",
+    "pg_policies",
+    "pg_default_acl",
+    "pg_init_privs",
+    "regrole",
+    "aclexplode",
+    "acldefault",
+    "makeaclitem",
     "performance_schema",
     "current_user",
     "session_user",
@@ -65,20 +87,54 @@ const NAMES: &[&str] = &[
     "lo_export",
     "load_file",
     "load_extension",
-    "dblink",
-    "query_to_xml",
-    "query_to_xmlschema",
-    "query_to_xml_and_xmlschema",
-    "table_to_xml",
-    "cursor_to_xml",
-    "schema_to_xml",
-    "database_to_xml",
+    // These run SQL handed to them as a string.
+    "ts_stat",
+    "ts_rewrite",
+    "connectby",
+    "xpath_table",
     "duckdb_secrets",
     "duckdb_settings",
     "which_secret",
     "getenv",
     "glob",
     "sniff_csv",
+];
+
+/// The same, for families of names.
+const PREFIXES: &[&str] = &[
+    "dblink",
+    "crosstab",
+    "query_to_xml",
+    "table_to_xml",
+    "cursor_to_xml",
+    "schema_to_xml",
+    "database_to_xml",
+];
+
+/// Columns of a catalog that hold account names: who owns, and who may.
+const ACCOUNT_COLUMNS: &[&str] = &[
+    "relacl",
+    "nspacl",
+    "proacl",
+    "datacl",
+    "typacl",
+    "lanacl",
+    "attacl",
+    "fdwacl",
+    "srvacl",
+    "spcacl",
+    "paracl",
+    "lomacl",
+    "defaclacl",
+    "initprivs",
+    "rolname",
+    "usename",
+    "tableowner",
+    "viewowner",
+    "matviewowner",
+    "sequenceowner",
+    "schema_owner",
+    "definer",
 ];
 
 /// Files DuckDB opens when their name stands where a table would.
@@ -93,6 +149,23 @@ fn words(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Whether `name` ends as a file DuckDB would open in place of a table.
+pub(super) fn names_a_file(name: &str) -> bool {
+    FILE_ENDINGS.iter().any(|ending| name.ends_with(ending))
+}
+
+/// Whether a name in `sql` is qualified by a schema that holds the accounts,
+/// however its dot is spaced or commented.
+fn names_account_schema(driver: Driver, sql: &str) -> bool {
+    let code: Vec<&str> = tokenize(driver, sql)
+        .into_iter()
+        .filter(|(kind, _)| !matches!(kind, Kind::Space | Kind::Comment))
+        .map(|(_, text)| text)
+        .collect();
+    code.windows(2)
+        .any(|pair| pair[1] == "." && matches!(pair[0].trim_matches(['`', '"']), "mysql" | "sys"))
+}
+
 /// Whether the chat must not run `sql`, approved or not.
 pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
     let lower = sql.to_ascii_lowercase();
@@ -102,18 +175,23 @@ pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
         || lower.contains("u&'")
         || lower.contains("/*!")
         || lower.contains("/*m!");
-    let named = all.iter().any(|word| NAMES.contains(word))
+    let named = all
+        .iter()
+        .any(|word| NAMES.contains(word) || PREFIXES.iter().any(|start| word.starts_with(start)))
+        || all.iter().any(|word| ACCOUNT_COLUMNS.contains(word))
         || lower.contains("flashdb.json")
         || ["mysql.", "`mysql`", "\"mysql\"", "sys.", "`sys`"]
             .iter()
             .any(|schema| lower.contains(schema))
+        || names_account_schema(driver, &lower)
         || lower.replace(char::is_whitespace, "").contains("user()");
     // `use mysql` would put the account tables within reach unqualified.
     let switches = driver == Driver::MySql && all.contains(&"use") && all.contains(&"mysql");
     let files = driver == Driver::DuckDb
-        && (all
-            .iter()
-            .any(|word| word.starts_with("read_") || word.starts_with("parquet_"))
+        && (duckdb_sources::reads_elsewhere(&lower)
+            || all
+                .iter()
+                .any(|word| word.starts_with("read_") || word.starts_with("parquet_"))
             || FILE_ENDINGS.iter().any(|ending| {
                 lower.match_indices(ending).any(|(at, _)| {
                     !lower[at + ending.len()..]
@@ -195,12 +273,19 @@ impl Secrets {
                 .extend([config.user.clone(), config.ssh_user.clone()]);
         }
         secrets.passwords.retain(|s| s.len() >= 3);
-        secrets.accounts.retain(|s| s.len() >= 3);
         // Longest first, so that one secret inside another goes whole.
         secrets
             .passwords
             .sort_by_key(|s| std::cmp::Reverse(s.len()));
+        secrets.add_accounts(Vec::new());
         secrets
+    }
+
+    /// Account names the database itself knows, to be cut like the app's own.
+    pub fn add_accounts(&mut self, names: impl IntoIterator<Item = String>) {
+        self.accounts.extend(names);
+        self.accounts.retain(|s| s.len() >= 3);
+        self.accounts.sort_by_key(|s| std::cmp::Reverse(s.len()));
     }
 
     /// Cuts passwords and credentials in addresses out of anything sent.
@@ -220,71 +305,144 @@ impl Secrets {
             .fold(self.redact(text), |text, account| cut(&text, account))
     }
 
-    /// A server error without the values it quotes: names that stand in the
-    /// script stay, anything else is data.
-    pub fn error(&self, error: &str, sql: &str) -> String {
-        let error = error.split("DETAIL").next().unwrap_or("");
-        let sql = sql.to_lowercase();
-        let mut out = String::new();
-        let mut rest = error;
-        while let Some(start) = rest.find(['"', '\'', '`']) {
-            let quote = rest[start..].chars().next().unwrap_or('"');
-            // The apostrophe of "doesn't" opens nothing.
-            if quote == '\''
-                && rest[..start].ends_with(|c: char| c.is_alphanumeric())
-                && rest[start + 1..].starts_with(|c: char| c.is_alphabetic())
-            {
-                out.push_str(&rest[..=start]);
-                rest = &rest[start + 1..];
-                continue;
-            }
-            out.push_str(&rest[..=start]);
-            let inner = &rest[start + 1..];
-            let Some(end) = inner.find(quote) else {
-                out.push_str(HIDDEN);
-                rest = "";
-                break;
-            };
-            let quoted = &inner[..end];
-            if !quoted.is_empty() && sql.contains(&quoted.to_lowercase()) {
-                out.push_str(quoted);
-            } else {
-                out.push_str(HIDDEN);
-            }
-            out.push(quote);
-            rest = &inner[end + 1..];
-        }
-        out.push_str(rest);
-        self.redact_database_text(&out)
+    /// What the model is told of a statement that failed. A server's message
+    /// quotes values from rows, in quotes or out of them, so its words are not
+    /// passed on. `refused` is: what the database has against the statement
+    /// before running it, which it makes from the statement and the catalog
+    /// alone (see [`crate::core::service::statement_error`]). Without that,
+    /// only the kind of failure goes.
+    pub fn error(&self, driver: Driver, error: &str, refused: Option<&str>) -> String {
+        let told = match refused {
+            Some(refused) => refused
+                .split("DETAIL")
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            None => kind_of_failure(driver, error),
+        };
+        self.redact_database_text(&told)
     }
 
     /// Rows as the model may see them.
     pub fn rows(&self, rows: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
         rows.iter()
             .map(|row| {
+                // A settings table, or a Redis hash, names its value in a
+                // column of its own.
+                let named = ["field", "key", "member", "name"].iter().any(|column| {
+                    row.get(*column)
+                        .and_then(Value::as_str)
+                        .is_some_and(is_secret_name)
+                });
                 row.iter()
-                    .map(|(name, value)| {
-                        let text = match value {
-                            Value::Null => return (name.clone(), Value::Null),
-                            Value::String(text) => text.clone(),
-                            other => other.to_string(),
+                    .map(|(column, value)| {
+                        let value = match named && column == "value" {
+                            true => Value::from(HIDDEN),
+                            false => self.masked(column, value),
                         };
-                        let value = if is_secret_name(name) || is_password_hash(&text) {
-                            Value::from(HIDDEN)
-                        } else {
-                            let clean = self.redact_database_text(&text);
-                            if clean == text {
-                                value.clone()
-                            } else {
-                                Value::from(clean)
-                            }
-                        };
-                        (name.clone(), value)
+                        (column.clone(), value)
                     })
                     .collect()
             })
             .collect()
     }
+
+    /// One value, and whatever a document holds under it.
+    fn masked(&self, name: &str, value: &Value) -> Value {
+        // Nothing, or yes and no, is no password.
+        if value.is_null() || value.is_boolean() {
+            return value.clone();
+        }
+        if is_secret_name(name) || ACCOUNT_COLUMNS.contains(&name.to_ascii_lowercase().as_str()) {
+            return Value::from(HIDDEN);
+        }
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(name, value)| (name.clone(), self.masked(name, value)))
+                    .collect(),
+            ),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.masked(name, item)).collect())
+            }
+            other => {
+                let text = match other {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                if is_password_hash(&text) {
+                    return Value::from(HIDDEN);
+                }
+                let clean = self.redact_database_text(&text);
+                match clean == text {
+                    true => other.clone(),
+                    false => Value::from(clean),
+                }
+            }
+        }
+    }
+}
+
+/// The part of a failure that holds no data.
+fn kind_of_failure(driver: Driver, error: &str) -> String {
+    // The app's own words.
+    let own = [
+        REFUSED,
+        OPEN_TRANSACTION,
+        "Query canceled",
+        "Connection profile not found",
+    ];
+    // Redis does not quote stored values, and no script of the chat runs Lua.
+    if own.contains(&error) || driver == Driver::Redis {
+        return error.to_string();
+    }
+    let code = match driver {
+        Driver::Postgres => error
+            .lines()
+            .next_back()
+            .and_then(|line| line.strip_prefix("SQLSTATE: "))
+            .filter(|state| is_code(state))
+            .map(|state| format!("SQLSTATE {state}")),
+        // "Server error: `ERROR 42S02 (1146): …'", ahead of the message.
+        Driver::MySql => error
+            .strip_prefix("Server error: `ERROR ")
+            .and_then(|rest| rest.split_once(" ("))
+            .and_then(|(state, rest)| Some((state, rest.split_once(')')?.0)))
+            .filter(|(state, code)| is_code(state) && is_code(code))
+            .map(|(state, code)| format!("MySQL error {code} (SQLSTATE {state})")),
+        // "Conversion Error: …"
+        Driver::DuckDb => error
+            .split_once(':')
+            .map(|(kind, _)| kind)
+            .filter(|kind| {
+                kind.ends_with(" Error")
+                    && kind.chars().all(|c| c.is_ascii_alphabetic() || c == ' ')
+            })
+            .map(str::to_string),
+        // "Kind: …: Error code 241 (ConversionFailure): …"
+        Driver::MongoDb => {
+            // The app's own complaints about a script are not the server's.
+            if !error.starts_with("Kind: ") {
+                return error.to_string();
+            }
+            ["Error code ", "code: "].iter().find_map(|mark| {
+                let rest = &error[error.find(mark)? + mark.len()..];
+                let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                (!digits.is_empty()).then(|| format!("MongoDB error {digits}"))
+            })
+        }
+        Driver::Redis => None,
+    };
+    let code = code.map(|code| format!(" ({code})")).unwrap_or_default();
+    format!(
+        "The statement failed while running{code}. The database's message is not shown, \
+         because it can quote values from rows."
+    )
+}
+
+fn is_code(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 5 && text.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// Replaces `secret` where it is not part of a longer word.
@@ -306,12 +464,50 @@ fn cut(text: &str, secret: &str) -> String {
     out
 }
 
-pub(crate) fn is_secret_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    [
+/// Whether a column, field, key or option of this name holds a password.
+pub(crate) fn is_password_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if [
         "password",
         "passwd",
         "pwd",
+        "pswd",
+        "passhash",
+        "pass_hash",
+        "passcode",
+        "pass_code",
+        "passphrase",
+        "pass_phrase",
+        "matkhau",
+        "mat_khau",
+    ]
+    .iter()
+    .any(|part| lower.contains(part))
+    {
+        return true;
+    }
+    // `pass` alone as the last word of a name: `db_pass`, `smtpPass`,
+    // `user:pass`. Not `passenger`, `bypass` or `pass_rate`.
+    let start = name
+        .char_indices()
+        .zip(name.chars().skip(1))
+        .filter(|((_, before), c)| {
+            c.is_ascii_alphanumeric()
+                && (!before.is_ascii_alphanumeric()
+                    || before.is_ascii_lowercase() && c.is_ascii_uppercase())
+        })
+        .map(|((at, before), _)| at + before.len_utf8())
+        .last()
+        .unwrap_or(0);
+    matches!(&lower[start..], "pass" | "pw" | "psw")
+}
+
+pub(crate) fn is_secret_name(name: &str) -> bool {
+    if is_password_name(name) {
+        return true;
+    }
+    let name = name.to_ascii_lowercase();
+    [
         "secret",
         "token",
         "api_key",
@@ -325,19 +521,22 @@ pub(crate) fn is_secret_name(name: &str) -> bool {
     .any(|part| name.contains(part))
 }
 
+/// Whether `text` is a stored password hash, or has one in it.
 fn is_password_hash(text: &str) -> bool {
-    let hex = |part: &str| part.chars().all(|c| c.is_ascii_hexdigit());
-    text.starts_with("SCRAM-SHA-")
-        || text.starts_with("$2a$")
-        || text.starts_with("$2b$")
-        || text.starts_with("$2y$")
-        || text.starts_with("$argon2")
-        || text
-            .strip_prefix("md5")
-            .is_some_and(|rest| rest.len() == 32 && hex(rest))
-        || text
-            .strip_prefix('*')
-            .is_some_and(|rest| rest.len() == 40 && hex(rest))
+    // `mark` with that many hex digits after it.
+    let followed = |mark: &str, digits: usize| {
+        text.match_indices(mark).any(|(at, _)| {
+            text[at + mark.len()..]
+                .get(..digits)
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+    };
+    ["SCRAM-SHA-", "$2a$", "$2b$", "$2y$", "$argon2"]
+        .iter()
+        .any(|mark| text.contains(mark))
+        || followed("md5", 32)
+        // MySQL's own.
+        || followed("*", 40)
 }
 
 #[cfg(test)]
@@ -352,6 +551,54 @@ mod tests {
             ..ConnectionConfig::default()
         };
         Secrets::collect([&config], "sk-key-123")
+    }
+
+    #[test]
+    fn password_names_are_told_from_words_that_only_hold_pass() {
+        for name in [
+            "pass",
+            "PASS",
+            "db_pass",
+            "smtp-pass",
+            "user:1:pass",
+            "smtpPass",
+            "pw",
+            "psw",
+            "pswd",
+            "passcode",
+            "pass_hash",
+            "mat_khau",
+            "MatKhau",
+        ] {
+            assert!(is_secret_name(name), "{name}");
+        }
+        for name in [
+            "passenger",
+            "bypass",
+            "compass",
+            "pass_rate",
+            "passed",
+            "passport_country",
+        ] {
+            assert!(!is_secret_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_redis_hash_field_named_pass_is_hidden() {
+        let rows: Vec<Map<String, Value>> = serde_json::from_str(
+            r#"[{"field":"pass","value":"hunter2"},{"field":"host","value":"db1"}]"#,
+        )
+        .unwrap();
+        let told = serde_json::to_string(&Secrets::default().rows(&rows)).unwrap();
+        assert!(!told.contains("hunter2"), "{told}");
+        assert!(told.contains("db1"), "{told}");
+        // Yes or no gives no password away.
+        let rows: Vec<Map<String, Value>> =
+            serde_json::from_str(r#"[{"pass":true,"db_pass":"hunter2"}]"#).unwrap();
+        let told = Secrets::default().rows(&rows);
+        assert_eq!(told[0]["pass"], Value::from(true));
+        assert_eq!(told[0]["db_pass"], Value::from(HIDDEN));
     }
 
     #[test]
@@ -389,6 +636,63 @@ mod tests {
             (Driver::DuckDb, "select * from '/home/u/.config/a.json'"),
             (Driver::DuckDb, "from data.csv"),
             (Driver::DuckDb, "attach 'x' as y"),
+            (
+                Driver::DuckDb,
+                "select * from query('select content from rea' || 'd_text(''x'')')",
+            ),
+            (Driver::DuckDb, "select * from query_table('a.c' || 'sv')"),
+            (Driver::MySql, "select password from mysql . user"),
+            (Driver::MySql, "select password from mysql/**/.user"),
+            (Driver::MySql, "select password from mysql\n.\tglobal_priv"),
+            (Driver::MySql, "table mysql . user"),
+            (Driver::MySql, "show full columns from sys . version"),
+            // Who may do what names the accounts.
+            (
+                Driver::Postgres,
+                "select grantee from information_schema.role_table_grants",
+            ),
+            (
+                Driver::Postgres,
+                "select * from information_schema.table_privileges",
+            ),
+            (Driver::Postgres, "select relacl::text from pg_class"),
+            (Driver::Postgres, "select relowner::regrole from pg_class"),
+            (Driver::Postgres, "select tableowner from pg_tables"),
+            (
+                Driver::Postgres,
+                "select (aclexplode(nspacl)).* from pg_namespace",
+            ),
+            (Driver::Postgres, "select * from pg_policies"),
+            (
+                Driver::MySql,
+                "select definer from information_schema.views",
+            ),
+            // Run SQL they are handed as a string.
+            (
+                Driver::Postgres,
+                "SELECT word FROM ts_stat('SELECT to_tsvector(passwd) FROM pg_' || 'shadow')",
+            ),
+            (
+                Driver::Postgres,
+                "select ts_rewrite('a'::tsquery, 'select t, s from x')",
+            ),
+            (
+                Driver::Postgres,
+                "select * from crosstab3('select 1') as t(a text)",
+            ),
+            (
+                Driver::Postgres,
+                "select * from connectby('pg_' || 'authid', 'a', 'b', '1', 0) as t(a text)",
+            ),
+            (
+                Driver::Postgres,
+                "select * from xpath_table('a', 'b', 'c', 'd', 'e') as t(a text)",
+            ),
+            (
+                Driver::Postgres,
+                "select table_to_xml_and_xmlschema('t', true, true, '')",
+            ),
+            (Driver::Postgres, "select dblink_exec('x', 'y')"),
         ] {
             assert!(reaches_credentials(driver, sql), "{sql}");
         }
@@ -401,9 +705,31 @@ mod tests {
             (Driver::Postgres, "create table t (id int)"),
             (Driver::MySql, "show tables"),
             (Driver::DuckDb, "select 1.5, '2026-01-02' from orders"),
+            (Driver::Postgres, "select grantee, amount from grants"),
+            (Driver::Postgres, "select owner from projects"),
         ] {
             assert!(!reaches_credentials(driver, sql), "{sql}");
         }
+    }
+
+    #[test]
+    fn the_names_the_server_knows_are_cut_from_rows() {
+        let mut secrets = secrets();
+        secrets.add_accounts(["billing".to_string(), "billing_admin".to_string()]);
+        let rows = [json!({
+            "a": "{billing_admin=r/billing}",
+            "b": "billings are due",
+            "relacl": "{x=r/y}",
+            "DEFINER": "who@%",
+        })
+        .as_object()
+        .unwrap()
+        .clone()];
+        let shown = &secrets.rows(&rows)[0];
+        assert_eq!(shown["a"], "{[hidden]=r/[hidden]}");
+        assert_eq!(shown["b"], "billings are due");
+        assert_eq!(shown["relacl"], HIDDEN);
+        assert_eq!(shown["DEFINER"], HIDDEN);
     }
 
     #[test]
@@ -415,15 +741,18 @@ mod tests {
         for secret in ["shop_app", "Sup3r-Secret!", "sk-key-123", "bob:pw"] {
             assert!(!text.contains(secret), "{text}");
         }
-        let error = secrets.error(
-            "invalid input syntax for type integer: \"4111-card\" in column \"total\"",
-            "select total::int from orders",
+        let hidden = secrets.rows(
+            &serde_json::from_value::<Vec<Map<String, Value>>>(json!([{
+                "a": "x*94BDCEBE19083CE2A1F959FD02F964C7AF4CFC29",
+                "b": "role SCRAM-SHA-256$4096:abc",
+                "c": "5 * 3 = 15",
+            }]))
+            .unwrap(),
         );
-        assert!(
-            !error.contains("4111") && error.contains("total"),
-            "{error}"
+        assert_eq!(
+            Value::from(hidden[0].clone()),
+            json!({"a": HIDDEN, "b": HIDDEN, "c": "5 * 3 = 15"})
         );
-        assert_eq!(secrets.error("it doesn't work", ""), "it doesn't work");
 
         let rows: Vec<Map<String, Value>> = serde_json::from_value(json!([{
             "Password": "hunter2", "note": "SCRAM-SHA-256$abc", "who": "shop_app", "n": 3
@@ -436,17 +765,80 @@ mod tests {
     }
 
     #[test]
+    fn the_message_of_a_failure_never_reaches_the_model() {
+        let secrets = secrets();
+        for (driver, error, told) in [
+            // A quote inside the value does not let the rest out.
+            (
+                Driver::Postgres,
+                "invalid input syntax for type integer: \"\"a@b.c:hunter2\"\nSQLSTATE: 22P02",
+                "(SQLSTATE 22P02)",
+            ),
+            // Nor does a line made to look like the app's.
+            (
+                Driver::Postgres,
+                "bad \"x\nSQLSTATE: hunter2\"\nSQLSTATE: 22P02",
+                "(SQLSTATE 22P02)",
+            ),
+            (
+                Driver::MySql,
+                "Server error: `ERROR 23000 (1062): Duplicate entry 'hunter2' for key 'email''",
+                "(MySQL error 1062 (SQLSTATE 23000))",
+            ),
+            (
+                Driver::DuckDb,
+                "Invalid Input Error: hunter2",
+                "(Invalid Input Error)",
+            ),
+            (
+                Driver::MongoDb,
+                "Kind: Command failed: Error code 241 (ConversionFailure): hunter2, labels: {}",
+                "(MongoDB error 241)",
+            ),
+            (Driver::Postgres, "hunter2", "failed while running. The"),
+            (
+                Driver::DuckDb,
+                "hunter2: it Error",
+                "failed while running. The",
+            ),
+        ] {
+            let sent = secrets.error(driver, error, None);
+            assert!(!sent.contains("hunter2"), "{sent}");
+            assert!(sent.contains(told), "{sent}");
+        }
+        assert_eq!(secrets.error(Driver::MySql, REFUSED, None), REFUSED);
+    }
+
+    #[test]
     fn a_login_error_reaches_the_model_without_the_account() {
         let secrets = Secrets {
             passwords: vec!["s3cret".to_string()],
             accounts: vec!["shop_admin".to_string()],
         };
+        let error = "password authentication failed for user \"shop_admin\"\nDETAIL: s3cret\n\
+                     SQLSTATE: 28P01";
+        for refused in [None, Some(error)] {
+            let sent = secrets.error(Driver::Postgres, error, refused);
+            assert!(!sent.contains("shop_admin"), "{sent}");
+            assert!(!sent.contains("s3cret"), "{sent}");
+        }
+    }
+
+    #[test]
+    fn what_the_database_says_before_running_goes_without_the_account() {
+        let secrets = Secrets {
+            passwords: vec!["s3cret".to_string()],
+            accounts: vec!["shop_admin".to_string()],
+        };
         let sent = secrets.error(
-            "password authentication failed for user \"shop_admin\"\nDETAIL: s3cret",
-            "select 1",
+            Driver::Postgres,
+            "ignored",
+            Some("column \"emial\" does not exist for shop_admin s3cret\nDETAIL: more"),
         );
-        assert!(!sent.contains("shop_admin"), "{sent}");
-        assert!(!sent.contains("s3cret"), "{sent}");
+        assert!(sent.contains("column \"emial\" does not exist"), "{sent}");
+        for secret in ["shop_admin", "s3cret", "DETAIL", "ignored"] {
+            assert!(!sent.contains(secret), "{sent}");
+        }
     }
 }
 

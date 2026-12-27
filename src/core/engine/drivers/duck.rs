@@ -1,12 +1,14 @@
 //! DuckDB: opening the file and running on a blocking thread.
 
+use super::stop::{Canceller, on_duckdb};
 use super::{ConnKind, driver_error};
+use crate::core::export::RowWriter;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::query::{Field, QueryOutput};
 use serde_json::{Map, Value};
 use std::sync::{Arc, Mutex as StdMutex};
 
-pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String> {
+pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<(ConnKind, Canceller), String> {
     let connection = match crate::core::engine::duckdb::duckdb_target(&config.database)? {
         crate::core::engine::duckdb::DuckDbTarget::Memory => duckdb::Connection::open_in_memory(),
         crate::core::engine::duckdb::DuckDbTarget::File(path) => {
@@ -19,19 +21,27 @@ pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String>
         }
     }
     .map_err(driver_error)?;
-    Ok(ConnKind::DuckDb(Arc::new(StdMutex::new(connection))))
+    let canceller = Canceller::DuckDb(connection.interrupt_handle());
+    Ok((
+        ConnKind::DuckDb(Arc::new(StdMutex::new(connection))),
+        canceller,
+    ))
 }
 
 pub(super) async fn run_duckdb_async(
     connection: Arc<StdMutex<duckdb::Connection>>,
+    canceller: &Canceller,
     sql: String,
 ) -> Result<QueryOutput, String> {
-    tokio::task::spawn_blocking(move || {
-        let guard = connection.lock().map_err(|e| driver_error(e.to_string()))?;
-        run_duckdb(&guard, &sql)
+    on_duckdb(connection, canceller, move |conn, run| {
+        let statements = crate::core::sql::split::split_sql_statements(Driver::DuckDb, &sql);
+        let outputs = statements
+            .iter()
+            .map(|statement| run.statement(|| run_duckdb_statement(conn, statement)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(QueryOutput::last_row_output(outputs))
     })
     .await
-    .map_err(driver_error)?
 }
 
 pub(super) async fn duckdb_transaction(
@@ -88,6 +98,12 @@ pub(super) fn run_duckdb_statement(
         keyword.as_str(),
         "SELECT"
             | "WITH"
+            | "FROM"
+            | "PIVOT"
+            | "PIVOT_WIDER"
+            | "PIVOT_LONGER"
+            | "UNPIVOT"
+            | "CALL"
             | "SHOW"
             | "PRAGMA"
             | "EXPLAIN"
@@ -105,12 +121,7 @@ pub(super) fn run_duckdb_statement(
             .unwrap_or_default();
         let mut out_rows = Vec::new();
         while let Some(row) = rows.next().map_err(driver_error)? {
-            let mut map = Map::new();
-            for (index, name) in columns.iter().enumerate() {
-                let value = row.get_ref(index).map_err(driver_error)?;
-                map.insert(name.clone(), decode_duckdb_value(&value));
-            }
-            out_rows.push(map);
+            out_rows.push(duckdb_row(row, &columns)?);
         }
         let fields = columns
             .into_iter()
@@ -135,6 +146,34 @@ pub(super) fn run_duckdb_statement(
             command: keyword,
         })
     }
+}
+
+fn duckdb_row(row: &duckdb::Row<'_>, columns: &[String]) -> Result<Map<String, Value>, String> {
+    let mut map = Map::new();
+    for (index, name) in columns.iter().enumerate() {
+        let value = row.get_ref(index).map_err(driver_error)?;
+        map.insert(name.clone(), decode_duckdb_value(&value));
+    }
+    Ok(map)
+}
+
+/// Hands every row of one statement to `writer`.
+pub(super) fn export_duckdb(
+    conn: &duckdb::Connection,
+    statement: &str,
+    writer: &mut RowWriter,
+) -> Result<(), String> {
+    let mut prepared = conn.prepare(statement).map_err(driver_error)?;
+    let mut rows = prepared.query([]).map_err(driver_error)?;
+    let columns: Vec<String> = rows
+        .as_ref()
+        .map(|stmt| stmt.column_names())
+        .unwrap_or_default();
+    writer.columns(columns.clone())?;
+    while let Some(row) = rows.next().map_err(driver_error)? {
+        writer.row(&duckdb_row(row, &columns)?)?;
+    }
+    Ok(())
 }
 
 fn decode_duckdb_value(value: &duckdb::types::ValueRef<'_>) -> Value {
@@ -265,7 +304,18 @@ mod tests {
         assert_eq!(conn.count("main", "items", None, None).await.unwrap(), 2);
 
         let preview = conn
-            .preview("main", "items", 1, 1, Some("id"), "ASC", None, None, None)
+            .preview(
+                "main",
+                "items",
+                1,
+                1,
+                Some("id"),
+                "ASC",
+                None,
+                None,
+                None,
+                &[],
+            )
             .await
             .unwrap();
         assert_eq!(preview.rows.len(), 1);
@@ -292,5 +342,23 @@ mod tests {
 
         let plan = conn.explain("SELECT * FROM items").await.unwrap();
         assert!(plan[0]["Plan"]["Node Type"].is_string());
+    }
+
+    #[test]
+    fn a_statement_that_starts_without_select_still_gives_its_rows() {
+        let conn = duckdb::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE u (a INTEGER, b INTEGER); INSERT INTO u VALUES (1, 2)")
+            .unwrap();
+        for sql in [
+            "FROM u",
+            "from u select a",
+            "PIVOT u ON a USING sum(b)",
+            "UNPIVOT u ON a, b",
+            "CALL pragma_version()",
+        ] {
+            let output = run_duckdb_statement(&conn, sql).expect(sql);
+            assert!(!output.fields.is_empty(), "{sql}");
+            assert!(!output.rows.is_empty(), "{sql}");
+        }
     }
 }

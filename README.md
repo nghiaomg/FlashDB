@@ -28,7 +28,8 @@ Ask in plain words, or write the query yourself. Pure Rust, GPU-rendered, no web
 
 - **One window for five engines.** Relational, document and key-value stores
   share the same explorer, tabs and grids.
-- **AI that waits for you.** The model proposes SQL; you run or decline it.
+- **AI that waits for you.** The model proposes SQL, MongoDB or Redis commands;
+  you run or decline them.
 - **Careful with your data.** Edits are previewed, backups carry checksums, and
   passwords are masked in the activity log.
 - **Native.** Rust and [GPUI](https://www.gpui.rs/), the UI framework from Zed:
@@ -83,7 +84,7 @@ running.
 | | |
 | --- | --- |
 | **Query** | SQL editor with formatting and `EXPLAIN`, a result per statement, transaction controls, visual query builder, filter builder, history, snippets in folders |
-| **Data** | Paged grids, foreign keys you can follow, inline editing with a SQL preview, CSV / JSON / XLSX import and export, sensitive-data masking |
+| **Data** | Paged grids, foreign keys you can follow, inline editing with a SQL preview, CSV / JSON / XLSX import and export of whole tables and results, sensitive-data masking |
 | **Insight** | Charts, column profile, ER diagram, schema check, compare two schemas or row sets, server monitor |
 | **PostgreSQL** | Table and index forms, `ALTER TABLE`, grants, roles, `VACUUM` / `REINDEX`, impact analysis before a drop |
 | **MongoDB** | Documents, sampled schema, indexes (TTL, wildcard), validation rules, explain, aggregation builder |
@@ -92,20 +93,38 @@ running.
 
 ## Chat mode and what the model sees
 
-Chat is the default mode, for SQL connections. Set it up under
+Chat is the default mode. Set it up under
 *Settings › AI Agent* with an Anthropic key, or any OpenAI-compatible server
 (OpenAI, OpenRouter, Ollama, …).
 
-- Table and column names are sent to the model. Result rows are not, unless you
-  turn on *AI sees results*.
+- Table and column names are sent to the model; for MongoDB, collection and
+  field names; for Redis, the shapes of key names (`user:*:profile`) and hash
+  fields. Result rows are not, unless you turn on *AI sees results*.
+- A result card draws charts and exports to CSV, JSON or XLSX, without going
+  through the model.
+- In Classic mode, a failed statement has *Explain and fix*. It sends the
+  statement, what the database says is wrong with it, and table and column
+  names. The suggestion is shown as a change, and nothing runs until you do.
 - *Auto-run reads* is off by default. When on, read-only scripts run without
-  asking, inside a read-only transaction that the database enforces.
+  asking. SQL databases run them in a read-only transaction that they enforce;
+  for MongoDB and Redis the check rests on the app. Stop cancels them on the
+  server (PostgreSQL, MySQL, DuckDB), and they are in the activity log.
 - Database accounts and passwords are not given to the model. Scripts that
   reach for credential catalogs, server files, other sessions or account
   statements are refused, known secrets are cut from everything sent, and
-  results and error messages are masked. These checks cannot see into a view or
+  results are masked, the server's account names included. On DuckDB the model takes rows only from tables,
+  subqueries and a few listing functions. These checks cannot see into a view or
   function that already exists, so connect the chat with a database login that
   has only the rights it needs.
+- A statement's error can quote values from rows. The model gets what the
+  database says before running it, such as an unknown column or a syntax error.
+  For a failure while running it gets the error code, not the message; on Redis
+  it gets the message.
+- On MongoDB and Redis only known data commands run. MongoDB commands name an
+  ordinary collection outside the `admin`, `local` and `config` databases; on
+  Redis, `ACL`, `CONFIG`, `CLIENT`, `SLOWLOG`, scripts and server commands are
+  refused. So is JavaScript run by the MongoDB server (`$where`, `$function`,
+  `$accumulator`).
 - The API key is kept in the system keychain; the conversations are saved in the
   settings file in plain text.
 
@@ -145,6 +164,7 @@ src/
   ui/                  Data grid, cell view, value masking, shared widgets
   features/            One folder per feature, views and logic together
     connections/       Connection form, URL parsing, connection check
+    export/            Writing a whole result to a file in the background
     query/             Editor, history, snippets, builder, charts, plans
     table/             Browse, filter, edit, add and rename
     chat/              Chat mode
@@ -259,6 +279,12 @@ Where there is no keychain, for example a Linux session without a Secret
 Service, they stay in the file in plain text, and *Settings* says so. A version
 older than 0.1.7 cannot read passwords that have been moved.
 
+The key of an SSH server is saved the first time (`known_hosts`, next to the
+settings file), and a server that later shows another one is refused. A key in
+your own `~/.ssh/known_hosts` counts too. After a server's key was really
+changed, *Forget saved key* in the connection's SSH settings lets the new one be
+saved.
+
 ## Localisation
 
 The language is a persisted preference (`preferences.language`) and can be
@@ -290,14 +316,20 @@ packaging/new-update-key.sh
 Follow what it prints: the private half becomes the repository secret
 `UPDATE_SIGNING_KEY`, the public half is committed as
 `packaging/update-key.pub`. Releases are then signed, and builds from that
-commit on install nothing without a valid signature. Keep the private key: if it
+commit on install nothing without a valid signature. From 0.2.0 the signature
+also covers the version number, through the `VERSION` file the workflow lists in
+`SHA256SUMS`, so an old release cannot be put up again as a new one. Keep the private key: if it
 is lost, those copies cannot update themselves and have to be installed again by
 hand.
 
 ## Good to know
 
-- Long reads in the editor load 1000 rows at a time. Export and charts use the
-  loaded rows, and paging without `ORDER BY` can repeat or skip rows.
+- Long reads in the editor load 1000 rows at a time, and charts use the loaded
+  rows. Exporting reads the statement again and writes every row to the file.
+  A read that may change data, through a function of your own or a view on
+  one, is run once and loads every row, and is not run again for an export.
+- A read of one table with a primary key is paged in key order. Other reads
+  without `ORDER BY` can repeat or skip rows from one page to the next.
 - Release builds carry no code-signing certificate, so Windows and macOS warn
   on the first start.
 - Some features of the earlier Tauri app are not ported yet, among them JSON

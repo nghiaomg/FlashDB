@@ -7,6 +7,7 @@ use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
 use crate::core::sql::dry_run;
 use crate::core::sql::query_guard::{bind_params, extract_params, risks};
+use crate::features::query::fix::Fix;
 use crate::i18n;
 use crate::ui::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
 use gpui_kit::base::Disableable as _;
@@ -30,7 +31,11 @@ enum Preview {
     /// Nothing to show, for a reason the statement can still run under.
     Unavailable(SharedString),
     /// The statement did not work: there is nothing to apply.
-    Failed(SharedString),
+    Failed {
+        shown: SharedString,
+        /// The server's own words, which a fix is asked about.
+        error: String,
+    },
 }
 
 struct GuardForm {
@@ -93,7 +98,10 @@ impl GuardForm {
             return;
         }
         if reply["ok"].as_bool() != Some(true) {
-            self.preview = Preview::Failed(AppView::reply_error(reply).into());
+            self.preview = Preview::Failed {
+                shown: AppView::reply_error(reply).into(),
+                error: reply["error"].as_str().unwrap_or("").to_string(),
+            };
             cx.notify();
             return;
         }
@@ -135,6 +143,26 @@ impl GuardForm {
         }
         window.close_dialog(cx);
     }
+
+    /// Leaves the dialog to ask the model about the statement that failed.
+    fn fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Preview::Failed { shown, error } = &self.preview else {
+            return;
+        };
+        let (shown, fix) = (shown.clone(), Fix::offered(&self.bound_sql(cx), error));
+        let (tab_id, app) = (self.tab_id, self.app.clone());
+        window.close_dialog(cx);
+        let Some(app) = app.upgrade() else {
+            return;
+        };
+        app.update(cx, |app, cx| {
+            if let Some(query) = app.query_tab_mut(tab_id) {
+                query.error = Some(shown);
+                query.fix = fix;
+                app.ask_fix(tab_id, window, cx);
+            }
+        });
+    }
 }
 
 impl Render for GuardForm {
@@ -166,10 +194,10 @@ impl Render for GuardForm {
                 Preview::Unavailable(reason) => {
                     Some(div().child(reason.clone()).into_any_element())
                 }
-                Preview::Failed(error) => Some(
+                Preview::Failed { shown, .. } => Some(
                     div()
                         .text_color(cx.theme().danger)
-                        .child(error.clone())
+                        .child(shown.clone())
                         .into_any_element(),
                 ),
                 Preview::Ready { summary, rows } => Some(
@@ -191,9 +219,20 @@ impl Render for GuardForm {
                     .gap_2()
                     .justify_end()
                     .children(
+                        matches!(&self.preview, Preview::Failed { error, .. }
+                            if self.driver.is_sql() && Fix::offered("", error).is_some())
+                        .then(|| {
+                            Button::new("guard-fix")
+                                .ghost()
+                                .label(i18n::t("fix.button"))
+                                .tooltip(i18n::t("fix.sends"))
+                                .on_click(cx.listener(|this, _, window, cx| this.fix(window, cx)))
+                        }),
+                    )
+                    .children(
                         (self.previewable
                             && (!self.params.is_empty()
-                                || matches!(self.preview, Preview::Failed(_))))
+                                || matches!(self.preview, Preview::Failed { .. })))
                         .then(|| {
                             Button::new("guard-preview")
                                 .ghost()
@@ -221,7 +260,9 @@ impl Render for GuardForm {
                                 self.previewable
                                     && matches!(
                                         self.preview,
-                                        Preview::Missing | Preview::Loading | Preview::Failed(_)
+                                        Preview::Missing
+                                            | Preview::Loading
+                                            | Preview::Failed { .. }
                                     ),
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),

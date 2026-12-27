@@ -5,6 +5,7 @@
 mod attack_tests;
 mod cancel;
 mod documents;
+mod export;
 mod query;
 #[cfg(test)]
 mod read_only_tests;
@@ -12,6 +13,7 @@ mod schema;
 
 pub use cancel::*;
 pub use documents::*;
+pub use export::*;
 pub use query::*;
 pub use schema::*;
 

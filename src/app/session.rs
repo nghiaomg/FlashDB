@@ -2,14 +2,63 @@
 //! the next time the app starts.
 
 use crate::app::{AppView, Mode, TabBody};
+use crate::core::engine::mongo::split_json_statements;
+use crate::core::engine::redis_driver::split_redis_commands;
 use crate::core::model::activity::holds_password;
+use crate::core::model::driver::Driver;
 use crate::core::model::session::{SavedSession, SavedTab};
+use crate::core::sql::split::split_sql_statements;
 use crate::core::storage::prefs;
+use crate::i18n::t;
 use gpui_kit::*;
 use std::time::Duration;
 
 /// How long changes collect before the file is written.
 const SETTLE: Duration = Duration::from_millis(700);
+
+/// Stands where a statement with a password stood. No server knows it, so a
+/// script that lost a statement does not run on as if it were whole.
+const NOT_SAVED: &str = "PASSWORD_NOT_SAVED";
+
+/// `script` as it may be written to disk: a password typed into it is not.
+/// Each statement that spells one out gives way to a note; the others stay.
+fn without_passwords(driver: Driver, script: &str) -> String {
+    if !holds_password(script) {
+        return script.to_string();
+    }
+    let why = t("session.passwordNotSaved");
+    let note = match driver {
+        Driver::Redis => format!("# {why}\n{NOT_SAVED}"),
+        // A command is JSON, which has no comments.
+        Driver::MongoDb => NOT_SAVED.to_string(),
+        _ => format!("/* {why} */\n{NOT_SAVED}"),
+    };
+    let statements = match driver {
+        Driver::Redis => split_redis_commands(script),
+        Driver::MongoDb => split_json_statements(script),
+        _ => split_sql_statements(driver, script),
+    };
+    // Between statements stand comments, which may spell one out too.
+    let between = |text: &str| -> String {
+        text.split_inclusive('\n')
+            .filter(|line| !holds_password(line))
+            .collect()
+    };
+    let mut saved = String::new();
+    let mut rest = script;
+    for statement in statements {
+        let Some(at) = rest.find(&statement) else {
+            return note;
+        };
+        saved += &between(&rest[..at]);
+        saved += match holds_password(&statement) {
+            true => &note,
+            false => &statement,
+        };
+        rest = &rest[at + statement.len()..];
+    }
+    saved + &between(rest)
+}
 
 impl AppView {
     fn snapshot(&self, cx: &App) -> SavedSession {
@@ -20,15 +69,12 @@ impl AppView {
         for tab in &self.tabs {
             let saved = match &tab.body {
                 TabBody::Query(query) => {
-                    let sql = query.editor_text(cx);
+                    let driver = self
+                        .profile(&query.connection_id)
+                        .map_or(Driver::Postgres, |profile| profile.config.driver);
                     SavedTab::Query {
                         connection: query.connection_id.clone(),
-                        // A password typed into a script is not written down.
-                        sql: if holds_password(&sql) {
-                            String::new()
-                        } else {
-                            sql
-                        },
+                        sql: without_passwords(driver, &query.editor_text(cx)),
                     }
                 }
                 TabBody::Table(view) => SavedTab::Table {
@@ -122,5 +168,52 @@ impl AppView {
         for id in tabs {
             self.load_table(id, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui_kit brings a `test` macro of its own.
+    use super::{Driver, NOT_SAVED, split_redis_commands, split_sql_statements, without_passwords};
+
+    #[test]
+    fn only_the_statements_with_a_password_are_left_out() {
+        let note = |driver| without_passwords(driver, "AUTH 'hunter2'");
+        let script = "-- report\nSELECT * FROM a;\nALTER USER b PASSWORD 'hunter2';\nSELECT 2;\n";
+        let saved = without_passwords(Driver::Postgres, script);
+        assert!(!saved.contains("hunter2"), "{saved}");
+        assert!(
+            saved.starts_with("-- report\nSELECT * FROM a;\n"),
+            "{saved}"
+        );
+        assert!(
+            saved.ends_with("PASSWORD_NOT_SAVED;\nSELECT 2;\n"),
+            "{saved}"
+        );
+        // The note alone runs nothing but the marker, which fails.
+        let left = split_sql_statements(Driver::Postgres, &note(Driver::Postgres));
+        assert!(left.iter().all(|one| one.ends_with(NOT_SAVED)), "{left:?}");
+
+        let commands = "GET a\nAUTH hunter2\n# AUTH hunter2\nHSET u pass hunter2\nGET b\n";
+        let saved = without_passwords(Driver::Redis, commands);
+        assert!(!saved.contains("hunter2"), "{saved}");
+        assert!(
+            saved.contains("GET a\n") && saved.contains("GET b\n"),
+            "{saved}"
+        );
+        assert_eq!(
+            split_redis_commands(&saved),
+            ["GET a", NOT_SAVED, NOT_SAVED, "GET b"]
+        );
+
+        let commands = r#"{"operation":"find","collection":"a","database":"d"};
+{"createUser":"a","pwd":"hunter2"}"#;
+        let saved = without_passwords(Driver::MongoDb, commands);
+        assert!(!saved.contains("hunter2"), "{saved}");
+        assert!(saved.contains(r#""operation":"find""#), "{saved}");
+
+        // A column of that name is no password.
+        let plain = "SELECT password FROM users; SELECT 'x'";
+        assert_eq!(without_passwords(Driver::Postgres, plain), plain);
     }
 }

@@ -176,6 +176,11 @@ pub struct AppView {
     pub active_tab: Option<u64>,
     pub next_tab_id: u64,
     pub status: SharedString,
+    /// The export under way, or the last one until its note is closed.
+    pub export: Option<crate::features::export::ExportJob>,
+    pub(crate) export_runs: u64,
+    /// Fixes asked of the model, to tell their replies apart.
+    pub(crate) fix_asked: u64,
     /// Table and column names per connection, for editor completion.
     pub(crate) schemas: std::collections::HashMap<String, completion::SharedSchema>,
     filter: Entity<InputState>,
@@ -276,6 +281,9 @@ impl AppView {
             next_tab_id: 1,
             schemas: Default::default(),
             status: i18n::t("statusbar.disconnected").into(),
+            export: None,
+            export_runs: 0,
+            fix_asked: 0,
             filter,
             snippet_search,
             closed_folders: Default::default(),
@@ -814,7 +822,10 @@ impl AppView {
                             .profile(&query.connection_id)
                             .is_some_and(|profile| profile.is_read_only());
                         let open = self.transactions.contains(&query.connection_id);
-                        query.render(id, open, read_only, cx).into_any_element()
+                        let model = self.chat.config.model();
+                        query
+                            .render(id, open, read_only, model, cx)
+                            .into_any_element()
                     }
                     TabBody::Table(table) => table.render(id, cx).into_any_element(),
                     TabBody::Diagnostics(diag) => {
@@ -875,9 +886,12 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(self.status.clone()),
+                    .text_ellipsis()
+                    // A server error runs over several lines; the bar has one.
+                    .child(SharedString::from(self.status.replace('\n', " "))),
             )
             .child(div().whitespace_nowrap().child(connection))
     }
@@ -918,6 +932,7 @@ impl Render for AppView {
             }))
             .child(self.render_toolbar(cx))
             .children(self.render_update_banner(cx))
+            .children(self.render_export_banner(cx))
             .map(|window| match self.mode {
                 _ if self.settings.is_some() => window.children(
                     self.settings

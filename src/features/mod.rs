@@ -6,6 +6,7 @@ pub mod admin;
 pub mod analyze;
 pub mod chat;
 pub mod connections;
+pub mod export;
 pub mod mongo;
 pub mod query;
 pub mod schema;

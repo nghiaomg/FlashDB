@@ -1,27 +1,36 @@
-//! The chat mode: asking in plain words, with the model running SQL through
-//! cards the user can see and approve.
+//! The chat mode: asking in plain words, with the model running SQL, MongoDB or
+//! Redis commands through cards the user can see and approve.
 
 use crate::app::{AppView, Mode, backend_runtime, run_backend};
 use crate::core::llm::llm_client;
 use crate::core::llm::{Config, Message, Reply, TOOL};
 use crate::core::model::conversation::{Conversation, Item, Query, State};
+use crate::core::model::driver::Driver;
 use crate::core::model::workspace::now_millis;
-use crate::core::security::read_only::is_read_only;
-use crate::core::security::secrets::{Secrets, reaches_credentials};
-use crate::core::service;
+use crate::core::security::secrets::Secrets;
+use crate::core::service::{self, Backend};
 use crate::core::snapshot;
 use crate::core::storage::prefs;
-use crate::features::chat::prompt::{report, system_prompt};
+use crate::features::chat::commands::{
+    columns_from_rows, only_reads, refusal, replies_unnamed_secrets,
+};
+use crate::features::chat::outline;
+use crate::features::chat::prompt::{
+    change_report, mongo_prompt, redis_prompt, report, system_prompt,
+};
+use crate::features::query::chart_view::{ChartChoice, ChatCard};
 use crate::i18n;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::HashMap;
 use tokio::sync::{mpsc, oneshot};
 
 /// Replies with scripts that may follow one question without the user.
 const MAX_STEPS: usize = 12;
 const KEPT_CHATS: usize = 50;
-const KEPT_ROWS: usize = 200;
+/// Rows of a result kept for its card: what the preview and the chart draw.
+const KEPT_ROWS: usize = 1000;
 const SCHEMA_TABLES: usize = 500;
 const RUN_KEY: &str = "chat";
 
@@ -41,6 +50,8 @@ pub struct ChatState {
     /// Bumped on stop, so that late results are dropped.
     turn: u64,
     pub(crate) steps: usize,
+    /// The result cards showing a chart.
+    pub charts: HashMap<ChatCard, ChartChoice>,
 }
 
 impl ChatState {
@@ -73,6 +84,7 @@ impl ChatState {
             stop: None,
             turn: 0,
             steps: 0,
+            charts: HashMap::new(),
         };
         (state, events)
     }
@@ -87,12 +99,8 @@ impl ChatState {
     }
 }
 
-/// What the model is told when a script is refused for what it reads.
-const BLOCKED: &str = "Blocked by the app: this script could read accounts, passwords, server \
-    files or other sessions, which you are never given. Do not try another way.";
-
 impl AppView {
-    fn chat_secrets(&self) -> Secrets {
+    pub(crate) fn chat_secrets(&self) -> Secrets {
         Secrets::collect(
             self.profiles.iter().map(|profile| &profile.config),
             &self.chat.config.api_key,
@@ -237,7 +245,6 @@ impl AppView {
         } else {
             match self.chat_connection() {
                 Some(id) if !self.connected.contains(&id) => Some("chat.needsConnection"),
-                Some(id) if !self.table_driver(&id).is_sql() => Some("chat.sqlOnly"),
                 Some(_) => None,
                 None => Some("chat.needsConnection"),
             }
@@ -274,13 +281,15 @@ impl AppView {
         let messages = redacted(self.chat.current.messages(), &secrets);
         let connection_id = self.chat.current.connection_id.clone();
         let driver = self.table_driver(&connection_id);
+        let database = self
+            .profile(&connection_id)
+            .map(|profile| profile.config.database.trim().to_string())
+            .unwrap_or_default();
         let mut system = self.chat.current.system.clone();
         let request = backend_runtime().spawn(async move {
             let work = async {
                 if system.is_empty() {
-                    let schema =
-                        snapshot::load(&backend, &connection_id, driver, SCHEMA_TABLES).await?;
-                    system = system_prompt(&format!("{driver:?}"), &schema);
+                    system = instructions(&backend, &connection_id, driver, &database).await?;
                 }
                 let sent = secrets.redact(&system);
                 let reply = llm_client::stream(&config, &sent, &messages, sender).await?;
@@ -353,10 +362,8 @@ impl AppView {
                         let sql = call.argument("sql");
                         let refused = if sql.trim().is_empty() {
                             Some(format!("Call {TOOL} with a non-empty `sql` string."))
-                        } else if reaches_credentials(driver, &sql) {
-                            Some(BLOCKED.to_string())
                         } else {
-                            None
+                            refusal(driver, &sql).map(str::to_string)
                         };
                         Query {
                             purpose: call.argument("purpose"),
@@ -401,7 +408,7 @@ impl AppView {
         }
         if let Some(next) = queries.iter().find(|q| q.state == State::Waiting) {
             let driver = self.table_driver(&self.chat.current.connection_id);
-            if self.chat.auto_run && is_read_only(driver, &next.sql) {
+            if self.chat.auto_run && only_reads(driver, &next.sql) {
                 let id = next.id.clone();
                 return self.run_chat_query(&id, false, cx);
             }
@@ -438,9 +445,9 @@ impl AppView {
         if query.state != State::Waiting {
             return;
         }
-        if reaches_credentials(driver, &query.sql) {
+        if let Some(why) = refusal(driver, &query.sql) {
             query.state = State::Failed;
-            query.report = BLOCKED.to_string();
+            query.report = why.to_string();
             return self.advance_chat(cx);
         }
         query.state = State::Running;
@@ -451,11 +458,17 @@ impl AppView {
             cx,
             self.backend.clone(),
             move |backend| async move {
-                if approved {
+                let mut reply = if approved {
                     service::run_cancellable(&backend, RUN_KEY, &connection_id, &sql, false).await
                 } else {
-                    service::query_read_only(&backend, &connection_id, &sql).await
+                    service::read_only_cancellable(&backend, RUN_KEY, &connection_id, &sql).await
+                };
+                if reply["ok"].as_bool() != Some(true) {
+                    let refused = service::statement_error(&backend, &connection_id, &sql).await;
+                    reply["refused"] = json!(refused);
                 }
+                reply["accounts"] = json!(service::account_names(&backend, &connection_id).await);
+                reply
             },
             move |this: &mut Self, reply, cx| {
                 if this.chat.turn == turn {
@@ -468,7 +481,15 @@ impl AppView {
 
     pub(crate) fn finish_chat_query(&mut self, id: &str, reply: &Value, cx: &mut Context<Self>) {
         let share_rows = self.chat.share_rows;
-        let secrets = self.chat_secrets();
+        let mut secrets = self.chat_secrets();
+        secrets.add_accounts(
+            reply["accounts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_string)),
+        );
+        let driver = self.table_driver(&self.chat.current.connection_id);
         let Some(query) = self.chat.current.query_mut(id) else {
             return;
         };
@@ -487,18 +508,29 @@ impl AppView {
                 .collect();
             query.row_count = reply["rowCount"].as_u64().unwrap_or(0);
             // The user sees the rows as they are; the model a masked copy.
-            query.report = report(
-                &query.columns,
-                &secrets.rows(&rows),
-                query.row_count,
-                share_rows,
-            );
+            let shown = secrets.rows(&rows);
+            let pivoted = columns_from_rows(driver, &query.sql);
+            let share = share_rows && !pivoted && !replies_unnamed_secrets(driver, &query.sql);
+            let named = match pivoted && !query.columns.is_empty() {
+                true => vec![format!(
+                    "{}, named after values of rows, so not told to you",
+                    query.columns.len()
+                )],
+                false => query.columns.clone(),
+            };
+            query.report = if !driver.is_sql() && !share && !only_reads(driver, &query.sql) {
+                change_report(&shown)
+            } else {
+                report(&named, &shown, query.row_count, share)
+            };
+            query.had_rows = !rows.is_empty();
             query.rows = rows.into_iter().take(KEPT_ROWS).collect();
             query.state = State::Done;
         } else {
             let error = reply["error"].as_str().unwrap_or("").to_string();
             // Server errors can quote row values and account names.
-            query.report = format!("Failed: {}", secrets.error(&error, &query.sql));
+            let refused = reply["refused"].as_str();
+            query.report = format!("Failed: {}", secrets.error(driver, &error, refused));
             query.rows.clear();
             query.columns = vec![error];
             query.state = State::Failed;
@@ -520,6 +552,34 @@ impl AppView {
         self.set_mode(Mode::Classic, window, cx);
         self.new_query_tab_on(connection_id, Some(sql), window, cx);
     }
+}
+
+/// The instructions for a conversation about one database, with the names in it.
+async fn instructions(
+    backend: &Backend,
+    connection_id: &str,
+    driver: Driver,
+    database: &str,
+) -> Result<String, String> {
+    Ok(match driver {
+        Driver::MongoDb => {
+            // The driver's own default when the profile names none.
+            let database = if database.is_empty() {
+                "test"
+            } else {
+                database
+            };
+            mongo_prompt(&outline::mongo(backend, connection_id, database).await?)
+        }
+        Driver::Redis => {
+            let database = database.trim_start_matches("db").parse().unwrap_or(0);
+            redis_prompt(&outline::redis(backend, connection_id, database).await?)
+        }
+        _ => {
+            let schema = snapshot::load(backend, connection_id, driver, SCHEMA_TABLES).await?;
+            system_prompt(&format!("{driver:?}"), &schema)
+        }
+    })
 }
 
 /// Cuts secrets out of what the user typed and what scripts reported. The

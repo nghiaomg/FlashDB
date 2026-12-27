@@ -27,6 +27,14 @@ impl Language {
         }
     }
 
+    /// The language's name, for an instruction to the model.
+    pub fn english_name(self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::Vietnamese => "Vietnamese",
+        }
+    }
+
     pub fn from_code(code: &str) -> Language {
         if code == "vi" {
             Language::Vietnamese
@@ -141,6 +149,7 @@ pub fn translate_error(message: &str) -> String {
             t("messages.keychainUnreadable")
         }
         "Connection failed" => t("messages.connectionFailed"),
+        "Query canceled" => t("messages.canceled"),
         other => other.to_string(),
     }
 }

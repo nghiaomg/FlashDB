@@ -1,6 +1,6 @@
 //! Fetching a release file and proving it is the one that was published.
 
-use crate::features::update::release::{Release, client};
+use crate::features::update::release::{Release, Version, client};
 use ring::digest::{Context, SHA256};
 use ring::signature::{ED25519, UnparsedPublicKey};
 use std::io::Write;
@@ -12,6 +12,10 @@ const UPDATE_KEY: &str = include_str!("../../../packaging/update-key.pub");
 
 const SUMS: &str = "SHA256SUMS";
 const SIGNATURE: &str = "SHA256SUMS.sig";
+/// A release file holding its version and a newline. Its line among the signed
+/// checksums is what ties the files to the version they are published as, so
+/// that an old release cannot be put up again as a new one.
+const VERSION: &str = "VERSION";
 const LARGEST: u64 = 500 * 1024 * 1024;
 const LARGEST_LIST: u64 = 64 * 1024;
 
@@ -79,8 +83,14 @@ fn fresh_directory(directory: &Path) -> Result<(), String> {
     builder.create(directory).map_err(|error| error.to_string())
 }
 
+fn names_version(sums: &str, version: &Version) -> bool {
+    let listed = ring::digest::digest(&SHA256, format!("{version}\n").as_bytes());
+    checksum_for(sums, VERSION).is_some_and(|sum| sum == listed.as_ref())
+}
+
 /// Downloads the release file called `name` into `directory` and returns its
-/// path once its checksum, and the signature when there is a key, agree.
+/// path once its checksum agrees and, when there is a key, the checksums are
+/// signed and are those of this version.
 /// `progress` is told the bytes received and the bytes expected.
 pub async fn download(
     release: &Release,
@@ -105,14 +115,21 @@ async fn fetch(
         return Err(format!("{name} has an unexpected size"));
     }
     let sums = small_file(release, SUMS).await?;
+    let listing = String::from_utf8_lossy(&sums);
     if !key.trim().is_empty() {
         let signature = small_file(release, SIGNATURE).await?;
         if !signed_by(key, &sums, &signature) {
             return Err("the release is not signed with the FlashDB key".to_string());
         }
+        if !names_version(&listing, &release.version) {
+            return Err(format!(
+                "the signed files are not those of version {}",
+                release.version
+            ));
+        }
     }
-    let expected = checksum_for(&String::from_utf8_lossy(&sums), name)
-        .ok_or_else(|| format!("{SUMS} does not list {name}"))?;
+    let expected =
+        checksum_for(&listing, name).ok_or_else(|| format!("{SUMS} does not list {name}"))?;
 
     fresh_directory(directory)?;
     let path = directory.join(name);
@@ -145,7 +162,7 @@ async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::update::release::{Asset, Version};
+    use crate::features::update::release::Asset;
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -216,7 +233,11 @@ mod tests {
     async fn a_download_is_kept_only_when_it_matches_what_was_published() {
         let program = b"the new program".to_vec();
         let sum = hex(ring::digest::digest(&SHA256, &program).as_ref());
-        let sums = format!("{sum}  app\n").into_bytes();
+        let version_line = |version: &str| {
+            let listed = ring::digest::digest(&SHA256, format!("{version}\n").as_bytes());
+            format!("{}  {VERSION}\n", hex(listed.as_ref()))
+        };
+        let sums = format!("{sum}  app\n{}", version_line("9.0.0")).into_bytes();
         let random = ring::rand::SystemRandom::new();
         let pkcs8 = Ed25519KeyPair::generate_pkcs8(&random).unwrap();
         let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
@@ -252,6 +273,20 @@ mod tests {
         // A key is configured and the release carries no signature.
         let refused = fetch(&release, "app", &directory, &key, |_, _| {}).await;
         assert!(refused.unwrap_err().contains(SIGNATURE));
+
+        // Signed files of another version, or of none, published as this one.
+        for listed in [version_line("0.1.8"), String::new()] {
+            let sums = format!("{sum}  app\n{listed}").into_bytes();
+            let signature = pair.sign(&sums).as_ref().to_vec();
+            let release = serve(vec![
+                ("app", program.clone()),
+                (SUMS, sums),
+                (SIGNATURE, signature),
+            ])
+            .await;
+            let refused = fetch(&release, "app", &directory, &key, |_, _| {}).await;
+            assert!(refused.unwrap_err().contains("version 9.0.0"), "{listed}");
+        }
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

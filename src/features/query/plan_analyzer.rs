@@ -197,13 +197,11 @@ pub fn analyze(plan: &Value) -> PlanAnalysis {
 
 /// Column names compared against a constant in a filter such as `((a = 1) AND (b > 'x'))`.
 fn filter_columns(filter: &str) -> Vec<&str> {
-    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let mut columns = Vec::new();
     for (at, _) in filter.match_indices(['=', '>', '<']) {
         let left = filter[..at].trim_end_matches(['=', '>', '<']).trim_end();
-        let start = left
-            .rfind(|c: char| !is_word(c))
-            .map_or(0, |index| index + 1);
+        let start = left.trim_end_matches(is_word).len();
         let column = &left[start..];
         let boundary = left[..start]
             .chars()
@@ -253,6 +251,14 @@ fn suggest_indexes(nodes: &[PlanNode]) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_column_beyond_ascii_is_read_whole() {
+        assert_eq!(
+            filter_columns("((tên = 'é') AND (số_lượng > 1))"),
+            ["tên", "số_lượng"]
+        );
+    }
 
     fn sample() -> Value {
         json!([{"Plan": {"Node Type": "Hash Join", "Total Cost": 100.0, "Plan Rows": 10,

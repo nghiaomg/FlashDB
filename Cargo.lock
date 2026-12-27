@@ -2770,12 +2770,14 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "flashdb"
-version = "0.1.8"
+version = "0.2.0"
 dependencies = [
  "calamine",
  "chrono",
  "dirs 6.0.0",
  "duckdb",
+ "embed-resource",
+ "futures-util",
  "gpui-kit",
  "keyring",
  "lsp-types",

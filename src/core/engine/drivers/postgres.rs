@@ -1,9 +1,12 @@
 //! PostgreSQL: connecting, TLS, running and reading results.
 
+use super::stop::Canceller;
 use super::{ConnKind, driver_error};
 use crate::core::engine::types::TlsSettings;
+use crate::core::export::RowWriter;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::query::{Field, QueryOutput};
+use futures_util::StreamExt as _;
 use serde_json::{Map, Value};
 use std::time::Duration;
 use tokio_postgres::SimpleQueryMessage;
@@ -25,6 +28,9 @@ pub(super) fn postgres_error(error: &tokio_postgres::Error) -> String {
     if let Some(hint) = server.hint() {
         text += &format!("\nHINT: {hint}");
     }
+    // Last, where nothing the message quotes can pass for it: text for the AI
+    // takes the code from here.
+    text += &format!("\nSQLSTATE: {}", server.code().code());
     text
 }
 
@@ -46,7 +52,9 @@ fn native_tls_identity(tls: &TlsSettings) -> Result<native_tls::Identity, String
         .map_err(|_| "client certificate/key pair is invalid".to_string())
 }
 
-pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind, String> {
+pub(super) async fn open_postgres(
+    config: &ConnectionConfig,
+) -> Result<(ConnKind, Canceller), String> {
     let tls = TlsSettings::from_config(config);
     let mut pg = tokio_postgres::Config::new();
     pg.host(&config.host);
@@ -66,7 +74,7 @@ pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind,
     ));
 
     let policy = config.tls_policy();
-    let client = if policy != crate::core::model::driver::TlsPolicy::Disabled {
+    let (client, tls_used) = if policy != crate::core::model::driver::TlsPolicy::Disabled {
         pg.ssl_mode(tokio_postgres::config::SslMode::Require);
         let verification = policy.verification();
         let mut builder = native_tls::TlsConnector::builder();
@@ -84,11 +92,11 @@ pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind,
         }
         let connector = builder.build().map_err(driver_error)?;
         let connector = postgres_native_tls::MakeTlsConnector::new(connector);
-        let (client, connection) = pg.connect(connector).await.map_err(driver_error)?;
+        let (client, connection) = pg.connect(connector.clone()).await.map_err(driver_error)?;
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        client
+        (client, Some(connector))
     } else {
         pg.ssl_mode(tokio_postgres::config::SslMode::Disable);
         let (client, connection) = pg
@@ -98,7 +106,7 @@ pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind,
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        client
+        (client, None)
     };
 
     let timeout = config.statement_timeout.unwrap_or(30000);
@@ -106,7 +114,8 @@ pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind,
         .batch_execute(&format!("SET statement_timeout = {timeout}"))
         .await
         .map_err(driver_error)?;
-    Ok(ConnKind::Postgres(client))
+    let canceller = Canceller::Postgres(client.cancel_token(), tls_used);
+    Ok((ConnKind::Postgres(client), canceller))
 }
 
 pub(super) async fn run_pg(
@@ -155,23 +164,7 @@ pub(super) async fn run_pg_all(
                             .collect();
                     }
                 }
-                SimpleQueryMessage::Row(row) => {
-                    let mut map = Map::new();
-                    for (index, column) in row.columns().iter().enumerate() {
-                        let value = match row.get(index) {
-                            Some(text) => {
-                                let oid = fields
-                                    .get(index)
-                                    .map(|field| field.data_type_id.max(0) as u32)
-                                    .unwrap_or(0);
-                                crate::core::pg_values::decode_pg_text(oid, text)
-                            }
-                            None => Value::Null,
-                        };
-                        map.insert(column.name().to_string(), value);
-                    }
-                    rows.push(map);
-                }
+                SimpleQueryMessage::Row(row) => rows.push(pg_row(&row, &fields)),
                 SimpleQueryMessage::CommandComplete(count) => affected = count,
                 _ => {}
             }
@@ -184,6 +177,56 @@ pub(super) async fn run_pg_all(
         });
     }
     Ok(outputs)
+}
+
+/// One row of the text protocol, each value read by its column's type.
+fn pg_row(row: &tokio_postgres::SimpleQueryRow, fields: &[Field]) -> Map<String, Value> {
+    let mut map = Map::new();
+    for (index, column) in row.columns().iter().enumerate() {
+        let value = match row.get(index) {
+            Some(text) => {
+                let oid = fields
+                    .get(index)
+                    .map(|field| field.data_type_id.max(0) as u32)
+                    .unwrap_or(0);
+                crate::core::pg_values::decode_pg_text(oid, text)
+            }
+            None => Value::Null,
+        };
+        map.insert(column.name().to_string(), value);
+    }
+    map
+}
+
+/// Hands every row of one statement to `writer` as the server sends it.
+pub(super) async fn export_pg(
+    client: &tokio_postgres::Client,
+    statement: &str,
+    writer: &mut RowWriter,
+) -> Result<(), String> {
+    let fields: Vec<Field> = client
+        .prepare(statement)
+        .await
+        .map_err(driver_error)?
+        .columns()
+        .iter()
+        .map(|column| Field {
+            name: column.name().to_string(),
+            data_type_id: column.type_().oid() as i32,
+        })
+        .collect();
+    writer.columns(fields.iter().map(|field| field.name.clone()).collect())?;
+    let messages = client
+        .simple_query_raw(statement)
+        .await
+        .map_err(driver_error)?;
+    let mut messages = std::pin::pin!(messages);
+    while let Some(message) = messages.next().await {
+        if let SimpleQueryMessage::Row(row) = message.map_err(driver_error)? {
+            writer.row(&pg_row(&row, &fields))?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn pg_transaction(

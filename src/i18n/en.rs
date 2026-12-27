@@ -26,7 +26,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.autoRun", "Auto-run reads"),
     (
         "chat.autoRunHint",
-        "Read-only scripts run without asking, in a read-only transaction.",
+        "Scripts that only read run without asking. On SQL databases they run in a read-only transaction.",
     ),
     ("chat.shareRows", "AI sees results"),
     (
@@ -45,10 +45,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "chat.needsConnection",
         "Connect to the database of this chat first.",
-    ),
-    (
-        "chat.sqlOnly",
-        "Chat works with SQL databases. Use Classic for MongoDB and Redis.",
     ),
     ("chat.refused", "The model declined to answer this."),
     ("chat.truncated", "The reply reached the length limit."),
@@ -69,6 +65,22 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.decline", "Decline"),
     ("chat.openClassic", "Open in Classic"),
     ("chat.rows", "{count} rows"),
+    (
+        "chat.rowsNotKept",
+        "{count} rows. The table and chart were not saved with the conversation.",
+    ),
+    (
+        "chat.exportAgain",
+        "The query runs again: the file holds the data as it is now.",
+    ),
+    (
+        "chat.chartPartial",
+        "Chart and preview use the first {count} rows.",
+    ),
+    (
+        "chat.exportPartial",
+        "Only the first {count} rows can be saved.",
+    ),
     ("chat.moreColumns", " · {count} more columns"),
     ("chat.openAiCompatible", "OpenAI-compatible"),
     ("chat.apiKey", "API key"),
@@ -398,9 +410,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.set", "Result {n}"),
     (
         "result.partial",
-        "Showing the first {count} rows. Export and charts use only what is loaded.",
+        "Showing the first {count} rows. Charts draw only these; export writes them all.",
     ),
     ("result.loadMore", "Load more"),
+    (
+        "result.orderedBy",
+        "Sorted by {key}, so pages do not overlap.",
+    ),
     ("data.openReference", "Open the referenced row"),
     ("diagnose.dns", "Name lookup"),
     ("diagnose.tcp", "Reach the port"),
@@ -459,6 +475,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("classic.search", "Search commands and tables…"),
     ("chat.save", "Save"),
     ("common.cancel", "Cancel"),
+    ("link.title", "Open this link?"),
+    ("link.refused", "Link not opened"),
+    (
+        "link.check",
+        "Check the address. It was written by whoever wrote this text, not by FlashDB.",
+    ),
+    (
+        "link.webOnly",
+        "Only web addresses (http and https) are opened from here.",
+    ),
+    ("link.open", "Open in browser"),
+    ("link.copy", "Copy address"),
     ("common.close", "Close"),
     ("common.saveChanges", "Save changes"),
     ("common.refresh", "Refresh"),
@@ -493,6 +521,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("tabs.newQuery", "New query tab"),
     ("tabs.closeTab", "Close tab"),
     ("tabs.starterSql", "-- Write your SQL here\n"),
+    (
+        "session.passwordNotSaved",
+        "Not saved: this statement held a password. Type it again.",
+    ),
     ("empty.noConnectionTitle", "No active connection"),
     (
         "empty.noConnectionDescription",
@@ -509,6 +541,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("connectionDialog.sshKey", "Private key"),
     ("connectionDialog.sshKeyPath", "Private key path"),
     ("connectionDialog.sshPassphrase", "Passphrase"),
+    ("connectionDialog.sshHostKey", "Saved server key: {key}"),
+    ("connectionDialog.sshForgetKey", "Forget saved key"),
     ("connectionDialog.sslVerifyCa", "Verify CA"),
     ("connectionDialog.sslVerifyFull", "Verify full"),
     ("connectionDialog.caCert", "CA certificate path"),
@@ -738,6 +772,45 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.exportCsv", "Export as CSV"),
     ("result.exportJson", "Export as JSON"),
     ("result.noRows", "Query returned no rows."),
+    ("fix.button", "Explain and fix"),
+    (
+        "fix.sends",
+        "Sends the statement, the error and table and column names to the AI. Never accounts, passwords or rows.",
+    ),
+    (
+        "fix.asking",
+        "Asking {model}. Sent: the statement, the error, table and column names.",
+    ),
+    (
+        "fix.private",
+        "This statement touches accounts, passwords or server files, so it is not sent to the AI.",
+    ),
+    (
+        "fix.hidden",
+        "Part of your statement was hidden from the AI, so its suggestion cannot be applied as it is.",
+    ),
+    (
+        "fix.writes",
+        "The suggestion changes data or structure. Read it before you run it.",
+    ),
+    ("fix.apply", "Put in editor"),
+    ("fix.dismiss", "Dismiss"),
+    (
+        "chat.suggestDocuments",
+        "How many documents does each collection have?",
+    ),
+    ("chat.suggestKeys", "What kinds of keys are here?"),
+    ("chat.suggestExpiry", "Which keys never expire?"),
+    (
+        "chat.unchecked",
+        "Not run: the command was not in a form the app can check.",
+    ),
+    ("export.busy", "Another export is running."),
+    (
+        "export.running",
+        "Exporting to {file}: {count} rows written",
+    ),
+    ("export.done", "Exported {count} rows to {path}"),
     ("plan.bottleneck", "BOTTLENECK"),
     ("plan.onRelation", "on {relation}"),
     ("plan.selfCost", "Self Cost:"),
@@ -965,6 +1038,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "messages.desktopOnly",
         "Database layer is only available in the desktop app.",
     ),
+    ("messages.canceled", "Canceled."),
     (
         "messages.noActiveConnection",
         "No active connection. Connect first.",

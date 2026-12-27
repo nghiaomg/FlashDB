@@ -2,16 +2,21 @@
 //! conversation and its composer in a centred column.
 
 use crate::app::{AppView, parse_hex_color};
+use crate::core::export::FileFormat;
 use crate::core::model::conversation::{Item, Query, State};
+use crate::core::model::driver::Driver;
+use crate::features::chat::result::{can_run_again, rows_not_kept};
+use crate::features::query::chart_view::{ChartTarget, ChatCard, render_chart};
 use crate::features::settings::page::Section;
 use crate::i18n;
 use crate::ui;
+use crate::ui::markdown;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -194,11 +199,27 @@ impl AppView {
     fn render_welcome(&self, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let ready = self.chat.config.is_ready();
-        let suggestions = [
-            "chat.suggestTables",
-            "chat.suggestCounts",
-            "chat.suggestSlow",
-        ]
+        let driver = self
+            .chat_connection()
+            .map(|id| self.table_driver(&id))
+            .unwrap_or(Driver::Postgres);
+        let suggestions = match driver {
+            Driver::MongoDb => [
+                "chat.suggestTables",
+                "chat.suggestDocuments",
+                "chat.suggestSlow",
+            ],
+            Driver::Redis => [
+                "chat.suggestTables",
+                "chat.suggestKeys",
+                "chat.suggestExpiry",
+            ],
+            _ => [
+                "chat.suggestTables",
+                "chat.suggestCounts",
+                "chat.suggestSlow",
+            ],
+        }
         .into_iter()
         .map(|key| {
             Button::new(key)
@@ -318,8 +339,47 @@ impl AppView {
         };
         let (run, decline) = (query.id.clone(), query.id.clone());
         let sql = query.sql.clone();
+        let card: ChatCard = (self.chat.current.id.clone(), index.0, index.1);
+        let done = query.state == State::Done;
+        let chartable = done && !query.rows.is_empty() && !query.columns.is_empty();
+        let exportable = chartable
+            || (done
+                && query.row_count > 0
+                && can_run_again(
+                    self.table_driver(&self.chat.current.connection_id),
+                    &query.sql,
+                ));
+        let chart = self
+            .chat
+            .charts
+            .get(&card)
+            .filter(|_| chartable)
+            .map(|choice| {
+                let target = ChartTarget::Chat(card.clone());
+                render_chart(target, *choice, &query.columns, &query.rows, cx)
+            });
+        let charted = chart.is_some();
+        let partial = (query.rows.len() as u64) < query.row_count;
+        let chart = chart.map(|chart| {
+            v_flex()
+                .px_2()
+                .py_2()
+                .gap_1()
+                .child(div().h(px(320.)).child(chart))
+                .when(partial, |area| {
+                    area.child(div().text_xs().text_color(muted).child(i18n::tv(
+                        "chat.chartPartial",
+                        &[("count", query.rows.len().to_string())],
+                    )))
+                })
+        });
         let title = if query.purpose.is_empty() {
-            "SQL".to_string()
+            match self.table_driver(&self.chat.current.connection_id) {
+                Driver::MongoDb => "MongoDB",
+                Driver::Redis => "Redis",
+                _ => "SQL",
+            }
+            .to_string()
         } else {
             query.purpose.clone()
         };
@@ -358,9 +418,10 @@ impl AppView {
                     .child(query.sql.clone()),
             )
             .when(
-                query.state == State::Done && !query.rows.is_empty(),
+                !charted && query.state == State::Done && !query.rows.is_empty(),
                 |card| card.child(self.render_preview(query, cx)),
             )
+            .children(chart)
             .when(
                 query.state == State::Done && query.rows.is_empty(),
                 |card| {
@@ -371,7 +432,14 @@ impl AppView {
                             .text_xs()
                             .text_color(muted)
                             .child(i18n::tv(
-                                "chat.rows",
+                                if rows_not_kept(
+                                    self.table_driver(&self.chat.current.connection_id),
+                                    query,
+                                ) {
+                                    "chat.rowsNotKept"
+                                } else {
+                                    "chat.rows"
+                                },
                                 &[("count", query.row_count.to_string())],
                             )),
                     )
@@ -382,6 +450,7 @@ impl AppView {
                 let error = match query.columns.first() {
                     Some(error) => error.clone(),
                     None if query.report.starts_with("Blocked") => i18n::t("chat.blocked"),
+                    None if query.report.starts_with("Not run") => i18n::t("chat.unchecked"),
                     None => query.report.clone(),
                 };
                 card.child(
@@ -420,6 +489,22 @@ impl AppView {
                         )
                     })
                     .child(div().flex_1())
+                    .when(chartable, |bar| {
+                        let card = card.clone();
+                        bar.child(
+                            Button::new(("chat-chart", key))
+                                .ghost()
+                                .xsmall()
+                                .label(i18n::t("chart.title"))
+                                .selected(charted)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_chat_chart(card.clone(), cx)
+                                })),
+                        )
+                    })
+                    .when(exportable, |bar| {
+                        bar.child(self.render_chat_export(key, card, query, cx))
+                    })
                     .child(
                         Button::new(("classic", key))
                             .ghost()
@@ -430,6 +515,38 @@ impl AppView {
                             })),
                     ),
             )
+    }
+
+    fn render_chat_export(
+        &self,
+        key: usize,
+        card: ChatCard,
+        query: &Query,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let app = cx.entity();
+        let note = self.chat_export_note(query);
+        Button::new(("chat-export", key))
+            .ghost()
+            .xsmall()
+            .icon(ui::icon(IconName::Download))
+            .label(i18n::t("classic.export"))
+            .dropdown_menu(move |mut menu, _, _| {
+                if let Some(note) = &note {
+                    menu = menu.label(note.clone());
+                }
+                for (format, label) in [
+                    (FileFormat::Csv, "result.exportCsv"),
+                    (FileFormat::Json, "result.exportJson"),
+                    (FileFormat::Xlsx, "result.exportXlsx"),
+                ] {
+                    let card = card.clone();
+                    menu = menu.item(ui::menu_item(&app, i18n::t(label), move |this, _, cx| {
+                        this.export_chat_result(card.clone(), format, cx)
+                    }));
+                }
+                menu
+            })
     }
 
     fn render_transcript(&self, cx: &mut Context<Self>) -> Div {
@@ -445,7 +562,7 @@ impl AppView {
                             .py_2()
                             .rounded_xl()
                             .bg(bubble)
-                            .child(TextView::markdown(("user", index), text.clone())),
+                            .child(markdown::view(("user", index), text.clone())),
                     ),
                 ),
                 Item::Assistant { text, queries, .. } => {
@@ -459,8 +576,7 @@ impl AppView {
                             .gap_3()
                             .when(!text.is_empty(), |reply| {
                                 reply.child(
-                                    TextView::markdown(("reply", index), text.clone())
-                                        .selectable(true),
+                                    markdown::view(("reply", index), text.clone()).selectable(true),
                                 )
                             })
                             .children(cards),
@@ -474,7 +590,7 @@ impl AppView {
                     .text_color(cx.theme().muted_foreground)
                     .child(i18n::t("chat.thinking"))
             } else {
-                div().child(TextView::markdown("streaming", text.clone()))
+                div().child(markdown::view("streaming", text.clone()))
             });
         }
         column.when_some(self.chat.error.clone(), |column, error| {

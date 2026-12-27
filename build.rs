@@ -1,4 +1,5 @@
-//! Links the MinGW C++ runtime statically in Windows GNU builds.
+//! Windows only: puts the icon into the executable, and links the MinGW C++
+//! runtime statically in GNU builds.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,17 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER");
     link_static_stdcpp();
+    embed_icon();
+}
+
+fn embed_icon() {
+    println!("cargo:rerun-if-changed=assets/icons/flashdb.rc");
+    println!("cargo:rerun-if-changed=assets/icons/icon.ico");
+    if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        embed_resource::compile("assets/icons/flashdb.rc", embed_resource::NONE)
+            .manifest_required()
+            .expect("the Windows icon resource compiles");
+    }
 }
 
 /// Windows GNU cross-builds: `libduckdb-sys` links `stdc++`, which resolves to
