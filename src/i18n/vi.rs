@@ -13,7 +13,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.welcome", "Bạn muốn biết gì về dữ liệu?"),
     (
         "chat.welcomeHint",
-        "Chọn một kết nối rồi hỏi bằng lời của bạn. Mọi câu SQL đều hiện ra trước khi chạy.",
+        "Chọn một kết nối rồi hỏi bằng lời của bạn. Mọi câu lệnh đều hiện ra trước khi chạy.",
     ),
     ("chat.setUp", "Kết nối API mô hình AI"),
     ("chat.suggestTables", "Database này có những gì?"),
@@ -35,7 +35,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "chat.disclaimer",
-        "AI có thể sai. Hãy đọc kỹ câu SQL trước khi chạy.",
+        "AI có thể sai. Hãy đọc kỹ câu lệnh trước khi chạy.",
     ),
     ("chat.noConnection", "Chưa chọn kết nối"),
     (

@@ -42,9 +42,10 @@ pub fn redact_credentials(text: &str) -> String {
     let mut cursor = 0usize;
     let mut index = 0usize;
     while index < lowered.len() {
+        // Bytes, not text: `index` may stand inside a letter such as `ỗ`.
         let matched = keys
             .iter()
-            .find(|key| lowered[index..].starts_with(**key))
+            .find(|key| lowered.as_bytes()[index..].starts_with(key.as_bytes()))
             .map(|key| key.len());
         if let Some(key_len) = matched {
             let value_start = index + key_len;
@@ -83,5 +84,17 @@ mod tests {
         assert!(redacted.contains("[REDACTED]@db.example:5432/app"));
         assert!(redacted.contains("password=[REDACTED]"));
         assert!(redacted.contains("tls=true"));
+    }
+
+    #[test]
+    fn text_beyond_ascii_is_redacted_not_a_crash() {
+        assert_eq!(
+            redact_credentials("Mỗi bảng có bao nhiêu dòng? 🙂"),
+            "Mỗi bảng có bao nhiêu dòng? 🙂"
+        );
+        assert_eq!(
+            redact_credentials("lỗi: PWD=mật-khẩu; máy chủ postgres://tôi:bí@máy/dữ"),
+            "lỗi: PWD=[REDACTED]; máy chủ postgres://[REDACTED]@máy/dữ"
+        );
     }
 }
