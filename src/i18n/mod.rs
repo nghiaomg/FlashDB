@@ -135,6 +135,7 @@ pub fn translate_error(message: &str) -> String {
         "Database layer is only available in the desktop app." => t("messages.desktopOnly"),
         "No active connection. Connect first." => t("messages.noActiveConnection"),
         "Connection profile not found" => t("messages.profileNotFound"),
+        "This connection is read-only" => t("messages.readOnlyRefused"),
         "Connection failed" => t("messages.connectionFailed"),
         other => other.to_string(),
     }

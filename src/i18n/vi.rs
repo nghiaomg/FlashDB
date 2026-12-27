@@ -345,6 +345,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("impact.kind.trigger", "Trigger"),
     ("impact.kind.index", "Chỉ mục"),
     ("backup.jsonHint", "Tệp JSON do app này tạo."),
+    (
+        "messages.readOnlyRefused",
+        "Kết nối này đang ở chế độ chỉ đọc.",
+    ),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",
@@ -394,6 +398,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("connectionDialog.newTitle", "Kết nối mới"),
     ("connectionDialog.editTitle", "Sửa kết nối"),
+    (
+        "connectionDialog.readOnly",
+        "Chỉ đọc: từ chối mọi câu lệnh ghi",
+    ),
+    ("statusbar.readOnly", "Chỉ đọc"),
     ("connectionDialog.sshTunnel", "Đường hầm SSH"),
     ("connectionDialog.sshKey", "Khóa riêng"),
     ("connectionDialog.sshKeyPath", "Đường dẫn khóa riêng"),

@@ -80,6 +80,8 @@ pub struct ConnectionForm {
     base: Profile,
     driver: Driver,
     env: Environment,
+    /// Unset follows the environment.
+    read_only: Option<bool>,
     ssl: SslChoice,
     url_mode: bool,
     ssh_enabled: bool,
@@ -144,6 +146,7 @@ impl ConnectionForm {
             backend,
             driver: config.driver,
             env: base.env,
+            read_only: base.read_only,
             ssl: SslChoice::from_config(&config),
             url_mode: false,
             ssh_enabled: config.ssh_enabled,
@@ -209,6 +212,7 @@ impl ConnectionForm {
         profile.config.id = self.base.config.id.clone();
         profile.config.name = name;
         profile.env = self.env;
+        profile.read_only = self.read_only;
         Ok(profile)
     }
 
@@ -292,6 +296,7 @@ impl ConnectionForm {
         self.ssh_enabled = config.ssh_enabled;
         self.ssh_key_auth = uses_key(config);
         self.env = profile.env;
+        self.read_only = profile.read_only;
         self.base = profile.clone();
         let fields = [
             (&self.name, config.name.clone()),
@@ -478,6 +483,18 @@ impl Render for ConnectionForm {
                         cx,
                     )
                 }));
+
+        let read_only = self.read_only.unwrap_or(self.env == Environment::Prod);
+        let read_only_row = self.choice_button(
+            40,
+            i18n::t("connectionDialog.readOnly"),
+            read_only,
+            move |this, _, cx| {
+                this.read_only = Some(!read_only);
+                cx.notify();
+            },
+            cx,
+        );
 
         let ssl_row = h_flex().gap_1().children(
             [
@@ -686,7 +703,8 @@ impl Render for ConnectionForm {
                             .text_color(cx.theme().muted_foreground)
                             .child(i18n::t("connectionDialog.environment")),
                     )
-                    .child(env_row),
+                    .child(env_row)
+                    .child(h_flex().child(read_only_row)),
             )
             .children(message)
             .child(

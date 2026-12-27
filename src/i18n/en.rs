@@ -345,6 +345,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("impact.kind.trigger", "Trigger"),
     ("impact.kind.index", "Index"),
     ("backup.jsonHint", "A JSON file made by this app."),
+    ("messages.readOnlyRefused", "This connection is read-only."),
     ("classic.export", "Export"),
     (
         "classic.runHint",
@@ -394,6 +395,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("connectionDialog.newTitle", "New connection"),
     ("connectionDialog.editTitle", "Edit connection"),
+    (
+        "connectionDialog.readOnly",
+        "Read-only: refuse every statement that writes",
+    ),
+    ("statusbar.readOnly", "Read-only"),
     ("connectionDialog.sshTunnel", "SSH tunnel"),
     ("connectionDialog.sshKey", "Private key"),
     ("connectionDialog.sshKeyPath", "Private key path"),

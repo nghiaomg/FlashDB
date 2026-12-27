@@ -1,8 +1,9 @@
 use crate::backend::db::{self, ConnectionConfig, Driver, Field, QueryOutput, SslSetting};
-use crate::backend::mongo::MongoSession;
-use crate::backend::redis_driver::RedisSession;
+use crate::backend::mongo::{MongoSession, split_json_statements};
+use crate::backend::redis_driver::{RedisSession, split_redis_commands, tokenize};
 use crate::backend::ssh_tunnel::{self, SshTunnel};
 use crate::backend::types::{SshTunnelSettings, TlsSettings};
+use crate::domain::read_only;
 use mysql_async::prelude::Queryable;
 use serde_json::{Map, Value, json};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -68,6 +69,7 @@ enum ConnKind {
 /// A live database connection plus the optional bastion forwarder that keeps it reachable.
 pub struct Conn {
     inner: ConnKind,
+    read_only: bool,
     _tunnel: Option<Arc<SshTunnel>>,
 }
 
@@ -75,6 +77,7 @@ impl Conn {
     fn new(inner: ConnKind, tunnel: Option<Arc<SshTunnel>>) -> Conn {
         Conn {
             inner,
+            read_only: false,
             _tunnel: tunnel,
         }
     }
@@ -114,7 +117,48 @@ impl Conn {
         Ok(Conn::new(inner, tunnel))
     }
 
+    /// Refuses writes from here on, and tells the database to where it can.
+    pub async fn make_read_only(&mut self) -> Result<(), String> {
+        match &self.inner {
+            ConnKind::Postgres(client) => client
+                .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+                .await
+                .map_err(driver_error)?,
+            ConnKind::MySql(client) => client
+                .lock()
+                .await
+                .query_drop("SET SESSION TRANSACTION READ ONLY")
+                .await
+                .map_err(driver_error)?,
+            ConnKind::DuckDb(_) | ConnKind::Mongo(_) | ConnKind::Redis(_) => {}
+        }
+        self.read_only = true;
+        Ok(())
+    }
+
+    /// Stops a script that writes before it reaches a read-only connection.
+    fn guard(&self, script: &str) -> Result<(), String> {
+        if !self.read_only {
+            return Ok(());
+        }
+        let allowed = match self.driver() {
+            Driver::MongoDb => split_json_statements(script).iter().all(|statement| {
+                serde_json::from_str(statement).is_ok_and(|value| read_only::mongo_allowed(&value))
+            }),
+            Driver::Redis => split_redis_commands(script)
+                .iter()
+                .all(|command| read_only::redis_allowed(&tokenize(command))),
+            driver => read_only::sql_allowed(driver, script),
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(read_only::REFUSED.to_string())
+        }
+    }
+
     pub async fn run_query(&self, sql: &str) -> Result<QueryOutput, String> {
+        self.guard(sql)?;
         match &self.inner {
             ConnKind::Postgres(client) => run_pg(client, sql).await,
             ConnKind::MySql(client) => {
@@ -174,6 +218,9 @@ impl Conn {
     }
 
     pub async fn transaction(&self, statements: &[String]) -> Result<Vec<u64>, String> {
+        if self.read_only {
+            return Err(read_only::REFUSED.to_string());
+        }
         match &self.inner {
             ConnKind::Postgres(client) => pg_transaction(client, statements).await,
             ConnKind::MySql(client) => {
@@ -209,6 +256,9 @@ impl Conn {
         database: &str,
         command: Value,
     ) -> Result<Vec<Value>, String> {
+        if self.read_only && !read_only::mongo_allowed(&command) {
+            return Err(read_only::REFUSED.to_string());
+        }
         match &self.inner {
             ConnKind::Mongo(session) => session.command(database, command).await,
             _ => Err("This needs a MongoDB connection".to_string()),
@@ -231,6 +281,9 @@ impl Conn {
         objects: &[Value],
         overwrite: bool,
     ) -> Result<(u64, u64), String> {
+        if self.read_only {
+            return Err(read_only::REFUSED.to_string());
+        }
         match &self.inner {
             ConnKind::Mongo(session) => session.restore(database, objects, overwrite).await,
             ConnKind::Redis(session) => session.restore(objects, overwrite).await,

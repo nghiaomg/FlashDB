@@ -96,7 +96,7 @@ pub async fn connection_connect(backend: &Backend, id: &str) -> Value {
         return fail("Connection profile not found");
     };
 
-    let conn = match Conn::open(&config).await {
+    let mut conn = match Conn::open(&config).await {
         Ok(conn) => conn,
         Err(error) => return fail(error),
     };
@@ -104,6 +104,12 @@ pub async fn connection_connect(backend: &Backend, id: &str) -> Value {
         Ok(version) => version,
         Err(error) => return fail(error),
     };
+    let read_only = prefs::connections(&backend.store)
+        .iter()
+        .any(|profile| profile.config.id == id && profile.is_read_only());
+    if read_only && let Err(error) = conn.make_read_only().await {
+        return fail(error);
+    }
 
     {
         let mut connections = backend.conns.lock().await;
@@ -570,5 +576,57 @@ mod tests {
         let done = with_cancellation(&backend, "a", async { json!(1) }).await;
         assert_eq!(done, json!(1));
         assert!(backend.cancellations.lock().await.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod read_only_tests {
+    use super::*;
+    use crate::backend::db::ConnectionConfig;
+    use crate::domain::profile::{Environment, Profile};
+
+    /// A production profile connects read-only, and the database agrees.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+    async fn production_connections_refuse_writes() {
+        let host = std::env::var("FLASHDB_TEST_PG").expect("FLASHDB_TEST_PG");
+        let path = std::env::temp_dir().join(format!("flashdb-ro-{}.json", std::process::id()));
+        let backend = Backend::new(Store::open(path.clone()).unwrap());
+        let profile = Profile {
+            config: ConnectionConfig {
+                id: "ro".into(),
+                driver: Driver::Postgres,
+                host,
+                port: 5432,
+                database: "shop".into(),
+                user: "postgres".into(),
+                password: "test".into(),
+                ..ConnectionConfig::default()
+            },
+            env: Environment::Prod,
+            ..Profile::default()
+        };
+        prefs::set_connections(&backend.store, &[profile]);
+        assert_eq!(connection_connect(&backend, "ro").await["ok"], true);
+
+        let read = query_run(&backend, "ro", "SELECT 1 AS one").await;
+        assert_eq!(read["ok"], true, "{read}");
+        for sql in [
+            "CREATE TABLE ro_probe (id int)",
+            "SELECT 1; DELETE FROM users",
+        ] {
+            let reply = query_run(&backend, "ro", sql).await;
+            assert_eq!(reply["error"], crate::domain::read_only::REFUSED, "{sql}");
+        }
+        let reply = query_transaction(&backend, "ro", &["DELETE FROM users".to_string()]).await;
+        assert_eq!(reply["error"], crate::domain::read_only::REFUSED);
+        // A function that writes gets past the word check, not past the session.
+        let reply = query_run(&backend, "ro", "SELECT lo_create(0)").await;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(
+            reply["error"].as_str().unwrap().contains("read-only"),
+            "{reply}"
+        );
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -325,6 +325,14 @@ impl AppView {
             .iter()
             .position(|item| item.config.id == profile.config.id)
         {
+            // The session was opened with the old setting: drop it.
+            Some(index)
+                if self.profiles[index].is_read_only() != profile.is_read_only()
+                    && self.connected.contains(&profile.config.id) =>
+            {
+                self.disconnect(profile.config.id.clone(), cx);
+                self.profiles[index] = profile;
+            }
             Some(index) => self.profiles[index] = profile,
             None => self.profiles.push(profile),
         }
@@ -770,7 +778,10 @@ impl AppView {
         else {
             return disconnected;
         };
-        let label = format!("{} · {}", profile.config.name, profile.env_name());
+        let mut label = format!("{} · {}", profile.config.name, profile.env_name());
+        if profile.is_read_only() {
+            label = format!("{label} · {}", i18n::t("statusbar.readOnly"));
+        }
         if self.connected.contains(&profile.config.id) {
             label
         } else {
