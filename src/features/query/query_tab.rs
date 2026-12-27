@@ -8,6 +8,7 @@ use crate::core::model::workspace::{QueryHistoryEntry, now_millis};
 use crate::core::service;
 use crate::core::storage::prefs;
 use crate::features::query::chart_view::{ChartChoice, ChartTarget, render_chart};
+use crate::features::query::fix::{Fix, FixState, fix_button, render_fix};
 use crate::features::query::history::HistoryPanel;
 use crate::features::query::plan_view::render_plan;
 use crate::features::query::result_stats::{ColumnStats, column_stats, to_markdown};
@@ -82,6 +83,8 @@ pub struct QueryTab {
     /// One per statement of the last run; the grid holds the `shown` one.
     pub results: Vec<ResultSet>,
     pub shown: usize,
+    /// The offer to fix the last run, when it failed, and what came of it.
+    pub fix: Option<Fix>,
     /// Loads column names as the script starts naming tables.
     pub _editor_changes: Option<Subscription>,
 }
@@ -114,6 +117,7 @@ impl QueryTab {
             running: false,
             show_stats: false,
             chart: None,
+            fix: None,
             results: Vec::new(),
             shown: 0,
             _editor_changes: None,
@@ -146,6 +150,7 @@ impl QueryTab {
         id: u64,
         in_transaction: bool,
         read_only: bool,
+        model: &str,
         cx: &mut Context<AppView>,
     ) -> impl IntoElement {
         let running = self.running;
@@ -310,8 +315,24 @@ impl QueryTab {
             })
             .child(export);
 
+        let offered = self
+            .fix
+            .as_ref()
+            .is_some_and(|fix| matches!(fix.state, FixState::Offered));
+        let fix = self
+            .fix
+            .as_ref()
+            .and_then(|fix| render_fix(id, self.driver, fix, model, cx));
         let status = match &self.error {
-            Some(error) => div().text_color(cx.theme().danger).child(error.clone()),
+            Some(error) => h_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_color(cx.theme().danger)
+                        .child(error.clone()),
+                )
+                .when(offered, |row| row.child(fix_button(id, cx))),
             None => div()
                 .text_color(cx.theme().muted_foreground)
                 .child(self.message.clone()),
@@ -457,6 +478,7 @@ impl QueryTab {
             .child(toolbar)
             .children(transaction)
             .child(status)
+            .children(fix)
             .children(stats)
             .children(strip)
             .child(
@@ -516,6 +538,7 @@ impl AppView {
         }
         if let Some(query) = self.query_tab_mut(tab_id) {
             query.chart = None;
+            query.fix = None;
         }
         self.set_tab_running(tab_id, true);
         self.set_status(i18n::t("query.running"));
@@ -581,6 +604,11 @@ impl AppView {
             .map(|tab| &mut tab.body)
         {
             query.running = false;
+            // A new outcome: what was asked about the last one is moot.
+            let transaction = matches!(sql.as_str(), "BEGIN" | "COMMIT" | "ROLLBACK");
+            query.fix = (!ok && query.driver.is_sql() && !transaction)
+                .then(|| Fix::offered(&sql, reply["error"].as_str().unwrap_or("")))
+                .flatten();
             if ok && explain {
                 query.plan = Some(reply["plan"].clone());
                 query.error = None;

@@ -27,6 +27,14 @@ impl Language {
         }
     }
 
+    /// The language's name, for an instruction to the model.
+    pub fn english_name(self) -> &'static str {
+        match self {
+            Language::English => "English",
+            Language::Vietnamese => "Vietnamese",
+        }
+    }
+
     pub fn from_code(code: &str) -> Language {
         if code == "vi" {
             Language::Vietnamese

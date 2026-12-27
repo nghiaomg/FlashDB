@@ -44,8 +44,8 @@ pub fn report(
     text
 }
 
-/// The instructions, with table and column names but no row values.
-pub fn system_prompt(dialect: &str, snapshot: &Snapshot) -> String {
+/// One line per table, with its columns and keys, up to a size a model takes.
+pub fn schema_lines(snapshot: &Snapshot) -> String {
     let mut schema = String::new();
     let mut left_out = 0;
     for table in &snapshot.tables {
@@ -73,6 +73,12 @@ pub fn system_prompt(dialect: &str, snapshot: &Snapshot) -> String {
     if left_out > 0 || snapshot.truncated {
         schema.push_str("(More tables exist. Query the catalog to see them.)\n");
     }
+    schema
+}
+
+/// The instructions, with table and column names but no row values.
+pub fn system_prompt(dialect: &str, snapshot: &Snapshot) -> String {
+    let schema = schema_lines(snapshot);
     format!(
         "You help the user of a database client work with their {dialect} database. \
          Reply in the user's language, briefly. To read or change data, call {tool}; do not \

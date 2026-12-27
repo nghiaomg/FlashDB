@@ -179,6 +179,8 @@ pub struct AppView {
     /// The export under way, or the last one until its note is closed.
     pub export: Option<crate::features::export::ExportJob>,
     pub(crate) export_runs: u64,
+    /// Fixes asked of the model, to tell their replies apart.
+    pub(crate) fix_asked: u64,
     /// Table and column names per connection, for editor completion.
     pub(crate) schemas: std::collections::HashMap<String, completion::SharedSchema>,
     filter: Entity<InputState>,
@@ -281,6 +283,7 @@ impl AppView {
             status: i18n::t("statusbar.disconnected").into(),
             export: None,
             export_runs: 0,
+            fix_asked: 0,
             filter,
             snippet_search,
             closed_folders: Default::default(),
@@ -819,7 +822,10 @@ impl AppView {
                             .profile(&query.connection_id)
                             .is_some_and(|profile| profile.is_read_only());
                         let open = self.transactions.contains(&query.connection_id);
-                        query.render(id, open, read_only, cx).into_any_element()
+                        let model = self.chat.config.model();
+                        query
+                            .render(id, open, read_only, model, cx)
+                            .into_any_element()
                     }
                     TabBody::Table(table) => table.render(id, cx).into_any_element(),
                     TabBody::Diagnostics(diag) => {

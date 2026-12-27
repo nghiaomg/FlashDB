@@ -100,6 +100,9 @@ Chat is the default mode, for SQL connections. Set it up under
   turn on *AI sees results*.
 - A result card draws charts and exports to CSV, JSON or XLSX, without going
   through the model.
+- In Classic mode, a failed statement has *Explain and fix*. It sends the
+  statement, the error without the values it quotes, and table and column
+  names. The suggestion is shown as a change, and nothing runs until you do.
 - *Auto-run reads* is off by default. When on, read-only scripts run without
   asking, inside a read-only transaction that the database enforces.
 - Database accounts and passwords are not given to the model. Scripts that

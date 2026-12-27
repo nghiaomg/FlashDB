@@ -98,7 +98,7 @@ const BLOCKED: &str = "Blocked by the app: this script could read accounts, pass
     files or other sessions, which you are never given. Do not try another way.";
 
 impl AppView {
-    fn chat_secrets(&self) -> Secrets {
+    pub(crate) fn chat_secrets(&self) -> Secrets {
         Secrets::collect(
             self.profiles.iter().map(|profile| &profile.config),
             &self.chat.config.api_key,

@@ -184,6 +184,15 @@ pub fn request(config: &Config, system: &str, messages: &[Message]) -> Request {
     }
 }
 
+/// [`request`] without the tool, for an answer in words only.
+pub fn request_text(config: &Config, system: &str, messages: &[Message]) -> Request {
+    let mut request = request(config, system, messages);
+    if let Some(body) = request.body.as_object_mut() {
+        body.remove("tools");
+    }
+    request
+}
+
 fn anthropic_message(message: &Message) -> Value {
     match message {
         Message::User(text) => json!({ "role": "user", "content": text }),

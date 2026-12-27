@@ -750,6 +750,29 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.exportCsv", "Export as CSV"),
     ("result.exportJson", "Export as JSON"),
     ("result.noRows", "Query returned no rows."),
+    ("fix.button", "Explain and fix"),
+    (
+        "fix.sends",
+        "Sends the statement, the error and table and column names to the AI. Never accounts, passwords or rows.",
+    ),
+    (
+        "fix.asking",
+        "Asking {model}. Sent: the statement, the error, table and column names.",
+    ),
+    (
+        "fix.private",
+        "This statement touches accounts, passwords or server files, so it is not sent to the AI.",
+    ),
+    (
+        "fix.hidden",
+        "Part of your statement was hidden from the AI, so its suggestion cannot be applied as it is.",
+    ),
+    (
+        "fix.writes",
+        "The suggestion changes data or structure. Read it before you run it.",
+    ),
+    ("fix.apply", "Put in editor"),
+    ("fix.dismiss", "Dismiss"),
     ("export.busy", "Another export is running."),
     (
         "export.running",

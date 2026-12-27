@@ -750,6 +750,29 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.exportCsv", "Xuất CSV"),
     ("result.exportJson", "Xuất JSON"),
     ("result.noRows", "Truy vấn không trả về dòng nào."),
+    ("fix.button", "Giải thích và sửa"),
+    (
+        "fix.sends",
+        "Gửi câu lệnh, lỗi, tên bảng và tên cột cho AI. Không bao giờ gửi tài khoản, mật khẩu hay dữ liệu.",
+    ),
+    (
+        "fix.asking",
+        "Đang hỏi {model}. Đã gửi: câu lệnh, lỗi, tên bảng và tên cột.",
+    ),
+    (
+        "fix.private",
+        "Câu lệnh này đụng tới tài khoản, mật khẩu hoặc file trên máy chủ nên không được gửi cho AI.",
+    ),
+    (
+        "fix.hidden",
+        "Một phần câu lệnh đã bị che với AI nên không thể áp dụng nguyên văn gợi ý.",
+    ),
+    (
+        "fix.writes",
+        "Câu gợi ý làm thay đổi dữ liệu hoặc cấu trúc. Hãy đọc kỹ trước khi chạy.",
+    ),
+    ("fix.apply", "Đưa vào editor"),
+    ("fix.dismiss", "Bỏ qua"),
     ("export.busy", "Đang có một lần xuất file khác."),
     ("export.running", "Đang xuất ra {file}: đã ghi {count} dòng"),
     ("export.done", "Đã xuất {count} dòng ra {path}"),

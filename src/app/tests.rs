@@ -683,3 +683,53 @@ async fn a_chat_result_is_charted_and_saved_whole(cx: &mut TestAppContext) {
     let text = std::fs::read_to_string(&path).expect("the exported file");
     assert_eq!(text.split("\r\n").count(), 1501);
 }
+
+/// A failed statement can be sent for a fix, which only reaches the editor when
+/// the user puts it there.
+#[gpui_kit::test]
+async fn a_suggested_fix_waits_to_be_put_in_the_editor(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.connect_duck(cx);
+    let failing = "SELECT nam FROM generate_series(1, 3) t(n)";
+    let fixed = "SELECT n FROM generate_series(1, 3) t(n)";
+    let tab = app.update(cx, |view, window, cx| {
+        view.new_query_tab_on("duck".to_string(), Some(failing.into()), window, cx);
+        let tab = view.active_tab.expect("a query tab");
+        view.request_run(tab, failing.into(), false, window, cx);
+        tab
+    });
+    app.update(cx, |view, _, cx| {
+        let query = view.query_tab_mut(tab).expect("the tab");
+        assert!(query.error.is_some());
+        assert_eq!(query.fix.as_ref().expect("an offer").sql, failing);
+        let reply = format!("No column `nam`.\n```sql\n{fixed}\n```");
+        view.receive_fix(tab, 0, Ok(reply), cx);
+        // Nothing changes before the user says so.
+        assert_eq!(view.tab_sql(tab, cx), failing);
+    });
+    app.in_window(cx, |window, cx| window.click(("fix-apply", tab), cx));
+    app.update(cx, |view, _, cx| {
+        assert_eq!(view.tab_sql(tab, cx), fixed);
+        assert!(view.query_tab_mut(tab).expect("the tab").fix.is_none());
+    });
+}
+
+/// The dry run of a statement that does not work offers the same fix; with no
+/// model set up it leads to the settings, and nothing is sent.
+#[gpui_kit::test]
+async fn a_failed_dry_run_offers_a_fix(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.connect_duck(cx);
+    let tab = app.update(cx, |view, window, cx| {
+        view.new_query_tab_on("duck".to_string(), None, window, cx);
+        let tab = view.active_tab.expect("a query tab");
+        view.request_run(tab, "DELETE FROM no_such_table".into(), false, window, cx);
+        tab
+    });
+    app.in_window(cx, |window, cx| window.click("guard-fix", cx));
+    app.update(cx, |view, _, _| {
+        assert!(view.settings.is_some());
+        let query = view.query_tab_mut(tab).expect("the tab");
+        assert!(query.error.is_some() && query.fix.is_some());
+    });
+}

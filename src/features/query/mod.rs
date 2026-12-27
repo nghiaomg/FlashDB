@@ -4,6 +4,7 @@ pub mod builder;
 pub mod chart;
 pub mod chart_view;
 pub mod completion;
+pub mod fix;
 pub mod history;
 pub mod plan_analyzer;
 pub mod plan_view;
