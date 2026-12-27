@@ -6,6 +6,7 @@ use crate::core::export::RowWriter;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::query::{Field, QueryOutput};
 use serde_json::{Map, Value};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex as StdMutex};
 
 pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<(ConnKind, Canceller), String> {
@@ -151,10 +152,24 @@ pub(super) fn run_duckdb_statement(
 fn duckdb_row(row: &duckdb::Row<'_>, columns: &[String]) -> Result<Map<String, Value>, String> {
     let mut map = Map::new();
     for (index, name) in columns.iter().enumerate() {
-        let value = row.get_ref(index).map_err(driver_error)?;
+        // duckdb-rs panics on a type it cannot read, TIME_NS for one. A panic
+        // that got out would leave the connection's lock poisoned.
+        let value = catch_unwind(AssertUnwindSafe(|| row.get_ref(index)))
+            .map_err(|_| unreadable(name, &row.as_ref().column_type(index)))?
+            .map_err(driver_error)?;
         map.insert(name.clone(), decode_duckdb_value(&value));
     }
     Ok(map)
+}
+
+/// What is said of a column whose values cannot be read. As with DuckDB's own
+/// errors, the chat's model is told only the words before the first colon.
+fn unreadable(column: &str, data_type: &impl std::fmt::Display) -> String {
+    let column = format!("\"{}\"", column.replace('"', "\"\""));
+    format!(
+        "Unsupported Type Error: FlashDB cannot read the type of column {column} ({data_type}). \
+         Select it as text instead: {column}::VARCHAR"
+    )
 }
 
 /// Hands every row of one statement to `writer`.
@@ -361,5 +376,45 @@ mod tests {
             assert!(!output.fields.is_empty(), "{sql}");
             assert!(!output.rows.is_empty(), "{sql}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_type_the_reader_cannot_take_is_an_error_and_the_connection_goes_on() {
+        let config = ConnectionConfig {
+            id: "test".to_string(),
+            driver: Driver::DuckDb,
+            database: ":memory:".to_string(),
+            ..Default::default()
+        };
+        let conn = Conn::open(&config).await.unwrap();
+        let time = "'12:34:56.123456789'::TIME_NS";
+
+        let error = conn
+            .run_query(&format!("SELECT 1 AS id, {time} AS \"at\""))
+            .await
+            .unwrap_err();
+        assert!(error.starts_with("Unsupported Type Error:"), "{error}");
+        assert!(error.ends_with("\"at\"::VARCHAR"), "{error}");
+        let next = conn.run_query("SELECT 1 AS one").await.unwrap();
+        assert_eq!(next.rows[0]["one"], json!(1));
+
+        // Inside a transaction of the app's own, which has to be rolled back.
+        conn.run_query("CREATE TABLE t (opened TIME_NS)")
+            .await
+            .unwrap();
+        let batch = [
+            format!("INSERT INTO t VALUES ({time})"),
+            "SELECT opened FROM t".to_string(),
+        ];
+        assert!(conn.transaction(&batch).await.is_err());
+        let count = conn.run_query("SELECT count(*)::INTEGER AS n FROM t").await;
+        assert_eq!(count.unwrap().rows[0]["n"], json!(0));
+
+        // What the message says to do.
+        let text = conn
+            .run_query(&format!("SELECT {time}::VARCHAR AS t"))
+            .await
+            .unwrap();
+        assert_eq!(text.rows[0]["t"], json!("12:34:56.123456789"));
     }
 }
