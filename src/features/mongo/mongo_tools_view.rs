@@ -4,7 +4,7 @@
 
 use crate::app::{AppView, run_backend};
 use crate::core::service::{self, Backend};
-use crate::domain::mongo_tools::{
+use crate::features::mongo::mongo_tools::{
     Explain, Field, IndexOptions, SAMPLE_SIZE, STAGES, analyze_explain, analyze_schema,
     build_pipeline, index_flags, index_spec, parse_object,
 };

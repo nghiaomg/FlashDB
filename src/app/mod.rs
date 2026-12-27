@@ -20,7 +20,6 @@ mod filter_builder;
 mod history;
 mod home;
 mod impact_form;
-mod mongo_tools;
 mod multi_env;
 mod palette;
 mod pg_forms;

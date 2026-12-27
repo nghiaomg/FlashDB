@@ -13,7 +13,6 @@ pub mod data_profile;
 pub mod er_diagram;
 pub mod impact;
 pub mod import_formats;
-pub mod mongo_tools;
 pub mod multi_env;
 pub mod palette;
 pub mod pg_admin;
