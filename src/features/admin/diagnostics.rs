@@ -7,7 +7,7 @@
 use crate::app::{AppView, Tab, TabBody, run_backend};
 use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
-use crate::domain::pg_admin::{self, Catalog};
+use crate::features::admin::pg_admin::{self, Catalog};
 use crate::i18n;
 use crate::ui::grid::{fields_from_reply, rows_from_reply};
 use gpui_kit::base::Disableable as _;
@@ -848,7 +848,7 @@ impl AppView {
     }
 
     /// The diagnostics tab, on its table health tool.
-    pub(super) fn open_table_health(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_table_health(&mut self, cx: &mut Context<Self>) {
         self.open_diagnostics(cx);
         if let Some(id) = self.active_tab {
             self.set_diagnostics_tool(id, Tool::Health, cx);

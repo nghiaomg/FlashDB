@@ -4,7 +4,7 @@
 
 use crate::app::{AppView, run_backend};
 use crate::core::service::{self, Backend};
-use crate::domain::pg_admin::{
+use crate::features::admin::pg_admin::{
     Change, ColumnSpec, ON_DELETE, PRIVILEGES, alter_table, create_role, grant,
 };
 use crate::i18n;
@@ -616,7 +616,7 @@ impl AppView {
         });
     }
 
-    pub(super) fn open_role_form(
+    pub(crate) fn open_role_form(
         &mut self,
         connection_id: String,
         tab: u64,

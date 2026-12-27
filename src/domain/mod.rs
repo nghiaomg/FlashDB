@@ -8,5 +8,3 @@ pub mod data_profile;
 pub mod import_formats;
 pub mod multi_env;
 pub mod palette;
-pub mod pg_admin;
-pub mod server_monitor;

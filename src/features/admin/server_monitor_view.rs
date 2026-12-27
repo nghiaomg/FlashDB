@@ -4,7 +4,9 @@
 use crate::app::{AppView, run_backend};
 use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
-use crate::domain::server_monitor::{ServerSession, activity_query, kill_command, parse_sessions};
+use crate::features::admin::server_monitor::{
+    ServerSession, activity_query, kill_command, parse_sessions,
+};
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};

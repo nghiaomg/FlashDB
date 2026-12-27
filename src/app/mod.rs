@@ -4,15 +4,11 @@
 
 mod backup_dialog;
 mod csv_import;
-mod designer;
-mod diagnostics;
 mod explorer;
 mod home;
 mod multi_env;
 mod palette;
-mod pg_forms;
 mod profile_dialog;
-mod server_monitor;
 mod session;
 mod sidebar;
 #[cfg(test)]
@@ -25,6 +21,7 @@ use crate::core::service::{self, Backend};
 use crate::core::storage::prefs;
 use crate::core::storage::store::Store;
 use crate::core::storage::vault::SystemVault;
+use crate::features::admin::diagnostics::DiagnosticsTab;
 use crate::features::chat::session as chat;
 use crate::features::query::completion;
 use crate::features::query::query_tab::QueryTab;
@@ -33,7 +30,6 @@ use crate::features::settings::page::Section;
 use crate::features::table::table_tab::TableTab;
 use crate::i18n::{self, Language};
 use crate::ui;
-use diagnostics::DiagnosticsTab;
 use explorer::Explorer;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
@@ -477,7 +473,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn next_id(&mut self) -> u64 {
+    pub(crate) fn next_id(&mut self) -> u64 {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         id

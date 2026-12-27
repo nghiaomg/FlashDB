@@ -2,7 +2,7 @@
 //! script opens in a query tab; nothing runs from here.
 
 use crate::app::AppView;
-use crate::domain::pg_admin::{ColumnSpec, ON_DELETE, create_index, create_table};
+use crate::features::admin::pg_admin::{ColumnSpec, ON_DELETE, create_index, create_table};
 use crate::i18n;
 use crate::ui;
 use gpui_kit::assets::IconName;
