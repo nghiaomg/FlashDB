@@ -12,6 +12,9 @@ use crate::core::sql::lexer::{Kind, tokenize as tokenize_sql};
 /// What the model is told when a script is refused for what it reaches.
 pub const BLOCKED: &str = "Blocked by the app: this script could read accounts, passwords, server \
     files, server settings or other sessions, which you are never given. Do not try another way.";
+/// What it is told when a command would run code on the server.
+pub const NO_JAVASCRIPT: &str = "Blocked by the app: it does not run server-side JavaScript \
+    ($where, $function, $accumulator). Use query and aggregation operators instead.";
 /// What it is told when a command cannot be checked.
 pub const UNCHECKED: &str = "Not run: each MongoDB command is one JSON object with \"operation\", \
     \"collection\" and \"database\", using an operation named in your instructions; separate \
@@ -43,6 +46,8 @@ pub fn refusal(driver: Driver, script: &str) -> Option<&'static str> {
     let verdicts = verdicts(driver, script);
     if verdicts.contains(&Verdict::Refused) {
         Some(BLOCKED)
+    } else if verdicts.contains(&Verdict::RunsCode) {
+        Some(NO_JAVASCRIPT)
     } else if verdicts.is_empty() || verdicts.contains(&Verdict::Malformed) {
         Some(UNCHECKED)
     } else {
@@ -135,6 +140,23 @@ mod tests {
             refusal(Driver::MongoDb, &format!("{read}\n{read}")),
             Some(UNCHECKED)
         );
+
+        // A read that runs JavaScript on the server is no read to run unasked.
+        for filter in [
+            r#"{"$where":"while(true){}"}"#,
+            r#"{"$or":[{"a":1},{"\u0024where":"true"}]}"#,
+            r#"{"$expr":{"$function":{"body":"function(){}","args":[],"lang":"js"}}}"#,
+        ] {
+            let script = format!(
+                r#"{{"operation":"find","collection":"a","database":"shop","filter":{filter}}}"#
+            );
+            assert_eq!(
+                refusal(Driver::MongoDb, &script),
+                Some(NO_JAVASCRIPT),
+                "{filter}"
+            );
+            assert!(!only_reads(Driver::MongoDb, &script), "{filter}");
+        }
 
         assert!(only_reads(Driver::Redis, "GET a\nTTL a"));
         assert!(!only_reads(Driver::Redis, "GET a\nDEL a"));

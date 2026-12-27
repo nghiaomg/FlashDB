@@ -532,7 +532,7 @@ async fn a_restart_brings_the_tabs_back(cx: &mut TestAppContext) {
         view.open_table("shop".into(), "users".into(), window, cx);
         view.new_query_tab_on(
             STAGING.to_string(),
-            Some("alter user a password 'x'".into()),
+            Some("select 2; alter user a password 'hunter2'".into()),
             window,
             cx,
         );
@@ -544,13 +544,12 @@ async fn a_restart_brings_the_tabs_back(cx: &mut TestAppContext) {
     let session = prefs::session(&store);
     assert_eq!(session.tabs.len(), 3);
     assert_eq!(session.active, Some(0));
-    assert_eq!(
-        session.tabs[2],
-        SavedTab::Query {
-            connection: STAGING.to_string(),
-            sql: String::new(),
-        }
-    );
+    let SavedTab::Query { sql, .. } = &session.tabs[2] else {
+        panic!("a query tab: {:?}", session.tabs[2]);
+    };
+    assert!(sql.starts_with("select 2; "), "{sql}");
+    assert!(sql.contains("PASSWORD_NOT_SAVED"), "{sql}");
+    assert!(!sql.contains("hunter2"), "{sql}");
     let opened = cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| AppView::with_store(store, window, cx))

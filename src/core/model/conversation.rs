@@ -25,6 +25,9 @@ pub struct Query {
     pub report: String,
     #[serde(default)]
     pub row_count: u64,
+    /// Whether there was a table to show, which a reopened chat no longer has.
+    #[serde(default)]
+    pub had_rows: bool,
     /// The result, for this session only: it is not written to disk.
     #[serde(skip)]
     pub columns: Vec<String>,

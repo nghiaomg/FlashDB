@@ -523,6 +523,7 @@ impl AppView {
             } else {
                 report(&named, &shown, query.row_count, share)
             };
+            query.had_rows = !rows.is_empty();
             query.rows = rows.into_iter().take(KEPT_ROWS).collect();
             query.state = State::Done;
         } else {

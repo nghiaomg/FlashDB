@@ -66,6 +66,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.openClassic", "Mở trong Classic"),
     ("chat.rows", "{count} dòng"),
     (
+        "chat.rowsNotKept",
+        "{count} dòng. Bảng và biểu đồ không được lưu cùng cuộc trò chuyện.",
+    ),
+    (
+        "chat.exportAgain",
+        "Câu lệnh sẽ chạy lại: file chứa dữ liệu ở thời điểm này.",
+    ),
+    (
         "chat.chartPartial",
         "Biểu đồ và bảng xem trước dùng {count} dòng đầu.",
     ),
@@ -513,6 +521,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("tabs.newQuery", "Tab truy vấn mới"),
     ("tabs.closeTab", "Đóng tab"),
     ("tabs.starterSql", "-- Viết SQL của bạn ở đây\n"),
+    (
+        "session.passwordNotSaved",
+        "Không được lưu: câu lệnh này có mật khẩu. Hãy gõ lại.",
+    ),
     ("empty.noConnectionTitle", "Không có kết nối"),
     (
         "empty.noConnectionDescription",

@@ -2,7 +2,7 @@
 //! Passwords and tokens are masked before an entry is stored.
 
 use crate::core::export::guard_formula;
-use crate::core::security::secrets::is_secret_name;
+use crate::core::security::secrets::{is_password_name, is_secret_name};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -119,16 +119,10 @@ fn mask_json(value: &mut Value) {
 /// of the query history: masked there, running it again would set the mask.
 pub fn holds_password(statement: &str) -> bool {
     let named = words(statement).any(|word| {
-        [
-            "password",
-            "passwd",
-            "pwd",
-            "identified",
-            "requirepass",
-            "masterauth",
-        ]
-        .iter()
-        .any(|part| word.contains(part))
+        is_password_name(&word)
+            || ["identified", "requirepass", "masterauth"]
+                .iter()
+                .any(|part| word.contains(part))
             || word == "auth"
             || word == "setuser"
     });
@@ -141,23 +135,43 @@ fn mask(text: &str) -> String {
             mask_json(&mut value);
             value.to_string()
         }
-        _ if is_sensitive(text) => {
-            let masked = mask_literals(text, &['\'', '"']);
-            // Redis and `\password` style values stand unquoted.
-            let command = words(text).next().unwrap_or_default();
-            if matches!(
-                command.as_str(),
-                "auth" | "acl" | "config" | "hset" | "set" | "hmset"
-            ) {
-                let keep = if command == "auth" { 1 } else { 2 };
-                let head: Vec<&str> = masked.split_whitespace().take(keep).collect();
-                format!("{} {MASK}", head.join(" "))
-            } else {
-                mask_bare_values(&masked)
-            }
-        }
+        // Redis and `\password` style values stand unquoted, and a Redis
+        // script holds one command a line.
+        _ if is_sensitive(text) => mask_literals(text, &['\'', '"'])
+            .split('\n')
+            .map(mask_unquoted)
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => text.to_string(),
     }
+}
+
+/// Masks the values of one line that stand without quotes.
+fn mask_unquoted(line: &str) -> String {
+    let command = words(line).next().unwrap_or_default();
+    let takes_secrets = matches!(
+        command.as_str(),
+        "auth"
+            | "acl"
+            | "config"
+            | "hset"
+            | "hsetnx"
+            | "hmset"
+            | "set"
+            | "setex"
+            | "psetex"
+            | "setnx"
+            | "getset"
+            | "append"
+            | "mset"
+            | "msetnx"
+    );
+    if !takes_secrets || !is_sensitive(line) {
+        return mask_bare_values(line);
+    }
+    let keep = if command == "auth" { 1 } else { 2 };
+    let head: Vec<&str> = line.split_whitespace().take(keep).collect();
+    format!("{} {MASK}", head.join(" "))
 }
 
 /// `statement` as it may be stored.
@@ -277,6 +291,28 @@ mod tests {
         assert!(holds_password(r#"{"createUser":"a","pwd":"hunter2"}"#));
         assert!(!holds_password("SELECT password FROM users"));
         assert!(!holds_password("SELECT * FROM tokens WHERE name = 'x'"));
+        for statement in [
+            "HSET user:1 pass hunter2",
+            "HSET cfg smtp_pass hunter2",
+            "SETEX session:pass 60 hunter2",
+            "SELECT dblink_connect('host=db pass=hunter2')",
+        ] {
+            assert!(holds_password(statement), "{statement}");
+            assert!(!sanitize(statement).contains("hunter2"), "{statement}");
+        }
+        // Wherever it stands in a script of several commands.
+        for script in [
+            "GET a\nAUTH hunter2",
+            "GET a\nHSET user:1 pass hunter2\nGET b",
+        ] {
+            assert!(holds_password(script), "{script}");
+            assert!(!sanitize(script).contains("hunter2"), "{script}");
+        }
+        assert!(sanitize("GET a\nAUTH hunter2").starts_with("GET a\n"));
+        assert!(!holds_password("HGET user:1 pass"));
+        assert!(!holds_password(
+            "SELECT * FROM flights WHERE passenger = 'x'"
+        ));
     }
 
     #[test]

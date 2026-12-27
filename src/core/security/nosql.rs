@@ -11,6 +11,9 @@ pub enum Verdict {
     Writes,
     /// Reaches accounts, settings, scripts or the server itself.
     Refused,
+    /// Has the MongoDB server run JavaScript, which can do anything for any
+    /// length of time.
+    RunsCode,
     /// Not written in a form that can be checked.
     Malformed,
 }
@@ -35,6 +38,9 @@ const MONGO_OPERATIONS: [&str; 18] = [
     "dropindex",
     "dropindexes",
 ];
+
+/// Operators whose value is JavaScript for the server to run.
+const JAVASCRIPT: [&str; 3] = ["$where", "$function", "$accumulator"];
 
 /// Databases holding accounts, sessions and the log of every write.
 const PRIVATE_DATABASES: [&str; 3] = ["admin", "local", "config"];
@@ -150,9 +156,22 @@ pub fn mongo_verdict(command: &Value) -> Verdict {
     {
         return Verdict::Refused;
     }
+    if runs_javascript(command) {
+        return Verdict::RunsCode;
+    }
     match mongo_allowed(command) {
         true => Verdict::Reads,
         false => Verdict::Writes,
+    }
+}
+
+fn runs_javascript(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.iter().any(|(key, value)| {
+            JAVASCRIPT.contains(&key.to_ascii_lowercase().as_str()) || runs_javascript(value)
+        }),
+        Value::Array(items) => items.iter().any(runs_javascript),
+        _ => false,
     }
 }
 

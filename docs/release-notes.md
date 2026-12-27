@@ -45,6 +45,22 @@ result rows are not unless you turn on *AI sees results*.
   and on MariaDB and MySQL the next one could then fail. PostgreSQL, MariaDB,
   MySQL and DuckDB are now told to cancel it. Scripts the AI ran by itself
   could not be stopped at all and were missing from the activity log.
+- **A MongoDB read could run JavaScript on the server unasked** (`$where`,
+  `$function`, `$accumulator`), for as long as it liked. The chat refuses these.
+- **Some passwords were not recognised.** A field named `pass`, as in a Redis
+  hash, reached the model, and several ways of typing a password, such as on a
+  later line of a Redis script, were kept in the history and activity log.
+- **An update could be an old release under a new number**, if somebody got into
+  the GitHub account. The signature now covers the version.
+- A MongoDB backup file could name another collection to create than the one
+  restored, and the temporary file of a client certificate is now private from
+  the start and removed once read.
+- Reopening the app emptied a whole query tab that had a password in it. Now
+  only the statement with the password is left out.
+- A reopened chat now says that its tables and charts were not saved, and that
+  exporting runs the query again.
+- DuckDB statements that start with `FROM`, `PIVOT`, `UNPIVOT` or `CALL` showed
+  an empty result.
 - **MariaDB and MySQL errors did not reach the model**, so neither the chat nor
   *Explain and fix* could tell what was wrong with a statement.
 - **The app closed on accented text**, such as a chat question in Vietnamese,

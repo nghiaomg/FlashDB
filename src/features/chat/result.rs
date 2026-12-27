@@ -6,6 +6,7 @@ use crate::core::model::conversation::{Item, Query};
 use crate::core::model::driver::Driver;
 use crate::core::security::read_only::is_read_only;
 use crate::core::sql::split::split_sql_statements;
+use crate::features::chat::commands::only_reads;
 use crate::features::query::chart_view::{ChartChoice, ChatCard};
 use crate::i18n;
 use gpui_kit::*;
@@ -17,6 +18,15 @@ const FILE_NAME: &str = "chat-result";
 /// that only reads.
 pub(crate) fn can_run_again(driver: Driver, sql: &str) -> bool {
     split_sql_statements(driver, sql).len() == 1 && is_read_only(driver, sql)
+}
+
+/// Whether a card had a table that is gone: rows are kept while the app runs,
+/// not in the saved conversation.
+pub(crate) fn rows_not_kept(driver: Driver, query: &Query) -> bool {
+    query.rows.is_empty()
+        && query.row_count > 0
+        // Chats saved before `had_rows` was: only a read gives rows for sure.
+        && (query.had_rows || only_reads(driver, &query.sql))
 }
 
 impl AppView {
@@ -82,20 +92,50 @@ impl AppView {
         }
     }
 
-    /// What to say when only the first rows of a result can be saved.
+    /// What to say when the file will not hold just what the card holds: the
+    /// query runs again for it, or only the first rows can be saved.
     pub(crate) fn chat_export_note(&self, query: &Query) -> Option<String> {
         let driver = self.table_driver(&self.chat.current.connection_id);
         let kept = query.rows.len();
-        ((kept as u64) < query.row_count && !can_run_again(driver, &query.sql))
-            .then(|| i18n::tv("chat.exportPartial", &[("count", kept.to_string())]))
+        ((kept as u64) < query.row_count).then(|| match can_run_again(driver, &query.sql) {
+            true => i18n::t("chat.exportAgain"),
+            false => i18n::tv("chat.exportPartial", &[("count", kept.to_string())]),
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's own `test` would come with it.
-    use super::can_run_again;
+    use super::{can_run_again, rows_not_kept};
+    use crate::core::model::conversation::Query;
     use crate::core::model::driver::Driver;
+
+    #[test]
+    fn a_reopened_card_says_its_rows_were_not_kept() {
+        let ran = |sql: &str, row_count| Query {
+            sql: sql.to_string(),
+            row_count,
+            had_rows: !sql.starts_with("UPDATE") && row_count > 0,
+            rows: vec![Default::default()],
+            ..Query::default()
+        };
+        let reopen = |query: &Query| -> Query {
+            serde_json::from_str(&serde_json::to_string(query).unwrap()).unwrap()
+        };
+        for sql in ["SELECT * FROM a", "FROM a"] {
+            let card = reopen(&ran(sql, 3));
+            assert!(rows_not_kept(Driver::DuckDb, &card), "{sql}");
+        }
+        for (sql, row_count) in [("UPDATE a SET b = 1", 3), ("SELECT * FROM a", 0)] {
+            let card = reopen(&ran(sql, row_count));
+            assert!(!rows_not_kept(Driver::DuckDb, &card), "{sql}");
+        }
+        // One saved before cards noted that they had rows.
+        let mut old = reopen(&ran("SELECT * FROM a", 3));
+        old.had_rows = false;
+        assert!(rows_not_kept(Driver::Postgres, &old));
+    }
 
     #[test]
     fn only_a_single_read_runs_again() {

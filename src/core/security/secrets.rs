@@ -350,8 +350,9 @@ impl Secrets {
 
     /// One value, and whatever a document holds under it.
     fn masked(&self, name: &str, value: &Value) -> Value {
-        if value.is_null() {
-            return Value::Null;
+        // Nothing, or yes and no, is no password.
+        if value.is_null() || value.is_boolean() {
+            return value.clone();
         }
         if is_secret_name(name) || ACCOUNT_COLUMNS.contains(&name.to_ascii_lowercase().as_str()) {
             return Value::from(HIDDEN);
@@ -463,12 +464,50 @@ fn cut(text: &str, secret: &str) -> String {
     out
 }
 
-pub(crate) fn is_secret_name(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    [
+/// Whether a column, field, key or option of this name holds a password.
+pub(crate) fn is_password_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if [
         "password",
         "passwd",
         "pwd",
+        "pswd",
+        "passhash",
+        "pass_hash",
+        "passcode",
+        "pass_code",
+        "passphrase",
+        "pass_phrase",
+        "matkhau",
+        "mat_khau",
+    ]
+    .iter()
+    .any(|part| lower.contains(part))
+    {
+        return true;
+    }
+    // `pass` alone as the last word of a name: `db_pass`, `smtpPass`,
+    // `user:pass`. Not `passenger`, `bypass` or `pass_rate`.
+    let start = name
+        .char_indices()
+        .zip(name.chars().skip(1))
+        .filter(|((_, before), c)| {
+            c.is_ascii_alphanumeric()
+                && (!before.is_ascii_alphanumeric()
+                    || before.is_ascii_lowercase() && c.is_ascii_uppercase())
+        })
+        .map(|((at, before), _)| at + before.len_utf8())
+        .last()
+        .unwrap_or(0);
+    matches!(&lower[start..], "pass" | "pw" | "psw")
+}
+
+pub(crate) fn is_secret_name(name: &str) -> bool {
+    if is_password_name(name) {
+        return true;
+    }
+    let name = name.to_ascii_lowercase();
+    [
         "secret",
         "token",
         "api_key",
@@ -512,6 +551,54 @@ mod tests {
             ..ConnectionConfig::default()
         };
         Secrets::collect([&config], "sk-key-123")
+    }
+
+    #[test]
+    fn password_names_are_told_from_words_that_only_hold_pass() {
+        for name in [
+            "pass",
+            "PASS",
+            "db_pass",
+            "smtp-pass",
+            "user:1:pass",
+            "smtpPass",
+            "pw",
+            "psw",
+            "pswd",
+            "passcode",
+            "pass_hash",
+            "mat_khau",
+            "MatKhau",
+        ] {
+            assert!(is_secret_name(name), "{name}");
+        }
+        for name in [
+            "passenger",
+            "bypass",
+            "compass",
+            "pass_rate",
+            "passed",
+            "passport_country",
+        ] {
+            assert!(!is_secret_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_redis_hash_field_named_pass_is_hidden() {
+        let rows: Vec<Map<String, Value>> = serde_json::from_str(
+            r#"[{"field":"pass","value":"hunter2"},{"field":"host","value":"db1"}]"#,
+        )
+        .unwrap();
+        let told = serde_json::to_string(&Secrets::default().rows(&rows)).unwrap();
+        assert!(!told.contains("hunter2"), "{told}");
+        assert!(told.contains("db1"), "{told}");
+        // Yes or no gives no password away.
+        let rows: Vec<Map<String, Value>> =
+            serde_json::from_str(r#"[{"pass":true,"db_pass":"hunter2"}]"#).unwrap();
+        let told = Secrets::default().rows(&rows);
+        assert_eq!(told[0]["pass"], Value::from(true));
+        assert_eq!(told[0]["db_pass"], Value::from(HIDDEN));
     }
 
     #[test]

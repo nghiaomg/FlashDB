@@ -123,7 +123,8 @@ Chat is the default mode. Set it up under
 - On MongoDB and Redis only known data commands run. MongoDB commands name an
   ordinary collection outside the `admin`, `local` and `config` databases; on
   Redis, `ACL`, `CONFIG`, `CLIENT`, `SLOWLOG`, scripts and server commands are
-  refused.
+  refused. So is JavaScript run by the MongoDB server (`$where`, `$function`,
+  `$accumulator`).
 - The API key is kept in the system keychain; the conversations are saved in the
   settings file in plain text.
 
@@ -315,7 +316,9 @@ packaging/new-update-key.sh
 Follow what it prints: the private half becomes the repository secret
 `UPDATE_SIGNING_KEY`, the public half is committed as
 `packaging/update-key.pub`. Releases are then signed, and builds from that
-commit on install nothing without a valid signature. Keep the private key: if it
+commit on install nothing without a valid signature. From 0.2.0 the signature
+also covers the version number, through the `VERSION` file the workflow lists in
+`SHA256SUMS`, so an old release cannot be put up again as a new one. Keep the private key: if it
 is lost, those copies cannot update themselves and have to be installed again by
 hand.
 

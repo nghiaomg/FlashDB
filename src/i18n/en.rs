@@ -66,6 +66,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.openClassic", "Open in Classic"),
     ("chat.rows", "{count} rows"),
     (
+        "chat.rowsNotKept",
+        "{count} rows. The table and chart were not saved with the conversation.",
+    ),
+    (
+        "chat.exportAgain",
+        "The query runs again: the file holds the data as it is now.",
+    ),
+    (
         "chat.chartPartial",
         "Chart and preview use the first {count} rows.",
     ),
@@ -513,6 +521,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("tabs.newQuery", "New query tab"),
     ("tabs.closeTab", "Close tab"),
     ("tabs.starterSql", "-- Write your SQL here\n"),
+    (
+        "session.passwordNotSaved",
+        "Not saved: this statement held a password. Type it again.",
+    ),
     ("empty.noConnectionTitle", "No active connection"),
     (
         "empty.noConnectionDescription",

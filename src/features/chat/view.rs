@@ -5,7 +5,7 @@ use crate::app::{AppView, parse_hex_color};
 use crate::core::export::FileFormat;
 use crate::core::model::conversation::{Item, Query, State};
 use crate::core::model::driver::Driver;
-use crate::features::chat::result::can_run_again;
+use crate::features::chat::result::{can_run_again, rows_not_kept};
 use crate::features::query::chart_view::{ChartTarget, ChatCard, render_chart};
 use crate::features::settings::page::Section;
 use crate::i18n;
@@ -432,7 +432,14 @@ impl AppView {
                             .text_xs()
                             .text_color(muted)
                             .child(i18n::tv(
-                                "chat.rows",
+                                if rows_not_kept(
+                                    self.table_driver(&self.chat.current.connection_id),
+                                    query,
+                                ) {
+                                    "chat.rowsNotKept"
+                                } else {
+                                    "chat.rows"
+                                },
                                 &[("count", query.row_count.to_string())],
                             )),
                     )

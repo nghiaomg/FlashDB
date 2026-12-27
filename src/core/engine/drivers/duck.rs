@@ -98,6 +98,12 @@ pub(super) fn run_duckdb_statement(
         keyword.as_str(),
         "SELECT"
             | "WITH"
+            | "FROM"
+            | "PIVOT"
+            | "PIVOT_WIDER"
+            | "PIVOT_LONGER"
+            | "UNPIVOT"
+            | "CALL"
             | "SHOW"
             | "PRAGMA"
             | "EXPLAIN"
@@ -336,5 +342,23 @@ mod tests {
 
         let plan = conn.explain("SELECT * FROM items").await.unwrap();
         assert!(plan[0]["Plan"]["Node Type"].is_string());
+    }
+
+    #[test]
+    fn a_statement_that_starts_without_select_still_gives_its_rows() {
+        let conn = duckdb::Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE u (a INTEGER, b INTEGER); INSERT INTO u VALUES (1, 2)")
+            .unwrap();
+        for sql in [
+            "FROM u",
+            "from u select a",
+            "PIVOT u ON a USING sum(b)",
+            "UNPIVOT u ON a, b",
+            "CALL pragma_version()",
+        ] {
+            let output = run_duckdb_statement(&conn, sql).expect(sql);
+            assert!(!output.fields.is_empty(), "{sql}");
+            assert!(!output.rows.is_empty(), "{sql}");
+        }
     }
 }
