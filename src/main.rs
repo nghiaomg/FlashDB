@@ -5,9 +5,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod backend;
 mod core;
-mod domain;
 mod features;
 mod i18n;
 mod ui;

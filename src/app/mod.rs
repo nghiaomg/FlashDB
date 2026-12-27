@@ -1,6 +1,9 @@
 //! Application shell: the root view that owns the backend, the saved
 //! connections, the open tabs and the status line, and lays out the window.
-//! Each feature lives in its own submodule as an `impl AppView` block.
+//! The features it shows live in `crate::features`, each adding its own
+//! `impl AppView` block.
+
+pub mod palette_rank;
 
 mod explorer;
 mod home;
