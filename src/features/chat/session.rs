@@ -11,7 +11,9 @@ use crate::core::security::secrets::Secrets;
 use crate::core::service::{self, Backend};
 use crate::core::snapshot;
 use crate::core::storage::prefs;
-use crate::features::chat::commands::{only_reads, refusal, replies_unnamed_secrets};
+use crate::features::chat::commands::{
+    columns_from_rows, only_reads, refusal, replies_unnamed_secrets,
+};
 use crate::features::chat::outline;
 use crate::features::chat::prompt::{
     change_report, mongo_prompt, redis_prompt, report, system_prompt,
@@ -20,7 +22,7 @@ use crate::features::query::chart_view::{ChartChoice, ChatCard};
 use crate::i18n;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use tokio::sync::{mpsc, oneshot};
 
@@ -456,11 +458,16 @@ impl AppView {
             cx,
             self.backend.clone(),
             move |backend| async move {
-                if approved {
+                let mut reply = if approved {
                     service::run_cancellable(&backend, RUN_KEY, &connection_id, &sql, false).await
                 } else {
                     service::query_read_only(&backend, &connection_id, &sql).await
+                };
+                if reply["ok"].as_bool() != Some(true) {
+                    let refused = service::statement_error(&backend, &connection_id, &sql).await;
+                    reply["refused"] = json!(refused);
                 }
+                reply
             },
             move |this: &mut Self, reply, cx| {
                 if this.chat.turn == turn {
@@ -494,18 +501,27 @@ impl AppView {
             query.row_count = reply["rowCount"].as_u64().unwrap_or(0);
             // The user sees the rows as they are; the model a masked copy.
             let shown = secrets.rows(&rows);
-            let share = share_rows && !replies_unnamed_secrets(driver, &query.sql);
+            let pivoted = columns_from_rows(driver, &query.sql);
+            let share = share_rows && !pivoted && !replies_unnamed_secrets(driver, &query.sql);
+            let named = match pivoted && !query.columns.is_empty() {
+                true => vec![format!(
+                    "{}, named after values of rows, so not told to you",
+                    query.columns.len()
+                )],
+                false => query.columns.clone(),
+            };
             query.report = if !driver.is_sql() && !share && !only_reads(driver, &query.sql) {
                 change_report(&shown)
             } else {
-                report(&query.columns, &shown, query.row_count, share)
+                report(&named, &shown, query.row_count, share)
             };
             query.rows = rows.into_iter().take(KEPT_ROWS).collect();
             query.state = State::Done;
         } else {
             let error = reply["error"].as_str().unwrap_or("").to_string();
             // Server errors can quote row values and account names.
-            query.report = format!("Failed: {}", secrets.error(&error, &query.sql));
+            let refused = reply["refused"].as_str();
+            query.report = format!("Failed: {}", secrets.error(driver, &error, refused));
             query.rows.clear();
             query.columns = vec![error];
             query.state = State::Failed;

@@ -7,6 +7,7 @@ use crate::core::model::driver::Driver;
 use crate::core::security::nosql::{Verdict, mongo_verdict, redis_verdict};
 use crate::core::security::read_only::is_read_only;
 use crate::core::security::secrets::{is_secret_name, reaches_credentials};
+use crate::core::sql::lexer::{Kind, tokenize as tokenize_sql};
 
 /// What the model is told when a script is refused for what it reaches.
 pub const BLOCKED: &str = "Blocked by the app: this script could read accounts, passwords, server \
@@ -58,6 +59,34 @@ pub fn only_reads(driver: Driver, script: &str) -> bool {
     !verdicts.is_empty() && verdicts.iter().all(|verdict| *verdict == Verdict::Reads)
 }
 
+/// Whether the column names of a result may be made from its rows: DuckDB's
+/// PIVOT, and MongoDB turning values into field names. Such names are values,
+/// and go to the model no sooner than values do.
+pub fn columns_from_rows(driver: Driver, script: &str) -> bool {
+    match driver {
+        Driver::DuckDb => tokenize_sql(driver, script).iter().any(|(kind, word)| {
+            *kind == Kind::Word
+                && (word.eq_ignore_ascii_case("pivot") || word.eq_ignore_ascii_case("pivot_wider"))
+        }),
+        Driver::MongoDb => split_json_statements(script).iter().any(|statement| {
+            serde_json::from_str(statement).is_ok_and(|command| builds_field_names(&command))
+        }),
+        _ => false,
+    }
+}
+
+fn builds_field_names(value: &serde_json::Value) -> bool {
+    // JavaScript returns whatever object it likes.
+    const BUILDERS: &[&str] = &["$accumulator", "$arrayToObject", "$function"];
+    match value {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .any(|(key, value)| BUILDERS.contains(&key.as_str()) || builds_field_names(value)),
+        serde_json::Value::Array(items) => items.iter().any(builds_field_names),
+        _ => false,
+    }
+}
+
 /// Whether a Redis reply may hold a password without any name to tell by: the
 /// script asked for one, or for the values of a hash without its fields.
 pub fn replies_unnamed_secrets(driver: Driver, script: &str) -> bool {
@@ -74,6 +103,21 @@ pub fn replies_unnamed_secrets(driver: Driver, script: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn some_statements_name_columns_after_rows() {
+        let pivot = "SELECT * FROM (PIVOT u ON email USING count(*))";
+        assert!(columns_from_rows(Driver::DuckDb, pivot));
+        for script in ["SELECT 'pivot' AS a -- pivot", "UNPIVOT u ON a, b"] {
+            assert!(!columns_from_rows(Driver::DuckDb, script), "{script}");
+        }
+        let keyed = r#"{"operation": "aggregate", "database": "d", "collection": "c",
+            "pipeline": [{"$replaceRoot": {"newRoot": {"$arrayToObject": "$pairs"}}}]}"#;
+        assert!(columns_from_rows(Driver::MongoDb, keyed));
+        let plain = r#"{"operation": "find", "database": "d", "collection": "c",
+            "filter": {"note": "$arrayToObject"}}"#;
+        assert!(!columns_from_rows(Driver::MongoDb, plain));
+    }
 
     #[test]
     fn every_command_of_a_script_is_judged() {

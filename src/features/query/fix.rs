@@ -9,6 +9,7 @@ use crate::core::model::driver::Driver;
 use crate::core::model::snapshot::Snapshot;
 use crate::core::security::read_only::is_read_only;
 use crate::core::security::secrets::{HIDDEN, Secrets, reaches_credentials};
+use crate::core::service;
 use crate::core::snapshot;
 use crate::features::chat::prompt::schema_lines;
 use crate::features::settings::page::Section;
@@ -72,6 +73,7 @@ pub(crate) fn fix_request(
     driver: Driver,
     sql: &str,
     error: &str,
+    refused: Option<&str>,
     schema: &Snapshot,
     language: &str,
 ) -> (String, String) {
@@ -86,7 +88,7 @@ pub(crate) fn fix_request(
     let message = format!(
         "Statement:\n```sql\n{}\n```\nError:\n{}",
         secrets.redact(sql),
-        secrets.error(error, sql),
+        secrets.error(driver, error, refused),
     );
     (secrets.redact(&system), message)
 }
@@ -329,8 +331,10 @@ impl AppView {
                 let schema = snapshot::load(&backend, &connection_id, driver, SCHEMA_TABLES)
                     .await
                     .unwrap_or_default();
+                let refused = service::statement_error(&backend, &connection_id, &sql).await;
+                let refused = refused.as_deref();
                 let (system, message) =
-                    fix_request(&secrets, driver, &sql, &error, &schema, language);
+                    fix_request(&secrets, driver, &sql, &error, refused, &schema, language);
                 llm_client::stream_text(&config, &system, &[Message::User(message)]).await
             };
             tokio::select! {
@@ -469,7 +473,8 @@ mod tests {
             &secrets,
             Driver::Postgres,
             "SELECT * FROM a WHERE note = 's3cret-pass'",
-            "role \"reporting\" may not read 'jane@example.com'",
+            "role \"reporting\" may not read 'jane@example.com'\nSQLSTATE: 42501",
+            None,
             &Snapshot::default(),
             "English",
         );
@@ -486,5 +491,6 @@ mod tests {
             message.contains("SELECT * FROM a WHERE note ="),
             "{message}"
         );
+        assert!(message.contains("SQLSTATE 42501"), "{message}");
     }
 }

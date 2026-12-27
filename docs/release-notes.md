@@ -25,6 +25,13 @@ result rows are not unless you turn on *AI sees results*.
 
 ## Fixed
 
+- **The chat could be given what it must not see.** On DuckDB it could read
+  files on your computer. On MariaDB and MySQL it could read the table of
+  accounts and password hashes. The message of a failing statement, and the
+  column names of a DuckDB `PIVOT`, could carry values from rows while *AI sees
+  results* was off. 0.1.3 to 0.1.8 have this: update.
+- **MariaDB and MySQL errors did not reach the model**, so neither the chat nor
+  *Explain and fix* could tell what was wrong with a statement.
 - **The app closed on accented text**, such as a chat question in Vietnamese,
   or *Explain* on a column with such a name. 0.1.3 to 0.1.8 have this: update.
 - *Load more* on a statement that changes data, such as

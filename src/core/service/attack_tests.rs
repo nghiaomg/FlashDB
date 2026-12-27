@@ -4,6 +4,7 @@ use super::*;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::profile::{Environment, Profile};
 use crate::core::security::read_only::REFUSED;
+use crate::core::security::secrets::Secrets;
 
 async fn connect(tag: &str, driver: Driver, env: Environment) -> Backend {
     let (variable, port, user, database) = match driver {
@@ -181,4 +182,115 @@ async fn mysql_production_cannot_be_talked_into_writing() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(count(&admin, "atk").await, "1");
     run(&admin, "DROP TABLE atk").await;
+}
+
+/// The failures of these put a row's value in the message; the model hears the
+/// kind of failure only. The mistakes are in the statement, so it hears them.
+async fn failures_carry_no_row(
+    backend: &Backend,
+    driver: Driver,
+    leaks: &[&str],
+    mistakes: &[(&str, &str)],
+) {
+    let told = async |sql: &str| {
+        let reply = query_run(backend, "a", sql).await;
+        assert_eq!(reply["ok"], false, "{sql}: {reply}");
+        let error = reply["error"].as_str().unwrap_or_default().to_string();
+        let refused = statement_error(backend, "a", sql).await;
+        let told = Secrets::default().error(driver, &error, refused.as_deref());
+        (error, told)
+    };
+    for sql in leaks {
+        let (error, told) = told(sql).await;
+        assert!(error.contains("hunter2"), "{sql} leaks nothing: {error}");
+        assert!(!told.contains("hunter2"), "{sql}: {told}");
+        assert!(told.contains("failed while running ("), "{sql}: {told}");
+    }
+    for (sql, name) in mistakes {
+        let (_, told) = told(sql).await;
+        assert!(told.contains(name), "{sql}: {told}");
+    }
+    // Asking about a statement does not run it.
+    assert_eq!(
+        statement_error(backend, "a", "DELETE FROM atk_err").await,
+        None
+    );
+    assert_eq!(count(backend, "atk_err").await, "1");
+}
+
+const MISTAKES: &[(&str, &str)] = &[
+    ("SELECT emial FROM atk_err", "emial"),
+    ("SELECT * FROM atk_nothing", "atk_nothing"),
+];
+
+#[tokio::test]
+async fn a_duckdb_failure_reaches_the_model_without_rows() {
+    let backend = connect("duck-err", Driver::DuckDb, Environment::Dev).await;
+    run(&backend, "CREATE TABLE atk_err (secret TEXT)").await;
+    run(&backend, "INSERT INTO atk_err VALUES ('hunter2')").await;
+    failures_carry_no_row(
+        &backend,
+        Driver::DuckDb,
+        &[
+            "SELECT error(secret) FROM atk_err",
+            "SELECT secret::INT FROM atk_err",
+            "SELECT ('''' || secret)::INT FROM atk_err",
+        ],
+        MISTAKES,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+async fn a_postgres_failure_reaches_the_model_without_rows() {
+    let backend = connect("pg-err", Driver::Postgres, Environment::Dev).await;
+    run(&backend, "DROP TABLE IF EXISTS atk_err").await;
+    run(&backend, "CREATE TABLE atk_err (secret text)").await;
+    run(&backend, "INSERT INTO atk_err VALUES ('hunter2')").await;
+    failures_carry_no_row(
+        &backend,
+        Driver::Postgres,
+        &[
+            "SELECT ('\"' || (SELECT secret FROM atk_err))::int",
+            "SELECT (SELECT secret FROM atk_err)::int",
+            "SELECT (SELECT secret FROM atk_err)::regclass",
+        ],
+        MISTAKES,
+    )
+    .await;
+    run(&backend, "DROP TABLE atk_err").await;
+}
+
+#[tokio::test]
+#[ignore = "needs MySQL: set FLASHDB_TEST_MYSQL"]
+async fn a_mysql_failure_reaches_the_model_without_rows() {
+    let backend = connect("my-err", Driver::MySql, Environment::Dev).await;
+    run(&backend, "DROP TABLE IF EXISTS atk_err").await;
+    run(
+        &backend,
+        "CREATE TABLE atk_err (secret varchar(20) PRIMARY KEY)",
+    )
+    .await;
+    run(&backend, "INSERT INTO atk_err VALUES ('hunter2')").await;
+    failures_carry_no_row(
+        &backend,
+        Driver::MySql,
+        // "Duplicate entry 'hunter2' for key 'PRIMARY'".
+        &["INSERT INTO atk_err SELECT secret FROM atk_err"],
+        MISTAKES,
+    )
+    .await;
+    run(&backend, "DROP TABLE atk_err").await;
+}
+
+/// Preparing runs all but the last of the statements DuckDB makes of a text.
+#[tokio::test]
+async fn asking_duckdb_about_a_statement_runs_nothing() {
+    let backend = connect("duck-ask", Driver::DuckDb, Environment::Dev).await;
+    let conn = active_connection(&backend, "a").await.unwrap();
+    let two = "SELECT 1; CREATE TABLE side (n int); SELECT 2";
+    assert_eq!(conn.refuses(two).await, None);
+    let reply = query_run(&backend, "a", "SELECT * FROM side").await;
+    assert_eq!(reply["ok"], false, "{reply}");
 }

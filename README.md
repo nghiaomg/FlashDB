@@ -103,7 +103,7 @@ Chat is the default mode. Set it up under
 - A result card draws charts and exports to CSV, JSON or XLSX, without going
   through the model.
 - In Classic mode, a failed statement has *Explain and fix*. It sends the
-  statement, the error without the values it quotes, and table and column
+  statement, what the database says is wrong with it, and table and column
   names. The suggestion is shown as a change, and nothing runs until you do.
 - *Auto-run reads* is off by default. When on, read-only scripts run without
   asking. SQL databases run them in a read-only transaction that they enforce;
@@ -111,9 +111,14 @@ Chat is the default mode. Set it up under
 - Database accounts and passwords are not given to the model. Scripts that
   reach for credential catalogs, server files, other sessions or account
   statements are refused, known secrets are cut from everything sent, and
-  results and error messages are masked. These checks cannot see into a view or
+  results are masked. On DuckDB the model takes rows only from tables,
+  subqueries and a few listing functions. These checks cannot see into a view or
   function that already exists, so connect the chat with a database login that
   has only the rights it needs.
+- A statement's error can quote values from rows. The model gets what the
+  database says before running it, such as an unknown column or a syntax error.
+  For a failure while running it gets the error code, not the message; on Redis
+  it gets the message.
 - On MongoDB and Redis only known data commands run. MongoDB commands name an
   ordinary collection outside the `admin`, `local` and `config` databases; on
   Redis, `ACL`, `CONFIG`, `CLIENT`, `SLOWLOG`, scripts and server commands are

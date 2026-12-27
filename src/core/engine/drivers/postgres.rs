@@ -27,6 +27,9 @@ pub(super) fn postgres_error(error: &tokio_postgres::Error) -> String {
     if let Some(hint) = server.hint() {
         text += &format!("\nHINT: {hint}");
     }
+    // Last, where nothing the message quotes can pass for it: text for the AI
+    // takes the code from here.
+    text += &format!("\nSQLSTATE: {}", server.code().code());
     text
 }
 

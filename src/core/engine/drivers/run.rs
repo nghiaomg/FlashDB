@@ -397,6 +397,44 @@ impl Conn {
         Ok(QueryOutput::last_row_output(outputs))
     }
 
+    /// What the database has against `statement` before running it: bad
+    /// syntax, or a name or a type it does not take. It makes these from the
+    /// statement and the catalog, reading no row. `None` when it accepts the
+    /// statement, or cannot be asked without running part of it.
+    pub async fn refuses(&self, statement: &str) -> Option<String> {
+        match &self.inner {
+            ConnKind::Postgres(client) => client
+                .prepare(statement)
+                .await
+                .err()
+                .filter(|error| error.as_db_error().is_some())
+                .map(driver_error),
+            ConnKind::MySql(client) => one_mysql_statement(&mut *client.lock().await, statement)
+                .await
+                .err()
+                .filter(|error| error.starts_with("Server error: ")),
+            ConnKind::DuckDb(conn) => {
+                // Preparing runs all but the last of the statements DuckDB
+                // makes of the text: of a PIVOT it makes several, and a `;`
+                // the splitter passed over may be one to DuckDB.
+                if statement.contains(';') || statement.to_ascii_lowercase().contains("pivot") {
+                    return None;
+                }
+                let (conn, statement) = (conn.clone(), statement.to_string());
+                let refused = tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().ok()?;
+                    guard.prepare(&statement).err().map(driver_error)
+                });
+                refused.await.ok()?.filter(|error| {
+                    ["Parser Error", "Binder Error", "Catalog Error"]
+                        .iter()
+                        .any(|kind| error.starts_with(kind))
+                })
+            }
+            ConnKind::Mongo(_) | ConnKind::Redis(_) => None,
+        }
+    }
+
     pub async fn transaction(&self, statements: &[String]) -> Result<Vec<u64>, String> {
         if self.read_only {
             return Err(read_only::REFUSED.to_string());

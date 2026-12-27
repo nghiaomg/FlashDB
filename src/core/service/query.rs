@@ -8,6 +8,7 @@ use crate::core::model::driver::Driver;
 use crate::core::security::read_only;
 use crate::core::security::secrets::Secrets;
 use crate::core::sql::dry_run;
+use crate::core::sql::split::split_sql_statements;
 use crate::core::storage::prefs;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -164,6 +165,35 @@ pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) 
         Ok(out) => ok_query(out, start.elapsed().as_millis()),
         Err(error) => fail(error),
     }
+}
+
+/// What the database has against `sql` without running any of it; see
+/// [`Conn::refuses`]. From it the model hears why a statement failed, not from
+/// the failure's own words, which can quote rows.
+pub async fn statement_error(backend: &Backend, connection_id: &str, sql: &str) -> Option<String> {
+    let mut conn = active_connection(backend, connection_id).await.ok()?;
+    let driver = conn.driver();
+    if !driver.is_sql() {
+        return None;
+    }
+    // A session of its own leaves what the user has open alone. A DuckDB file
+    // opens once, so it is not asked while a transaction is open.
+    if matches!(driver, Driver::Postgres | Driver::MySql) {
+        let config = stored_config(backend, connection_id)?;
+        conn = Arc::new(Conn::open(&config).await.ok()?);
+    } else if conn.in_transaction() {
+        return None;
+    }
+    let statements = split_sql_statements(driver, sql);
+    for (index, statement) in statements.iter().enumerate() {
+        if let Some(refused) = conn.refuses(statement).await {
+            return Some(match statements.len() {
+                1 => refused,
+                _ => format!("In statement {}: {refused}", index + 1),
+            });
+        }
+    }
+    None
 }
 
 /// [`query_read_only`] on a connection opened for this call and dropped after
