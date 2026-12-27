@@ -4,14 +4,9 @@
 
 pub mod backup_file;
 pub mod benchmark;
-pub mod data_diff;
 pub mod data_profile;
-pub mod er_diagram;
-pub mod impact;
 pub mod import_formats;
 pub mod multi_env;
 pub mod palette;
 pub mod pg_admin;
-pub mod schema_diff;
-pub mod schema_lint;
 pub mod server_monitor;

@@ -4,7 +4,7 @@
 use crate::app::{AppView, run_backend};
 use crate::core::service::{self, Backend};
 use crate::core::sql::dialect::string_literal;
-use crate::domain::impact::{Dependent, Risk, dependents_sql, drop_script, risk};
+use crate::features::schema::impact::{Dependent, Risk, dependents_sql, drop_script, risk};
 use crate::i18n;
 use crate::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

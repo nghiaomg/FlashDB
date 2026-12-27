@@ -6,5 +6,6 @@ pub mod chat;
 pub mod connections;
 pub mod mongo;
 pub mod query;
+pub mod schema;
 pub mod settings;
 pub mod table;

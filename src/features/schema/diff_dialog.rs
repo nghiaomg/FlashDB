@@ -4,8 +4,8 @@
 use crate::app::{AppView, run_backend};
 use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
-use crate::domain::data_diff::diff_rows;
-use crate::domain::schema_diff::{DiffTable, Step, diff_schemas};
+use crate::features::schema::data_diff::diff_rows;
+use crate::features::schema::schema_diff::{DiffTable, Step, diff_schemas};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
