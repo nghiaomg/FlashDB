@@ -7,7 +7,7 @@ use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
 use crate::core::sql::dialect;
 use crate::core::sql::sql_builders::{ColumnInfo, format_column_value, is_auto_uuid_column};
-use crate::domain::import_formats::{CsvData, read_table};
+use crate::features::transfer::import_formats::{CsvData, read_table};
 use crate::i18n;
 use crate::ui;
 use gpui_kit::base::{Disableable as _, IndexPath};
@@ -666,7 +666,7 @@ mod tests {
     use crate::core::model::driver::Driver;
     use crate::core::sql::dialect;
     use crate::core::sql::sql_builders::ColumnInfo;
-    use crate::domain::import_formats::{CsvData, parse_delimited};
+    use crate::features::transfer::import_formats::{CsvData, parse_delimited};
 
     fn column(name: &str, data_type: &str) -> ColumnInfo {
         ColumnInfo {

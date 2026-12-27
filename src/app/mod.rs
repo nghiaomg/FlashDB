@@ -2,8 +2,6 @@
 //! connections, the open tabs and the status line, and lays out the window.
 //! Each feature lives in its own submodule as an `impl AppView` block.
 
-mod backup_dialog;
-mod csv_import;
 mod explorer;
 mod home;
 mod multi_env;

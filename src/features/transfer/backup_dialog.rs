@@ -2,10 +2,10 @@
 //! `BackupRestoreDialog.svelte`.
 
 use crate::app::{AppView, run_backend};
-use crate::backend::backup::{self, Mode, Options};
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::service::{self, Backend};
-use crate::domain::backup_file::{self, Problem};
+use crate::features::transfer::backup::{self, Mode, Options};
+use crate::features::transfer::backup_file::{self, Problem};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

@@ -2,9 +2,7 @@
 //! value formatting, connection-string parsers, profiles and workspace records.
 //! Nothing in here touches the GPU or a live database session.
 
-pub mod backup_file;
 pub mod benchmark;
 pub mod data_profile;
-pub mod import_formats;
 pub mod multi_env;
 pub mod palette;

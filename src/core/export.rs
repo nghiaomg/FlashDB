@@ -134,7 +134,7 @@ pub fn rows_to_xlsx(rows: &[Map<String, Value>], fields: &[String]) -> Result<Ve
 #[cfg(test)]
 mod xlsx_tests {
     use super::rows_to_xlsx;
-    use crate::domain::import_formats::read_table;
+    use crate::features::transfer::import_formats::read_table;
     use serde_json::json;
 
     #[test]
@@ -158,7 +158,7 @@ mod xlsx_tests {
 #[cfg(test)]
 mod csv_tests {
     use super::rows_to_csv;
-    use crate::domain::import_formats::parse_delimited;
+    use crate::features::transfer::import_formats::parse_delimited;
     use serde_json::{Map, Value};
 
     #[test]
