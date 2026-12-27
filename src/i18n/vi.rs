@@ -349,6 +349,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "messages.readOnlyRefused",
         "Kết nối này đang ở chế độ chỉ đọc.",
     ),
+    (
+        "settings.fileNoteKeychain",
+        "Mật khẩu và API key nằm trong kho khóa của hệ điều hành. Hội thoại được lưu ở đây dạng chữ thường.",
+    ),
+    (
+        "chat.privacyKeychain",
+        "Tên bảng và tên cột được gửi tới máy chủ này cùng tin nhắn. Key được giữ trong kho khóa của hệ điều hành.",
+    ),
+    (
+        "messages.keychainUnreadable",
+        "Không đọc được mật khẩu từ kho khóa của hệ điều hành.",
+    ),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

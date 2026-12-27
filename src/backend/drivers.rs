@@ -3,6 +3,7 @@ use crate::backend::mongo::{MongoSession, split_json_statements};
 use crate::backend::redis_driver::{RedisSession, split_redis_commands, tokenize};
 use crate::backend::ssh_tunnel::{self, SshTunnel};
 use crate::backend::types::{SshTunnelSettings, TlsSettings};
+use crate::backend::vault;
 use crate::domain::read_only;
 use mysql_async::prelude::Queryable;
 use serde_json::{Map, Value, json};
@@ -94,6 +95,16 @@ impl Conn {
 
     pub async fn open(config: &ConnectionConfig) -> Result<Conn, String> {
         let mut config = config.clone().normalized();
+        if [
+            &config.password,
+            &config.ssh_password,
+            &config.ssh_passphrase,
+        ]
+        .iter()
+        .any(|secret| *secret == vault::MARK)
+        {
+            return Err("The password could not be read from the system keychain".to_string());
+        }
         let tls = TlsSettings::from_config(&config);
         tls.validate()?;
         if tls.requests_tls() && !config.ssl.as_ref().map(|s| s.is_enabled()).unwrap_or(false) {

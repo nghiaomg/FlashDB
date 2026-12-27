@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::backend::db::default_root;
+use crate::backend::vault::{Cached, Vault};
 
 /// Credentials are stored in this file; keep it private to the OS account on Unix.
 #[cfg(unix)]
@@ -39,6 +40,7 @@ fn backup_corrupt(path: &Path) -> Result<PathBuf, String> {
 pub struct Store {
     path: PathBuf,
     data: Mutex<Value>,
+    vault: Option<Cached>,
 }
 
 impl Store {
@@ -63,7 +65,18 @@ impl Store {
         Ok(Store {
             path,
             data: Mutex::new(data),
+            vault: None,
         })
+    }
+
+    /// Keeps passwords and API keys in `vault` rather than in the file.
+    pub fn with_vault(mut self, vault: Box<dyn Vault>) -> Store {
+        self.vault = Some(Cached::new(vault));
+        self
+    }
+
+    pub fn vault(&self) -> Option<&Cached> {
+        self.vault.as_ref()
     }
 
     pub fn path(&self) -> &Path {

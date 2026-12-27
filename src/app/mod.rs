@@ -45,6 +45,7 @@ use crate::backend::db::Driver;
 use crate::backend::prefs;
 use crate::backend::service::{self, Backend};
 use crate::backend::store::Store;
+use crate::backend::vault::SystemVault;
 use crate::domain::profile::Profile;
 use crate::domain::workspace::{ColorScheme, Snippet};
 use crate::i18n::{self, Language};
@@ -205,6 +206,11 @@ impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Store::open(settings_path())
             .unwrap_or_else(|error| panic!("cannot open the settings file: {error}"));
+        let store = match SystemVault::open() {
+            Some(vault) => store.with_vault(Box::new(vault)),
+            None => store,
+        };
+        prefs::migrate_secrets(&store);
         Self::with_store(store, window, cx)
     }
 

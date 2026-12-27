@@ -127,6 +127,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "settings.fileNote",
         "Connection passwords, the API key and conversations are stored here in plain text.",
     ),
+    (
+        "settings.fileNoteKeychain",
+        "Passwords and API keys are kept in the system keychain. Conversations are stored here in plain text.",
+    ),
+    (
+        "chat.privacyKeychain",
+        "Table and column names are sent to this server with your messages. The key is kept in the system keychain.",
+    ),
+    (
+        "messages.keychainUnreadable",
+        "The password could not be read from the system keychain.",
+    ),
     ("settings.shortcutNew", "New conversation or query tab"),
     ("settings.shortcutRun", "Run the query (Classic)"),
     ("settings.shortcutClose", "Close the tab or the settings"),

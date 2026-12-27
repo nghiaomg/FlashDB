@@ -608,7 +608,13 @@ impl AppView {
                 cx,
             ));
         let privacy = card("settings.privacy", IconName::ShieldCheck, cx)
-            .child(note(i18n::t("chat.privacy"), cx))
+            .child(note(
+                i18n::t(match self.backend.store.vault() {
+                    Some(_) => "chat.privacyKeychain",
+                    None => "chat.privacy",
+                }),
+                cx,
+            ))
             .child(note(i18n::t("settings.credentials"), cx));
         columns(model, v_flex().gap_4().child(behaviour).child(privacy))
     }
@@ -729,7 +735,13 @@ impl AppView {
         let path = self.backend.store.path().display().to_string();
         let file = card("settings.file", IconName::FileCog, cx)
             .child(div().text_xs().child(path))
-            .child(note(i18n::t("settings.fileNote"), cx));
+            .child(note(
+                i18n::t(match self.backend.store.vault() {
+                    Some(_) => "settings.fileNoteKeychain",
+                    None => "settings.fileNote",
+                }),
+                cx,
+            ));
         columns(history, file)
     }
 

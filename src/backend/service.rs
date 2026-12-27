@@ -82,12 +82,10 @@ pub async fn connection_test(config: ConnectionConfig) -> Value {
 }
 
 fn stored_config(backend: &Backend, id: &str) -> Option<ConnectionConfig> {
-    let connections = backend.store.get("connections");
-    let item = connections
-        .as_array()?
-        .iter()
-        .find(|item| item["id"].as_str() == Some(id))?;
-    serde_json::from_value(item.clone()).ok()
+    prefs::connections(&backend.store)
+        .into_iter()
+        .map(|profile| profile.config)
+        .find(|config| config.id == id)
 }
 
 /// Opens a session for a stored profile and makes it the active connection.

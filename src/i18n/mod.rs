@@ -136,6 +136,9 @@ pub fn translate_error(message: &str) -> String {
         "No active connection. Connect first." => t("messages.noActiveConnection"),
         "Connection profile not found" => t("messages.profileNotFound"),
         "This connection is read-only" => t("messages.readOnlyRefused"),
+        "The password could not be read from the system keychain" => {
+            t("messages.keychainUnreadable")
+        }
         "Connection failed" => t("messages.connectionFailed"),
         other => other.to_string(),
     }

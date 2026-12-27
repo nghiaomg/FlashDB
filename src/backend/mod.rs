@@ -15,3 +15,4 @@ pub mod snapshot;
 pub mod ssh_tunnel;
 pub mod store;
 pub mod types;
+pub mod vault;
