@@ -1,6 +1,8 @@
 //! The wire format of the two model APIs the chat mode speaks: building a
 //! streamed request with the `run_sql` tool and reading its events back.
 
+pub mod llm_client;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

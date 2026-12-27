@@ -2,18 +2,18 @@
 //! the same dotted keys (`connections`, `preferences.queryHistory`, …) are
 //! read and written through the JSON [`Store`].
 
-use crate::backend::store::Store;
-use crate::backend::vault::MARK;
+use crate::core::llm::Config;
+use crate::core::model::activity::{self, Entry};
 use crate::core::model::conversation::Conversation;
 use crate::core::model::driver::ConnectionConfig;
-use crate::domain::activity::{self, Entry};
-use crate::domain::llm::Config;
-use crate::domain::profile::Profile;
-use crate::domain::session::SavedSession;
-use crate::domain::workspace::{
+use crate::core::model::profile::Profile;
+use crate::core::model::session::SavedSession;
+use crate::core::model::workspace::{
     ColorScheme, DeleteHistoryEntry, HISTORY_LIMIT, QueryHistoryEntry, RenameHistoryEntry, Snippet,
     cap, language_code, language_from_code, now_millis, record_run,
 };
+use crate::core::storage::store::Store;
+use crate::core::storage::vault::MARK;
 use crate::i18n::Language;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -288,7 +288,7 @@ pub fn set_flag(store: &Store, key: &str, on: bool) {
 #[cfg(test)]
 mod secret_tests {
     use super::*;
-    use crate::backend::vault::tests::MemoryVault;
+    use crate::core::storage::vault::tests::MemoryVault;
     use std::sync::atomic::Ordering;
 
     fn profile(id: &str, password: &str) -> Profile {

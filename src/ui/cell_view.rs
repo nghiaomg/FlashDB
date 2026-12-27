@@ -1,8 +1,8 @@
 //! Reading one long value: a dialog with the whole text, JSON laid out.
 
-use super::ui;
-use crate::domain::format::display_text;
+use crate::core::format::display_text;
 use crate::i18n;
+use crate::ui;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};

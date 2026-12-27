@@ -1,6 +1,10 @@
 //! The types that pass between storage, the engines and the features.
 
+pub mod activity;
 pub mod conversation;
 pub mod driver;
+pub mod profile;
 pub mod query;
+pub mod session;
 pub mod snapshot;
+pub mod workspace;

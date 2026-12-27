@@ -5,14 +5,14 @@
 //! only mirror those strings, so a picker's event never has to find its row
 //! again, and option lists can be refreshed without losing the selection.
 
-use super::add_row::columns_from_reply;
-use super::grid::SortOrder;
-use super::{AppView, TabBody, run_backend};
-use crate::backend::service::{self, Backend};
+use crate::app::add_row::columns_from_reply;
+use crate::app::{AppView, TabBody, run_backend};
 use crate::core::model::driver::Driver;
+use crate::core::service::{self, Backend};
 use crate::core::sql::quote::supports_ilike;
-use crate::domain::sql_builders::{FilterGroup, FilterRule, JoinConfig, RULE_OPERATORS};
+use crate::core::sql::sql_builders::{FilterGroup, FilterRule, JoinConfig, RULE_OPERATORS};
 use crate::i18n;
+use crate::ui::grid::SortOrder;
 use gpui_kit::base::{Disableable as _, IndexPath};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};

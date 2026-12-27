@@ -1,6 +1,6 @@
 //! The connection test, one step at a time, so a failure says where it is.
 
-use crate::backend::drivers::Conn;
+use crate::core::engine::drivers::Conn;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};

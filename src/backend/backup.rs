@@ -3,14 +3,14 @@
 //! so types, defaults and constraints survive. Replaces `src/lib/backup.ts`.
 
 use crate::backend::native_ops::{NativeCliRequest, run_native_db_cli};
-use crate::backend::service::{self, Backend};
-use crate::backend::snapshot;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::snapshot::TableInfo;
+use crate::core::service::{self, Backend};
+use crate::core::snapshot;
+use crate::core::sql::dialect::{quote_ident, quote_qualified, string_literal};
 use crate::core::sql::split::split_sql_statements;
+use crate::core::sql::sql_builders::value_to_sql_literal;
 use crate::domain::backup_file::{self, Problem};
-use crate::domain::dialect::{quote_ident, quote_qualified, string_literal};
-use crate::domain::sql_builders::value_to_sql_literal;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
@@ -656,8 +656,8 @@ pub async fn pg_restore(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::store::Store;
     use crate::core::model::snapshot::ForeignKey;
+    use crate::core::storage::store::Store;
     use serde_json::json;
 
     async fn connect(tag: &str, config: &ConnectionConfig) -> Backend {

@@ -1,8 +1,8 @@
 //! The activity log: what was run, on which connection, and how it went.
 //! Passwords and tokens are masked before an entry is stored.
 
-use crate::domain::export::guard_formula;
-use crate::domain::secrets::is_secret_name;
+use crate::core::export::guard_formula;
+use crate::core::security::secrets::is_secret_name;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

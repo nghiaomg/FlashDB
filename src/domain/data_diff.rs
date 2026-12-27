@@ -2,9 +2,9 @@
 //! rows into the source rows. Port of `src/lib/dataDiff.ts`.
 
 use crate::core::model::driver::Driver;
-use crate::domain::dialect::{quote_ident, quote_qualified};
+use crate::core::sql::dialect::{quote_ident, quote_qualified};
+use crate::core::sql::sql_builders::value_to_sql_literal;
 use crate::domain::schema_diff::Step;
-use crate::domain::sql_builders::value_to_sql_literal;
 use chrono::{DateTime, NaiveDate, NaiveDateTime};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};

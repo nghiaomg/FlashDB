@@ -2,12 +2,13 @@
 //! Table and grant scripts open in a query tab to be read first. A new role
 //! runs straight away, so its password is never shown or kept.
 
-use super::{AppView, run_backend, ui};
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, run_backend};
+use crate::core::service::{self, Backend};
 use crate::domain::pg_admin::{
     Change, ColumnSpec, ON_DELETE, PRIVILEGES, alter_table, create_role, grant,
 };
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;

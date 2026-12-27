@@ -1,9 +1,10 @@
 //! Forms that write `CREATE TABLE` and `CREATE INDEX` for PostgreSQL. The
 //! script opens in a query tab; nothing runs from here.
 
-use super::{AppView, ui};
+use crate::app::AppView;
 use crate::domain::pg_admin::{ColumnSpec, ON_DELETE, create_index, create_table};
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;

@@ -3,7 +3,7 @@
 //! `.xlsx` workbook. Port of `dataImport.ts` and the reading half of
 //! `xlsxBridge.ts`.
 
-use crate::domain::export::unguard_formula;
+use crate::core::export::unguard_formula;
 use calamine::{Data, Reader, Xlsx};
 use serde_json::Value;
 use std::io::Cursor;

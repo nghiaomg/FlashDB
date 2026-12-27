@@ -6,7 +6,6 @@ mod activity_log;
 mod add_row;
 mod backup_dialog;
 mod builder;
-mod cell_view;
 mod chart_view;
 mod chat;
 mod chat_view;
@@ -18,7 +17,6 @@ mod diagnostics;
 mod diff_dialog;
 mod explorer;
 mod filter_builder;
-mod grid;
 mod history;
 mod home;
 mod impact_form;
@@ -40,16 +38,16 @@ mod snippets;
 mod table_tab;
 #[cfg(test)]
 mod tests;
-mod ui;
 
-use crate::backend::prefs;
-use crate::backend::service::{self, Backend};
-use crate::backend::store::Store;
-use crate::backend::vault::SystemVault;
 use crate::core::model::driver::Driver;
-use crate::domain::profile::Profile;
-use crate::domain::workspace::{ColorScheme, Snippet};
+use crate::core::model::profile::Profile;
+use crate::core::model::workspace::{ColorScheme, Snippet};
+use crate::core::service::{self, Backend};
+use crate::core::storage::prefs;
+use crate::core::storage::store::Store;
+use crate::core::storage::vault::SystemVault;
 use crate::i18n::{self, Language};
+use crate::ui;
 use diagnostics::DiagnosticsTab;
 use explorer::Explorer;
 use gpui_kit::assets::IconName;
@@ -74,7 +72,7 @@ actions!(
     [NewQuery, RunQuery, CloseTab, OpenPalette, OpenSettings]
 );
 
-pub use ui::load_fonts;
+pub use crate::ui::load_fonts;
 
 /// Key bindings for the window-level actions.
 pub fn bind_keys(cx: &mut App) {
@@ -185,7 +183,7 @@ pub struct AppView {
     /// Connections with a transaction left open.
     pub transactions: BTreeSet<String>,
     /// The session as the file has it, and whether a save is on its way.
-    saved_session: crate::domain::session::SavedSession,
+    saved_session: crate::core::model::session::SavedSession,
     session_pending: bool,
     /// The connection of the last run, while it is being opened again.
     reconnecting: Option<String>,

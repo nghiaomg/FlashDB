@@ -1,6 +1,6 @@
 //! A conversation of the chat mode, as it is saved.
 
-use crate::domain::llm::{Message, ToolCall};
+use crate::core::llm::{Message, ToolCall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 

@@ -1,4 +1,4 @@
-use crate::backend::types::TlsSettings;
+use crate::core::engine::types::TlsSettings;
 use crate::core::model::driver::ConnectionConfig;
 use crate::core::model::query::{Field, QueryOutput};
 use redis::aio::ConnectionManager;

@@ -1,19 +1,20 @@
 //! Query tab: SQL editor, run/explain, result grid or plan, export and history.
 //! Port of `QueryTab.svelte`, `ResultView.svelte` and `QueryPlanVisualizer.svelte`.
 
-use super::chart_view::{ChartChoice, render_chart};
-use super::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
-use super::history::HistoryPanel;
-use super::plan_view::render_plan;
-use super::{AppView, TabBody, run_backend, ui};
-use crate::backend::prefs;
-use crate::backend::service;
+use crate::app::chart_view::{ChartChoice, render_chart};
+use crate::app::history::HistoryPanel;
+use crate::app::plan_view::render_plan;
+use crate::app::{AppView, TabBody, run_backend};
+use crate::core::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::core::model::driver::Driver;
-use crate::domain::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
+use crate::core::model::workspace::{QueryHistoryEntry, now_millis};
+use crate::core::service;
+use crate::core::storage::prefs;
 use crate::domain::result_stats::{ColumnStats, column_stats, to_markdown};
 use crate::domain::sql_format::format_sql;
-use crate::domain::workspace::{QueryHistoryEntry, now_millis};
 use crate::i18n;
+use crate::ui;
+use crate::ui::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -737,7 +738,7 @@ impl AppView {
                 let cells: Vec<String> = names
                     .iter()
                     .map(|name| {
-                        crate::domain::format::display_text(row.get(name).unwrap_or(&Value::Null))
+                        crate::core::format::display_text(row.get(name).unwrap_or(&Value::Null))
                     })
                     .collect();
                 lines.push(cells.join("\t"));

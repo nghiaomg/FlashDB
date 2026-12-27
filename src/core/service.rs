@@ -3,16 +3,16 @@
 //! commands returned (`{ ok, … }`), so the UI logic that consumes those replies
 //! stays unchanged.
 
-use crate::backend::drivers::Conn;
-use crate::backend::prefs;
-use crate::backend::store::Store;
+use crate::core::engine::drivers::Conn;
+use crate::core::model::activity;
 use crate::core::model::driver::ConnectionConfig;
 use crate::core::model::driver::Driver;
 use crate::core::model::query::QueryOutput;
-use crate::domain::activity;
-use crate::domain::dry_run;
-use crate::domain::read_only;
-use crate::domain::secrets::Secrets;
+use crate::core::security::read_only;
+use crate::core::security::secrets::Secrets;
+use crate::core::sql::dry_run;
+use crate::core::storage::prefs;
+use crate::core::storage::store::Store;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -708,7 +708,7 @@ mod tests {
 mod read_only_tests {
     use super::*;
     use crate::core::model::driver::ConnectionConfig;
-    use crate::domain::profile::{Environment, Profile};
+    use crate::core::model::profile::{Environment, Profile};
 
     /// A production profile connects read-only, and the database agrees.
     #[tokio::test]
@@ -741,10 +741,14 @@ mod read_only_tests {
             "SELECT 1; DELETE FROM users",
         ] {
             let reply = query_run(&backend, "ro", sql).await;
-            assert_eq!(reply["error"], crate::domain::read_only::REFUSED, "{sql}");
+            assert_eq!(
+                reply["error"],
+                crate::core::security::read_only::REFUSED,
+                "{sql}"
+            );
         }
         let reply = query_transaction(&backend, "ro", &["DELETE FROM users".to_string()]).await;
-        assert_eq!(reply["error"], crate::domain::read_only::REFUSED);
+        assert_eq!(reply["error"], crate::core::security::read_only::REFUSED);
         // Large objects are written by functions, which are refused too.
         let reply = query_run(&backend, "ro", "SELECT lo_create(0)").await;
         assert_eq!(reply["ok"], false, "{reply}");
@@ -782,7 +786,10 @@ mod read_only_tests {
         assert_eq!(begun["inTransaction"], true, "{begun}");
         // A form's own batch would commit what the user has not.
         let batch = query_transaction(&backend, "tx", &["SELECT 1".to_string()]).await;
-        assert_eq!(batch["error"], crate::backend::drivers::OPEN_TRANSACTION);
+        assert_eq!(
+            batch["error"],
+            crate::core::engine::drivers::OPEN_TRANSACTION
+        );
         let ended = query_run(&backend, "tx", "ROLLBACK").await;
         assert_eq!(ended["inTransaction"], false, "{ended}");
         let _ = std::fs::remove_file(path);
@@ -907,8 +914,8 @@ mod read_only_tests {
 mod attack_tests {
     use super::*;
     use crate::core::model::driver::ConnectionConfig;
-    use crate::domain::profile::{Environment, Profile};
-    use crate::domain::read_only::REFUSED;
+    use crate::core::model::profile::{Environment, Profile};
+    use crate::core::security::read_only::REFUSED;
 
     async fn connect(tag: &str, driver: Driver, env: Environment) -> Backend {
         let (variable, port, user, database) = match driver {
@@ -960,7 +967,7 @@ mod attack_tests {
         run(&backend, "CREATE TABLE t (n INTEGER)").await;
         run(&backend, "INSERT INTO t VALUES (1)").await;
         let reply = query_explain(&backend, "a", "SELECT 1; DELETE FROM t").await;
-        assert_eq!(reply["error"], crate::backend::drivers::EXPLAIN_ONE);
+        assert_eq!(reply["error"], crate::core::engine::drivers::EXPLAIN_ONE);
         run(&backend, "SELECT 1 /* /* */ ; DELETE FROM t; */").await;
         assert_eq!(count(&backend, "t").await, "1");
     }

@@ -9,6 +9,7 @@ mod backend;
 mod core;
 mod domain;
 mod i18n;
+mod ui;
 
 use gpui_kit::*;
 

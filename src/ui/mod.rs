@@ -1,4 +1,10 @@
-//! Small pieces shared by the classic views.
+//! What the features share and that draws: the data grid, the cell view, icons,
+//! menu entries and the bundled fonts.
+
+pub mod cell_view;
+pub mod grid;
+pub mod masking;
+pub mod pg_types;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;

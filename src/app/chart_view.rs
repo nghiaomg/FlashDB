@@ -1,8 +1,9 @@
 //! The chart of a query result, in place of its table.
 
-use super::{AppView, TabBody, ui};
+use crate::app::{AppView, TabBody};
 use crate::domain::chart::{Aggregation, ChartKind, Point, aggregate, infer_axes, to_svg};
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::{AreaChart, BarChart, LineChart, PieChart};

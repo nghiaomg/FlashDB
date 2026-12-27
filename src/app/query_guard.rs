@@ -1,14 +1,14 @@
 //! The step between "Run" and the database: asks for placeholder values, and
 //! asks for confirmation before a destructive script.
 
-use super::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
-use super::{AppView, run_backend};
-use crate::backend::drivers::OPEN_TRANSACTION;
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, run_backend};
+use crate::core::engine::drivers::OPEN_TRANSACTION;
 use crate::core::model::driver::Driver;
-use crate::domain::dry_run;
-use crate::domain::query_guard::{bind_params, extract_params, risks};
+use crate::core::service::{self, Backend};
+use crate::core::sql::dry_run;
+use crate::core::sql::query_guard::{bind_params, extract_params, risks};
 use crate::i18n;
+use crate::ui::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};

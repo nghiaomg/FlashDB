@@ -1,13 +1,14 @@
 //! Point-and-click `SELECT` builder. The script opens in a query tab; nothing
 //! runs from here.
 
-use super::{AppView, run_backend, ui};
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, run_backend};
 use crate::core::model::driver::Driver;
+use crate::core::service::{self, Backend};
 use crate::domain::query_builder::{
     AGGREGATES, Column, Filter, JOIN_KINDS, Join, OPERATORS, Pick, Spec, Table,
 };
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;

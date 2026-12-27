@@ -1,9 +1,9 @@
 //! Server monitor dialog: live client sessions, who blocks whom, and stopping
 //! a session. Port of `ServerMonitorDialog.svelte`.
 
-use super::{AppView, run_backend};
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, run_backend};
 use crate::core::model::driver::Driver;
+use crate::core::service::{self, Backend};
 use crate::domain::server_monitor::{ServerSession, activity_query, kill_command, parse_sessions};
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

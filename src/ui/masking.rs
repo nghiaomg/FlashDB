@@ -1,7 +1,7 @@
 //! Hiding personal data in result grids, by column name.
 //! Port of `lib/dataMasking.ts`. It changes only what is drawn.
 
-use crate::domain::format::display_text;
+use crate::core::format::display_text;
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

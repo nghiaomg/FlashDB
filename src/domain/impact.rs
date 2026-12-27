@@ -2,7 +2,7 @@
 //! changing it.
 
 use crate::core::model::driver::Driver;
-use crate::domain::dialect::{quote_ident, string_literal};
+use crate::core::sql::dialect::{quote_ident, string_literal};
 
 /// Rows of (`kind`, `name`, `detail`, `statement`). `statement` is what has to
 /// run first for the drop to succeed; empty for objects that go with it.

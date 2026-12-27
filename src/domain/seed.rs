@@ -2,7 +2,7 @@
 //! The same columns, count and seed always give the same rows.
 
 use crate::core::model::driver::Driver;
-use crate::domain::sql_builders::{ColumnInfo, build_insert_sql};
+use crate::core::sql::sql_builders::{ColumnInfo, build_insert_sql};
 use std::collections::HashMap;
 
 const FIRST: [&str; 8] = [

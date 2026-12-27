@@ -185,7 +185,7 @@ mod tests {
 #[cfg(test)]
 mod live_tests {
     use super::*;
-    use crate::backend::drivers::Conn;
+    use crate::core::engine::drivers::Conn;
     use crate::core::model::driver::ConnectionConfig;
 
     #[tokio::test]

@@ -1,8 +1,8 @@
 //! Schema explorer state and loading: schemas of the active connection, and
 //! their tables loaded on first expand. Port of `SidebarTree.svelte` data flow.
 
-use super::{AppView, run_backend};
-use crate::backend::service;
+use crate::app::{AppView, run_backend};
+use crate::core::service;
 use gpui_kit::*;
 use serde_json::Value;
 

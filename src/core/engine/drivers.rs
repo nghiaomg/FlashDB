@@ -1,14 +1,14 @@
-use crate::backend::mongo::{MongoSession, split_json_statements};
-use crate::backend::redis_driver::{RedisSession, split_redis_commands, tokenize};
-use crate::backend::ssh_tunnel::{self, SshTunnel};
-use crate::backend::types::{SshTunnelSettings, TlsSettings};
-use crate::backend::vault;
+use crate::core::engine::mongo::{MongoSession, split_json_statements};
+use crate::core::engine::redis_driver::{RedisSession, split_redis_commands, tokenize};
+use crate::core::engine::ssh_tunnel::{self, SshTunnel};
+use crate::core::engine::types::{SshTunnelSettings, TlsSettings};
 use crate::core::model::driver::{ConnectionConfig, Driver, SslSetting};
 use crate::core::model::query::{Field, QueryOutput};
-use crate::domain::dialect::string_literal;
-use crate::domain::dry_run::Plan;
-use crate::domain::query_guard::{page_query, transaction_after};
-use crate::domain::read_only;
+use crate::core::security::read_only;
+use crate::core::sql::dialect::string_literal;
+use crate::core::sql::dry_run::Plan;
+use crate::core::sql::query_guard::{page_query, transaction_after};
+use crate::core::storage::vault;
 use mysql_async::prelude::Queryable;
 use serde_json::{Map, Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -263,7 +263,7 @@ impl Conn {
     /// Runs the statement of `plan` in a transaction that is rolled back.
     ///
     /// PostgreSQL and MySQL clients are shared by every tab, so call this on a
-    /// session opened for it alone: see [`crate::backend::service::query_dry_run`].
+    /// session opened for it alone: see [`crate::core::service::query_dry_run`].
     pub async fn dry_run(&self, plan: &Plan) -> Result<DryRun, String> {
         // PostgreSQL can show what an INSERT adds.
         let returning = matches!(self.inner, ConnKind::Postgres(_))
@@ -547,7 +547,7 @@ impl Conn {
     /// is told so too.
     ///
     /// A PostgreSQL or MySQL client is shared by every tab, so call this on a
-    /// session opened for it alone: see [`crate::backend::service::query_read_only`].
+    /// session opened for it alone: see [`crate::core::service::query_read_only`].
     pub async fn run_read_only(&self, sql: &str) -> Result<QueryOutput, String> {
         if !self.driver().is_sql() {
             return Err("Read-only runs need a SQL connection".to_string());

@@ -2,13 +2,13 @@
 //! Each connection is opened for this run alone, inside a read-only
 //! transaction, so the app's own sessions are left as they are.
 
-use super::grid::{fields_from_reply, rows_from_reply};
-use super::{AppView, run_backend};
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, run_backend};
+use crate::core::security::read_only::is_read_only;
+use crate::core::service::{self, Backend};
 use crate::core::sql::split::split_sql_statements;
 use crate::domain::multi_env::{EnvResult, Verdict, compare};
-use crate::domain::read_only::is_read_only;
 use crate::i18n;
+use crate::ui::grid::{fields_from_reply, rows_from_reply};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};

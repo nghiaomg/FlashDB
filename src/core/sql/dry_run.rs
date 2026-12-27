@@ -1,10 +1,10 @@
 //! What a dry run of one `INSERT`, `UPDATE` or `DELETE` asks the database, and
 //! how its rows are turned into a before-and-after preview.
 
+use crate::core::format::display_text;
 use crate::core::model::driver::Driver;
 use crate::core::sql::lexer::{Kind, tokenize};
 use crate::core::sql::split::{is_executable_comment, split_sql_statements};
-use crate::domain::format::display_text;
 use serde_json::{Map, Value};
 use std::ops::Range;
 

@@ -2,7 +2,7 @@
 //! tunnels each accepted connection through an SSH `direct-tcpip` channel. It is
 //! pure Rust (russh) so it remains compatible with static cross-builds.
 
-use crate::backend::types::SshTunnelSettings;
+use crate::core::engine::types::SshTunnelSettings;
 use russh::client::{self, AuthResult, Config, Handler};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use std::net::SocketAddr;

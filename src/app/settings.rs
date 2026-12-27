@@ -1,11 +1,13 @@
 //! The settings page. It takes over the window; choices apply at once, except
 //! the model connection, which is saved as one.
 
-use super::{AppView, backend_runtime, ui};
-use crate::backend::{llm_client, prefs};
-use crate::domain::llm::{Config, Message, Provider};
-use crate::domain::workspace::ColorScheme;
+use crate::app::{AppView, backend_runtime};
+use crate::core::llm::llm_client;
+use crate::core::llm::{Config, Message, Provider};
+use crate::core::model::workspace::ColorScheme;
+use crate::core::storage::prefs;
 use crate::i18n::{self, Language};
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

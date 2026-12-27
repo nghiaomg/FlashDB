@@ -2,26 +2,29 @@
 //! inline cell editing, row delete, and the add-row and CSV-import dialogs (in
 //! their own modules). Port of `TableTab.svelte` / `DataExplorer.svelte`.
 
-use super::add_row::columns_from_reply;
-use super::grid::{RowsDelegate, TableLink, fields_from_reply, primary_key_names, rows_from_reply};
-use super::{AppView, TabBody, run_backend, ui};
-use crate::backend::prefs;
-use crate::backend::service::{self, PreviewRequest};
-use crate::backend::snapshot;
+use crate::app::add_row::columns_from_reply;
+use crate::app::{AppView, TabBody, run_backend};
+use crate::core::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
+use crate::core::format::display_text;
 use crate::core::model::driver::Driver;
 use crate::core::model::query::Field;
+use crate::core::model::workspace::{DeleteHistoryEntry, now_millis};
+use crate::core::service::{self, PreviewRequest};
+use crate::core::snapshot;
 use crate::core::sql::quote::{
     quote_ident, quote_qualified, string_literal, supports_ilike, text_cast,
 };
-use crate::domain::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
-use crate::domain::format::display_text;
-use crate::domain::seed::insert_script;
-use crate::domain::sql_builders::{
+use crate::core::sql::sql_builders::{
     ColumnInfo, FieldRef, FilterGroup, FilterRule, JoinConfig, build_delete_sql,
     build_filter_groups_sql, build_joins_clause, build_row_updates,
 };
-use crate::domain::workspace::{DeleteHistoryEntry, now_millis};
+use crate::core::storage::prefs;
+use crate::domain::seed::insert_script;
 use crate::i18n;
+use crate::ui;
+use crate::ui::grid::{
+    RowsDelegate, TableLink, fields_from_reply, primary_key_names, rows_from_reply,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::WindowExt as _;

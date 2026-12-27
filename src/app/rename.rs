@@ -3,11 +3,11 @@
 //! opens a query tab holding the `ALTER` statement, which the user runs.
 //! Port of the rename actions in `SidebarTree.svelte` and `TableTab.svelte`.
 
-use super::{AppView, TabBody};
-use crate::backend::prefs;
+use crate::app::{AppView, TabBody};
 use crate::core::model::driver::Driver;
+use crate::core::model::workspace::{RenameHistoryEntry, RenameKind, now_millis};
 use crate::core::sql::quote::{quote_ident, quote_qualified};
-use crate::domain::workspace::{RenameHistoryEntry, RenameKind, now_millis};
+use crate::core::storage::prefs;
 use crate::i18n;
 use gpui_kit::base::IndexPath;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

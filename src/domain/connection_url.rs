@@ -6,7 +6,7 @@
 //! the browser-side `URL` did in the original.
 
 use crate::core::model::driver::{ConnectionConfig, Driver, SslSetting};
-use crate::domain::profile::{Environment, Profile};
+use crate::core::model::profile::{Environment, Profile};
 use percent_encoding::percent_decode_str;
 use std::collections::BTreeMap;
 use url::Url;
@@ -507,7 +507,7 @@ pub fn url_to_profile(input: &str, base: Option<&Profile>) -> Result<UrlImport, 
     config.id = base
         .map(|p| p.config.id.clone())
         .filter(|id| !id.is_empty())
-        .unwrap_or_else(crate::domain::profile::new_profile_id);
+        .unwrap_or_else(crate::core::model::profile::new_profile_id);
     config.name = base.map(|p| p.config.name.clone()).unwrap_or_default();
     config.driver = parsed.driver;
     config.host = parsed.host;

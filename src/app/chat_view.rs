@@ -1,10 +1,11 @@
 //! How the chat mode looks: history and connections on the left, the
 //! conversation and its composer in a centred column.
 
-use super::settings::Section;
-use super::{AppView, parse_hex_color, ui};
+use crate::app::settings::Section;
+use crate::app::{AppView, parse_hex_color};
 use crate::core::model::conversation::{Item, Query, State};
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

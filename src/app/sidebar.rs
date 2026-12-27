@@ -2,11 +2,12 @@
 //! of the active connection, and the snippets panel. Port of `Sidebar.svelte`,
 //! `ConnectionList.svelte` and `SidebarTree.svelte`.
 
-use super::{AppView, TabBody, parse_hex_color, ui};
+use crate::app::{AppView, TabBody, parse_hex_color};
 use crate::core::model::driver::Driver;
-use crate::domain::dialect::driver_label;
-use crate::domain::profile::Environment;
+use crate::core::model::profile::Environment;
+use crate::core::sql::dialect::driver_label;
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -125,7 +126,7 @@ impl AppView {
 
     fn render_connection_row(
         &self,
-        profile: &crate::domain::profile::Profile,
+        profile: &crate::core::model::profile::Profile,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = profile.config.id.clone();

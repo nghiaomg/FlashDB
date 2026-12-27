@@ -3,16 +3,17 @@
 //! `QueryTab.svelte`. It reads and writes the same stored lists as the Svelte
 //! version, so entries carry over between the two builds.
 
-use super::{AppView, TabBody, ui};
-use crate::backend::prefs;
+use crate::app::{AppView, TabBody};
+use crate::core::format::format_relative_time;
 use crate::core::model::driver::Driver;
-use crate::core::sql::quote::{quote_ident, quote_qualified};
-use crate::domain::format::format_relative_time;
-use crate::domain::sql_builders::stored_value_literal;
-use crate::domain::workspace::{
+use crate::core::model::workspace::{
     DeleteHistoryEntry, QueryHistoryEntry, RenameHistoryEntry, RenameKind,
 };
+use crate::core::sql::quote::{quote_ident, quote_qualified};
+use crate::core::sql::sql_builders::stored_value_literal;
+use crate::core::storage::prefs;
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -759,9 +760,9 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::{Driver, rollback_insert_sql, rollback_rename_sql};
-    use crate::backend::service::{self, Backend};
-    use crate::backend::store::Store;
-    use crate::domain::workspace::{DeleteHistoryEntry, RenameHistoryEntry, RenameKind};
+    use crate::core::model::workspace::{DeleteHistoryEntry, RenameHistoryEntry, RenameKind};
+    use crate::core::service::{self, Backend};
+    use crate::core::storage::store::Store;
     use serde_json::json;
 
     fn deletion() -> DeleteHistoryEntry {

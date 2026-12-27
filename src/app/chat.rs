@@ -1,15 +1,17 @@
 //! The chat mode: asking in plain words, with the model running SQL through
 //! cards the user can see and approve.
 
-use super::{AppView, Mode, backend_runtime, run_backend};
-use crate::backend::service;
-use crate::backend::{llm_client, prefs, snapshot};
+use crate::app::{AppView, Mode, backend_runtime, run_backend};
+use crate::core::llm::llm_client;
+use crate::core::llm::{Config, Message, Reply, TOOL};
 use crate::core::model::conversation::{Conversation, Item, Query, State};
+use crate::core::model::workspace::now_millis;
+use crate::core::security::read_only::is_read_only;
+use crate::core::security::secrets::{Secrets, reaches_credentials};
+use crate::core::service;
+use crate::core::snapshot;
+use crate::core::storage::prefs;
 use crate::domain::chat::{report, system_prompt};
-use crate::domain::llm::{Config, Message, Reply, TOOL};
-use crate::domain::read_only::is_read_only;
-use crate::domain::secrets::{Secrets, reaches_credentials};
-use crate::domain::workspace::now_millis;
 use crate::i18n;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
@@ -43,7 +45,7 @@ pub struct ChatState {
 
 impl ChatState {
     pub fn new(
-        store: &crate::backend::store::Store,
+        store: &crate::core::storage::store::Store,
         window: &mut Window,
         cx: &mut Context<AppView>,
     ) -> (Self, Subscription) {

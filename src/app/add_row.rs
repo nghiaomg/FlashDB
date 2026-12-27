@@ -1,10 +1,10 @@
 //! Add-row dialog: builds one INSERT from a form, raw JSON or hand-written SQL,
 //! runs it and reloads the table. Port of `AddRowDialog.svelte`.
 
-use super::{AppView, run_backend};
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, run_backend};
 use crate::core::model::driver::Driver;
-use crate::domain::sql_builders::{ColumnInfo, build_insert_sql};
+use crate::core::service::{self, Backend};
+use crate::core::sql::sql_builders::{ColumnInfo, build_insert_sql};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -530,7 +530,7 @@ impl AppView {
             .find(|tab| tab.id == tab_id)
             .map(|tab| &tab.body)
         {
-            Some(super::TabBody::Table(view)) => AddRowTarget {
+            Some(crate::app::TabBody::Table(view)) => AddRowTarget {
                 connection_id: view.connection_id.clone(),
                 driver: view.driver,
                 schema: view.schema.clone(),

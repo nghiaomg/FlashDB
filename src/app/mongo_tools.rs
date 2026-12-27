@@ -2,13 +2,14 @@
 //! explain and an aggregation builder. Port of `MongoCompassDrawer`,
 //! `BsonDocumentEditor`, `MongoExplainVisualizer` and `NoSqlBuilderDialog`.
 
-use super::{AppView, run_backend, ui};
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, run_backend};
+use crate::core::service::{self, Backend};
 use crate::domain::mongo_tools::{
     Explain, Field, IndexOptions, SAMPLE_SIZE, STAGES, analyze_explain, analyze_schema,
     build_pipeline, index_flags, index_spec, parse_object,
 };
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;

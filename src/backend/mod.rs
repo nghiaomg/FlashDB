@@ -4,15 +4,4 @@
 
 pub mod backup;
 pub mod diagnose;
-pub mod drivers;
-pub mod llm_client;
-pub mod mongo;
 pub mod native_ops;
-pub mod prefs;
-pub mod redis_driver;
-pub mod service;
-pub mod snapshot;
-pub mod ssh_tunnel;
-pub mod store;
-pub mod types;
-pub mod vault;

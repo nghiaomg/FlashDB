@@ -1,10 +1,10 @@
 //! Backup and restore dialog for SQL connections. Port of
 //! `BackupRestoreDialog.svelte`.
 
-use super::{AppView, run_backend};
+use crate::app::{AppView, run_backend};
 use crate::backend::backup::{self, Mode, Options};
-use crate::backend::service::{self, Backend};
 use crate::core::model::driver::{ConnectionConfig, Driver};
+use crate::core::service::{self, Backend};
 use crate::domain::backup_file::{self, Problem};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;

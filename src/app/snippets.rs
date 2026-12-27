@@ -2,10 +2,11 @@
 //! `SnippetDialog.svelte`: click a snippet to open it in a new query tab, save
 //! the active query as a snippet, delete snippets.
 
-use super::{AppView, TabBody, ui};
-use crate::backend::prefs;
-use crate::domain::workspace::{Snippet, group_snippets, now_millis, parse_tags};
+use crate::app::{AppView, TabBody};
+use crate::core::model::workspace::{Snippet, group_snippets, now_millis, parse_tags};
+use crate::core::storage::prefs;
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};

@@ -1,7 +1,7 @@
 //! CSV, JSON and XLSX export of result rows. Port of the former `src/lib/exporters.ts`.
 //! Native save dialogs and file writes live in the UI layer.
 
-use crate::domain::format::{neutral_row, neutral_value};
+use crate::core::format::{neutral_row, neutral_value};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 

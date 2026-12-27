@@ -1,10 +1,10 @@
 //! EXPLAIN result: the plan as an indented tree with each node's own cost and
 //! time, plus index suggestions. Port of `PlanTreeNode.svelte`.
 
-use super::AppView;
-use super::ui;
+use crate::app::AppView;
 use crate::domain::plan_analyzer::{PlanNode, Severity, analyze};
 use crate::i18n;
+use crate::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;

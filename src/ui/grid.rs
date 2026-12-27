@@ -4,13 +4,13 @@
 //! double-click a cell, type, and press Enter (or click away) to stage the
 //! change. Staged changes are written only when the user applies them.
 
-use super::ui;
+use crate::core::format::display_text;
 use crate::core::model::snapshot::ForeignKey;
-use crate::domain::format::display_text;
-use crate::domain::masking;
-use crate::domain::pg_types;
-use crate::domain::sql_builders::PendingCellEdit;
+use crate::core::sql::sql_builders::PendingCellEdit;
 use crate::i18n;
+use crate::ui;
+use crate::ui::masking;
+use crate::ui::pg_types;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::table::{Column, ColumnSort, TableDelegate, TableState};
@@ -235,7 +235,7 @@ fn row_action_button(link: Option<TableLink>, row_ix: usize) -> impl IntoElement
         Button::new(("row-delete", row_ix))
             .ghost()
             .xsmall()
-            .icon(super::ui::icon(gpui_kit::assets::IconName::Trash))
+            .icon(crate::ui::icon(gpui_kit::assets::IconName::Trash))
             .tooltip(i18n::t("data.deleteRow"))
             .on_click(move |_, window, cx| {
                 if let Some(link) = &link {
@@ -414,7 +414,7 @@ impl TableDelegate for RowsDelegate {
                 if editable && !event.modifiers().shift {
                     begin_edit(table, row_ix, col_ix, window, cx);
                 } else {
-                    super::cell_view::open(column.clone(), &value, window, cx);
+                    crate::ui::cell_view::open(column.clone(), &value, window, cx);
                 }
             }));
         let Some(link) = follow else {
@@ -423,7 +423,7 @@ impl TableDelegate for RowsDelegate {
         let button = Button::new(SharedString::from(format!("follow-{row_ix}-{col_ix}")))
             .ghost()
             .xsmall()
-            .icon(super::ui::icon(gpui_kit::assets::IconName::ArrowRight))
+            .icon(crate::ui::icon(gpui_kit::assets::IconName::ArrowRight))
             .tooltip(i18n::t("data.openReference"))
             .on_click(move |_, window, cx| (link.follow)(row_ix, col_ix, window, cx));
         h_flex()

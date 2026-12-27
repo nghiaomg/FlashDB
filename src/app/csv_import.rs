@@ -2,14 +2,14 @@
 //! per row and runs them in transactions of the chosen size. Port of
 //! `CsvImportDialog.svelte`.
 
-use super::ui;
-use super::{AppView, TabBody, run_backend};
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, TabBody, run_backend};
 use crate::core::model::driver::Driver;
-use crate::domain::dialect;
+use crate::core::service::{self, Backend};
+use crate::core::sql::dialect;
+use crate::core::sql::sql_builders::{ColumnInfo, format_column_value, is_auto_uuid_column};
 use crate::domain::import_formats::{CsvData, read_table};
-use crate::domain::sql_builders::{ColumnInfo, format_column_value, is_auto_uuid_column};
 use crate::i18n;
+use crate::ui;
 use gpui_kit::base::{Disableable as _, IndexPath};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -166,7 +166,7 @@ impl CsvImportForm {
         app: WeakEntity<AppView>,
         tab_id: u64,
         backend: Arc<Backend>,
-        target: super::add_row::AddRowTarget,
+        target: crate::app::add_row::AddRowTarget,
     ) -> Self {
         Self {
             app,
@@ -630,7 +630,7 @@ impl AppView {
             .find(|tab| tab.id == tab_id)
             .map(|tab| &tab.body)
         {
-            Some(TabBody::Table(view)) => super::add_row::AddRowTarget {
+            Some(TabBody::Table(view)) => crate::app::add_row::AddRowTarget {
                 connection_id: view.connection_id.clone(),
                 driver: view.driver,
                 schema: view.schema.clone(),
@@ -664,9 +664,9 @@ impl AppView {
 mod tests {
     use super::{build_statements, initial_mapping};
     use crate::core::model::driver::Driver;
-    use crate::domain::dialect;
+    use crate::core::sql::dialect;
+    use crate::core::sql::sql_builders::ColumnInfo;
     use crate::domain::import_formats::{CsvData, parse_delimited};
-    use crate::domain::sql_builders::ColumnInfo;
 
     fn column(name: &str, data_type: &str) -> ColumnInfo {
         ColumnInfo {

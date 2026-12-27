@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::backend::vault::{Cached, Vault};
 use crate::core::storage::defaults::default_root;
+use crate::core::storage::vault::{Cached, Vault};
 
 /// Credentials are stored in this file; keep it private to the OS account on Unix.
 #[cfg(unix)]

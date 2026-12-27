@@ -1,6 +1,6 @@
 //! Sends a chat request and streams the reply.
 
-use crate::domain::llm::{Config, Message, Reply, request};
+use crate::core::llm::{Config, Message, Reply, request};
 use crate::i18n;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -77,7 +77,7 @@ fn describe(error: reqwest::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::llm::Provider;
+    use crate::core::llm::Provider;
     use std::io::{Read as _, Write as _};
 
     /// Answers one request with `response` and returns what was sent to it.

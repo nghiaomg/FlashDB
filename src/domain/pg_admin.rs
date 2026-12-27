@@ -3,8 +3,8 @@
 //! Scripts are opened in a query tab to be read before they run.
 
 use crate::core::model::driver::Driver;
+use crate::core::sql::dialect::{quote_ident, quote_qualified};
 use crate::core::sql::quote::string_literal;
-use crate::domain::dialect::{quote_ident, quote_qualified};
 
 /// Sizes and dead rows of user tables, worst first. A table is worth a vacuum
 /// from 1000 dead rows or a fifth of its rows. Columns starting with `_` are

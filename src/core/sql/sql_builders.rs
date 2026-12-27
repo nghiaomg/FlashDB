@@ -3,11 +3,11 @@
 //! literal, and every identifier through the dialect's quoting. Port of the
 //! former `src/lib/sqlBuilders.ts`.
 
+use crate::core::format::{interval_to_iso, is_interval};
 use crate::core::model::driver::Driver;
 use crate::core::number::js_number;
 use crate::core::pg_values::pg_array_element_oid;
-use crate::domain::dialect;
-use crate::domain::format::{interval_to_iso, is_interval};
+use crate::core::sql::dialect;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 

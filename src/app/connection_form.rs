@@ -1,15 +1,15 @@
 //! Connection dialog: create or edit a profile, either field by field or from
 //! a connection string, with a test button. Port of `ConnectionDialog.svelte`.
 
-use super::{AppView, run_backend};
+use crate::app::{AppView, run_backend};
 use crate::backend::diagnose;
-use crate::backend::service::Backend;
-use crate::backend::types::SshTunnelSettings;
+use crate::core::engine::types::SshTunnelSettings;
 use crate::core::model::driver::{ConnectionConfig, Driver, SslSetting};
+use crate::core::model::profile::{Environment, Profile, new_profile_id};
+use crate::core::service::Backend;
+use crate::core::sql::dialect::driver_label;
 use crate::domain::connection_hint::hint;
 use crate::domain::connection_url::{format_connection_url, url_to_profile};
-use crate::domain::dialect::driver_label;
-use crate::domain::profile::{Environment, Profile, new_profile_id};
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -778,10 +778,10 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::{ConnectionForm, SslChoice};
-    use crate::backend::service::Backend;
-    use crate::backend::store::Store;
     use crate::core::model::driver::{ConnectionConfig, SslSetting};
-    use crate::domain::profile::Profile;
+    use crate::core::model::profile::Profile;
+    use crate::core::service::Backend;
+    use crate::core::storage::store::Store;
     use gpui_kit::{AppContext as _, TestAppContext, WeakEntity, WindowOptions};
     use std::sync::Arc;
 

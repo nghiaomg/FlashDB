@@ -2,7 +2,7 @@
 //! Port of `lib/chartBuilder.ts`, without the scatter kind: the chart
 //! components here have none.
 
-use crate::domain::format::display_text;
+use crate::core::format::display_text;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 

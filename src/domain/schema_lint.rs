@@ -2,8 +2,8 @@
 
 use crate::core::model::driver::Driver;
 use crate::core::model::snapshot::TableInfo;
+use crate::core::sql::dialect::{quote_ident, quote_qualified};
 use crate::core::sql::split::split_sql_statements;
-use crate::domain::dialect::{quote_ident, quote_qualified};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Severity {

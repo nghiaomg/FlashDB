@@ -1,9 +1,10 @@
 //! The activity log: filter, search, export and clear what was run.
 
-use super::{AppView, ui};
-use crate::backend::prefs;
-use crate::domain::activity::{Entry, Kind, to_csv};
+use crate::app::AppView;
+use crate::core::model::activity::{Entry, Kind, to_csv};
+use crate::core::storage::prefs;
 use crate::i18n;
+use crate::ui;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _};

@@ -1,8 +1,8 @@
 //! Editor completion: serves suggestions from a per-connection schema cache
 //! that fills in the background while query tabs are used.
 
-use super::{AppView, run_backend};
-use crate::backend::service;
+use crate::app::{AppView, run_backend};
+use crate::core::service;
 use crate::domain::sql_autocomplete::{CompletionKind, Schema, complete, mentions};
 use gpui_kit::component::input::CompletionProvider;
 use gpui_kit::component::{Rope, RopeExt as _};

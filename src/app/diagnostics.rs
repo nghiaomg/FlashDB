@@ -4,12 +4,12 @@
 //! can be switched on for the two live tools. The tab follows the active
 //! connection, as the Svelte version does. Port of `DiagnosticsTab.svelte`.
 
-use super::grid::{fields_from_reply, rows_from_reply};
-use super::{AppView, Tab, TabBody, run_backend};
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, Tab, TabBody, run_backend};
 use crate::core::model::driver::Driver;
+use crate::core::service::{self, Backend};
 use crate::domain::pg_admin::{self, Catalog};
 use crate::i18n;
+use crate::ui::grid::{fields_from_reply, rows_from_reply};
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;

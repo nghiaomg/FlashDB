@@ -4,17 +4,17 @@
 //! "staging" is MySQL and "production" is PostgreSQL, so SQL built for the
 //! wrong connection also shows up as the wrong identifier quoting.
 
-use super::grid::GridField;
 use super::history::HistoryTab;
 use super::{AppView, TabBody};
-use crate::backend::prefs;
-use crate::backend::store::Store;
 use crate::core::model::driver::{ConnectionConfig, Driver};
+use crate::core::model::profile::Profile;
+use crate::core::model::session::SavedTab;
 use crate::core::model::snapshot::ForeignKey;
-use crate::domain::profile::Profile;
-use crate::domain::session::SavedTab;
-use crate::domain::sql_builders::ColumnInfo;
-use crate::domain::workspace::{RenameHistoryEntry, RenameKind};
+use crate::core::model::workspace::{RenameHistoryEntry, RenameKind};
+use crate::core::sql::sql_builders::ColumnInfo;
+use crate::core::storage::prefs;
+use crate::core::storage::store::Store;
+use crate::ui::grid::GridField;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, Role, TestAppContext, Window,
@@ -424,10 +424,10 @@ async fn shortcuts_work_before_anything_is_clicked(cx: &mut TestAppContext) {
 async fn a_chat_script_waits_for_the_user_and_can_be_declined(cx: &mut TestAppContext) {
     let app = TestApp::open(cx).await;
     app.update(cx, |view, _, cx| {
-        let mut reply = crate::domain::llm::Reply::default();
+        let mut reply = crate::core::llm::Reply::default();
         reply
             .line(
-                crate::domain::llm::Provider::OpenAi,
+                crate::core::llm::Provider::OpenAi,
                 r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"{\"sql\":\"delete from t\"}"}}]}}]}"#,
             )
             .unwrap();
@@ -447,10 +447,10 @@ async fn a_chat_script_waits_for_the_user_and_can_be_declined(cx: &mut TestAppCo
 async fn a_chat_script_after_passwords_is_never_offered(cx: &mut TestAppContext) {
     let app = TestApp::open(cx).await;
     app.update(cx, |view, _, cx| {
-        let mut reply = crate::domain::llm::Reply::default();
+        let mut reply = crate::core::llm::Reply::default();
         reply
             .line(
-                crate::domain::llm::Provider::OpenAi,
+                crate::core::llm::Provider::OpenAi,
                 r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"{\"sql\":\"select * from mysql.user\"}"}}]}}]}"#,
             )
             .unwrap();

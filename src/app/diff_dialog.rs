@@ -1,9 +1,9 @@
 //! Compares two schemas or two row sets pasted as JSON, shows the SQL and can
 //! run it on the active connection. Port of `DiffCompareDialog.svelte`.
 
-use super::{AppView, run_backend};
-use crate::backend::service::{self, Backend};
+use crate::app::{AppView, run_backend};
 use crate::core::model::driver::Driver;
+use crate::core::service::{self, Backend};
 use crate::domain::data_diff::diff_rows;
 use crate::domain::schema_diff::{DiffTable, Step, diff_schemas};
 use crate::i18n;

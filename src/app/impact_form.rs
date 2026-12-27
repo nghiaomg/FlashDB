@@ -1,11 +1,12 @@
 //! What breaks when a PostgreSQL table or column goes: its dependents, and the
 //! statements that remove them first, opened in a query tab to be read.
 
-use super::{AppView, run_backend, ui};
-use crate::backend::service::{self, Backend};
-use crate::domain::dialect::string_literal;
+use crate::app::{AppView, run_backend};
+use crate::core::service::{self, Backend};
+use crate::core::sql::dialect::string_literal;
 use crate::domain::impact::{Dependent, Risk, dependents_sql, drop_script, risk};
 use crate::i18n;
+use crate::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::component::{h_flex, v_flex};
