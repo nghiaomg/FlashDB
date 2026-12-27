@@ -1,7 +1,7 @@
 //! The chart of a query result, in place of its table.
 
 use crate::app::{AppView, TabBody};
-use crate::domain::chart::{Aggregation, ChartKind, Point, aggregate, infer_axes, to_svg};
+use crate::features::query::chart::{Aggregation, ChartKind, Point, aggregate, infer_axes, to_svg};
 use crate::i18n;
 use crate::ui;
 use gpui_kit::assets::IconName;
@@ -192,7 +192,7 @@ pub fn render_chart(
 
 impl AppView {
     /// Shows or hides the chart of a query tab.
-    pub(super) fn toggle_chart(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_chart(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(query) = self.query_tab_mut(tab_id) else {
             return;
         };

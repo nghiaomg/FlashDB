@@ -3,7 +3,7 @@
 
 use crate::app::{AppView, run_backend};
 use crate::core::service;
-use crate::domain::sql_autocomplete::{CompletionKind, Schema, complete, mentions};
+use crate::features::query::sql_autocomplete::{CompletionKind, Schema, complete, mentions};
 use gpui_kit::component::input::CompletionProvider;
 use gpui_kit::component::{Rope, RopeExt as _};
 use gpui_kit::*;
@@ -73,7 +73,7 @@ impl CompletionProvider for SqlCompletion {
 
 impl AppView {
     /// The connection's cache, starting to load its table names on first use.
-    pub(super) fn schema_cache(
+    pub(crate) fn schema_cache(
         &mut self,
         connection_id: &str,
         cx: &mut Context<Self>,
@@ -90,7 +90,7 @@ impl AppView {
 
     /// Forgets a connection's names and reads them again. Open editors share
     /// the cache, so it is emptied in place.
-    pub(super) fn reload_schema_cache(&mut self, connection_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn reload_schema_cache(&mut self, connection_id: &str, cx: &mut Context<Self>) {
         if let Some(cache) = self.schemas.get(connection_id).cloned() {
             *cache.borrow_mut() = SchemaCache::default();
             self.load_table_names(connection_id, cache, cx);
@@ -129,7 +129,7 @@ impl AppView {
     }
 
     /// Loads the columns of the tables a script names, once each.
-    pub(super) fn load_mentioned_columns(
+    pub(crate) fn load_mentioned_columns(
         &mut self,
         connection_id: &str,
         sql: &str,

@@ -4,31 +4,23 @@
 
 mod add_row;
 mod backup_dialog;
-mod builder;
-mod chart_view;
-mod completion;
 mod csv_import;
 mod designer;
 mod diagnostics;
 mod diff_dialog;
 mod explorer;
 mod filter_builder;
-mod history;
 mod home;
 mod impact_form;
 mod multi_env;
 mod palette;
 mod pg_forms;
-mod plan_view;
 mod profile_dialog;
-mod query_guard;
-mod query_tab;
 mod rename;
 mod schema_tools;
 mod server_monitor;
 mod session;
 mod sidebar;
-mod snippets;
 mod table_tab;
 #[cfg(test)]
 mod tests;
@@ -41,6 +33,8 @@ use crate::core::storage::prefs;
 use crate::core::storage::store::Store;
 use crate::core::storage::vault::SystemVault;
 use crate::features::chat::session as chat;
+use crate::features::query::completion;
+use crate::features::query::query_tab::QueryTab;
 use crate::features::settings::page;
 use crate::features::settings::page::Section;
 use crate::i18n::{self, Language};
@@ -55,7 +49,6 @@ use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use query_tab::QueryTab;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -194,11 +187,11 @@ pub struct AppView {
     pub next_tab_id: u64,
     pub status: SharedString,
     /// Table and column names per connection, for editor completion.
-    schemas: std::collections::HashMap<String, completion::SharedSchema>,
+    pub(crate) schemas: std::collections::HashMap<String, completion::SharedSchema>,
     filter: Entity<InputState>,
-    snippet_search: Entity<InputState>,
+    pub(crate) snippet_search: Entity<InputState>,
     /// Snippet folders the user has collapsed.
-    closed_folders: std::collections::HashSet<String>,
+    pub(crate) closed_folders: std::collections::HashSet<String>,
     /// Held while no input has focus, so that shortcuts still reach the window.
     pub(crate) focus: FocusHandle,
     _subscriptions: Vec<Subscription>,

@@ -1,17 +1,17 @@
 //! Query tab: SQL editor, run/explain, result grid or plan, export and history.
 //! Port of `QueryTab.svelte`, `ResultView.svelte` and `QueryPlanVisualizer.svelte`.
 
-use crate::app::chart_view::{ChartChoice, render_chart};
-use crate::app::history::HistoryPanel;
-use crate::app::plan_view::render_plan;
 use crate::app::{AppView, TabBody, run_backend};
 use crate::core::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::{QueryHistoryEntry, now_millis};
 use crate::core::service;
 use crate::core::storage::prefs;
-use crate::domain::result_stats::{ColumnStats, column_stats, to_markdown};
-use crate::domain::sql_format::format_sql;
+use crate::features::query::chart_view::{ChartChoice, render_chart};
+use crate::features::query::history::HistoryPanel;
+use crate::features::query::plan_view::render_plan;
+use crate::features::query::result_stats::{ColumnStats, column_stats, to_markdown};
+use crate::features::query::sql_format::format_sql;
 use crate::i18n;
 use crate::ui;
 use crate::ui::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
@@ -750,7 +750,7 @@ impl AppView {
         cx.notify();
     }
 
-    pub(super) fn query_tab_mut(&mut self, tab_id: u64) -> Option<&mut QueryTab> {
+    pub(crate) fn query_tab_mut(&mut self, tab_id: u64) -> Option<&mut QueryTab> {
         self.tabs
             .iter_mut()
             .find(|tab| tab.id == tab_id)

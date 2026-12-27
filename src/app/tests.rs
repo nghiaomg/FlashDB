@@ -4,7 +4,6 @@
 //! "staging" is MySQL and "production" is PostgreSQL, so SQL built for the
 //! wrong connection also shows up as the wrong identifier quoting.
 
-use super::history::HistoryTab;
 use super::{AppView, TabBody};
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::profile::Profile;
@@ -14,6 +13,7 @@ use crate::core::model::workspace::{RenameHistoryEntry, RenameKind};
 use crate::core::sql::sql_builders::ColumnInfo;
 use crate::core::storage::prefs;
 use crate::core::storage::store::Store;
+use crate::features::query::history::HistoryTab;
 use crate::ui::grid::GridField;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{

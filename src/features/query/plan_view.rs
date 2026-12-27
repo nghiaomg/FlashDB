@@ -2,7 +2,7 @@
 //! time, plus index suggestions. Port of `PlanTreeNode.svelte`.
 
 use crate::app::AppView;
-use crate::domain::plan_analyzer::{PlanNode, Severity, analyze};
+use crate::features::query::plan_analyzer::{PlanNode, Severity, analyze};
 use crate::i18n;
 use crate::ui;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

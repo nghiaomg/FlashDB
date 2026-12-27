@@ -4,7 +4,7 @@
 use crate::app::{AppView, run_backend};
 use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
-use crate::domain::query_builder::{
+use crate::features::query::query_builder::{
     AGGREGATES, Column, Filter, JOIN_KINDS, Join, OPERATORS, Pick, Spec, Table,
 };
 use crate::i18n;

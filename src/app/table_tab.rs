@@ -530,7 +530,7 @@ impl AppView {
     }
 
     /// Hides or shows personal data in a tab's grid.
-    pub(super) fn toggle_mask(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_mask(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(grid) = self
             .tabs
             .iter()
