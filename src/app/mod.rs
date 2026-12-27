@@ -45,6 +45,9 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
+/// Set once the user has picked a language themselves.
+const LANGUAGE_PICKED: &str = "preferences.languagePicked";
+
 actions!(
     flashdb,
     [NewQuery, RunQuery, CloseTab, OpenPalette, OpenSettings]
@@ -201,6 +204,13 @@ impl AppView {
             None => store,
         };
         prefs::migrate_secrets(&store);
+        // A newcomer gets the computer's language, until one is picked. Not in
+        // `with_store`: the tests read the English texts.
+        if !prefs::flag(&store, LANGUAGE_PICKED) && prefs::connections(&store).is_empty() {
+            if let Some(locale) = sys_locale::get_locale() {
+                prefs::set_language(&store, Language::from_locale(&locale));
+            }
+        }
         let mut view = Self::with_store(store, window, cx);
         // Not in `with_store`, which the tests use: they stay off the network.
         if view.checks_for_updates() {
@@ -280,7 +290,8 @@ impl AppView {
             active_tab: None,
             next_tab_id: 1,
             schemas: Default::default(),
-            status: i18n::t("statusbar.disconnected").into(),
+            // The right end of the bar already says when nothing is connected.
+            status: SharedString::default(),
             export: None,
             export_runs: 0,
             fix_asked: 0,
@@ -485,6 +496,7 @@ impl AppView {
         };
         i18n::set_language(self.language);
         prefs::set_language(&self.backend.store, self.language);
+        prefs::set_flag(&self.backend.store, LANGUAGE_PICKED, true);
         cx.notify();
     }
 
@@ -698,23 +710,25 @@ impl AppView {
                     .child("FlashDB"),
             )
             .child(div().flex_1())
-            .child(self.render_mode_switch(cx))
+            .children((!self.is_first_run()).then(|| self.render_mode_switch(cx)))
             .child(div().flex_1())
-            .child(
+            .children((!self.is_first_run()).then(|| {
                 Button::new("toolbar-activity")
                     .ghost()
                     .small()
                     .label(i18n::t("activity.title"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx))),
-            )
-            .children((self.mode == Mode::Classic).then(|| {
-                Button::new("toolbar-snippets")
-                    .ghost()
-                    .small()
-                    .label(i18n::t("titlebar.snippets"))
-                    .tooltip(i18n::t("titlebar.toggleSnippets"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
             }))
+            .children(
+                (self.mode == Mode::Classic && !self.is_first_run()).then(|| {
+                    Button::new("toolbar-snippets")
+                        .ghost()
+                        .small()
+                        .label(i18n::t("titlebar.snippets"))
+                        .tooltip(i18n::t("titlebar.toggleSnippets"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx)))
+                }),
+            )
             .child(
                 Button::new("toolbar-settings")
                     .ghost()
@@ -939,6 +953,7 @@ impl Render for AppView {
                         .as_ref()
                         .map(|page| self.render_settings(page, cx)),
                 ),
+                _ if self.is_first_run() => window.child(self.render_start(cx)),
                 Mode::Chat => window.child(self.render_chat(cx)),
                 Mode::Classic => window
                     .child(

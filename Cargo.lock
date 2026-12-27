@@ -2794,6 +2794,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlformat",
+ "sys-locale",
  "tokio",
  "tokio-postgres",
  "url",

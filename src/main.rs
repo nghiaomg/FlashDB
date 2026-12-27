@@ -19,10 +19,16 @@ fn main() {
             gpui_kit::init(cx);
             app::load_fonts(cx);
             app::bind_keys(cx);
-            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            let screen = cx.primary_display().map(|d| d.visible_bounds().size);
+            let bounds = Bounds::centered(None, window_size(screen), cx);
             gpui_kit::open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(880.), px(540.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("FlashDB".into()),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
                 cx,
@@ -30,4 +36,33 @@ fn main() {
             )
             .detach_and_log_err(cx);
         });
+}
+
+/// The first size of the window, small enough to be seen whole, its title bar
+/// included, on a laptop whose screen is scaled up.
+fn window_size(screen: Option<Size<Pixels>>) -> Size<Pixels> {
+    let wanted = size(px(1100.), px(700.));
+    match screen {
+        Some(screen) => wanted.min(&size(screen.width * 0.9, screen.height * 0.85)),
+        None => wanted,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: GPUI's own `test` would come with it.
+    use super::window_size;
+    use gpui_kit::{px, size};
+
+    #[test]
+    fn the_window_fits_inside_the_screen() {
+        // 1920x1080 at 125% and 1366x768 at 100%, less their taskbars.
+        for (width, height) in [(1536., 816.), (1366., 728.), (2560., 1400.)] {
+            let window = window_size(Some(size(px(width), px(height))));
+            assert!(window.width <= px(width * 0.9), "{width}x{height}");
+            // Room for the title bar, which the size does not count.
+            assert!(window.height + px(40.) <= px(height), "{width}x{height}");
+            assert!(window.width <= px(1100.) && window.height <= px(700.));
+        }
+    }
 }

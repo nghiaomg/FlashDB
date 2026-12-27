@@ -137,7 +137,11 @@ impl AppView {
             "{} · {}",
             driver_label(profile.config.driver),
             if profile.config.driver == crate::core::model::driver::Driver::DuckDb {
-                profile.config.database.clone()
+                // The row is narrow: the file's name, not where it is.
+                std::path::Path::new(&profile.config.database)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| profile.config.database.clone())
             } else {
                 format!("{}:{}", profile.config.host, profile.config.port)
             }

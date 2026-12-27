@@ -10,7 +10,6 @@ use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 /// How many tables and queries the page lists.
@@ -103,6 +102,10 @@ impl AppView {
                         .child(self.render_home_tables(&id, cx))
                         .child(self.render_recent_queries(&id, cx)),
                 )
+            }
+            // Chats are left from connections that are gone.
+            None if self.profiles.is_empty() => {
+                return div().id("home").size_full().child(self.render_start(cx));
             }
             None => page
                 .child(heading(
@@ -263,7 +266,6 @@ impl AppView {
                         this.open_connection_dialog(None, window, cx)
                     })),
             )
-            .when(self.profiles.is_empty(), |row| row.justify_center())
     }
 }
 

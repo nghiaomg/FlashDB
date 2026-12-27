@@ -35,6 +35,12 @@ impl Language {
         }
     }
 
+    /// The language for a computer set to `locale`, such as `vi-VN`.
+    pub fn from_locale(locale: &str) -> Language {
+        let language = locale.split(['-', '_', '.']).next().unwrap_or("");
+        Language::from_code(&language.to_ascii_lowercase())
+    }
+
     pub fn from_code(code: &str) -> Language {
         if code == "vi" {
             Language::Vietnamese
@@ -164,6 +170,16 @@ pub fn all_keys(language: Language) -> Vec<&'static str> {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn a_computer_set_to_vietnamese_gets_vietnamese() {
+        for locale in ["vi-VN", "vi", "vi_VN.UTF-8", "VI-vn"] {
+            assert_eq!(Language::from_locale(locale), Language::Vietnamese);
+        }
+        for locale in ["en-US", "fr-FR", "vai", "", "C"] {
+            assert_eq!(Language::from_locale(locale), Language::English);
+        }
+    }
 
     fn placeholders(text: &str) -> BTreeSet<String> {
         let mut names = BTreeSet::new();

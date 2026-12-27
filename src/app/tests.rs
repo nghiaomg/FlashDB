@@ -789,3 +789,32 @@ async fn chat_commands_for_redis_and_mongodb_are_held_to_their_lists(cx: &mut Te
         });
     }
 }
+
+#[gpui_kit::test]
+async fn a_newcomer_can_open_the_sample_data(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    // Without the two connections the tests start with: a first run.
+    let file = app.update(cx, |view, window, cx| {
+        view.profiles.clear();
+        view.connected.clear();
+        view.set_mode(Mode::Chat, window, cx);
+        assert!(view.is_first_run());
+        view.open_sample(window, cx);
+        app.directory.join("sample.duckdb")
+    });
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if app.update(cx, |view, _, _| view.connected.contains("sample")) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    app.update(cx, |view, _, _| {
+        assert!(view.connected.contains("sample"), "not connected");
+        assert!(!view.is_first_run());
+        // No model to ask yet, so the tables are shown.
+        assert!(view.mode == Mode::Classic);
+        let sample = view.profile("sample").expect("the sample's connection");
+        assert_eq!(sample.config.database, file.display().to_string());
+    });
+}

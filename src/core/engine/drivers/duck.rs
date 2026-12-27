@@ -292,7 +292,8 @@ mod tests {
         );
 
         let schemas = conn.schemas().await.unwrap();
-        assert!(schemas.iter().any(|schema| schema == "main"));
+        // Not once for every catalog that has a `main`.
+        assert_eq!(schemas.iter().filter(|schema| *schema == "main").count(), 1);
         let tables = conn.tables("main").await.unwrap();
         assert!(
             tables

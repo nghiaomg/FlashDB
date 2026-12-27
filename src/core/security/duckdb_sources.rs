@@ -11,7 +11,6 @@ use crate::core::sql::lexer::{Kind, tokenize};
 const TABLE_FUNCTIONS: &[&str] = &[
     "duckdb_columns",
     "duckdb_constraints",
-    "duckdb_databases",
     "duckdb_functions",
     "duckdb_indexes",
     "duckdb_keywords",
