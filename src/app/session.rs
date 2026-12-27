@@ -82,6 +82,9 @@ impl AppView {
                     schema: view.schema.clone(),
                     table: view.table.clone(),
                 },
+                TabBody::ErDiagram(diagram) => SavedTab::Diagram {
+                    connection: diagram.connection_id.clone(),
+                },
                 TabBody::Diagnostics(_) => continue,
             };
             if self.active_tab == Some(tab.id) {
@@ -137,6 +140,7 @@ impl AppView {
                     schema,
                     table,
                 } => self.add_table_tab(connection, schema, table, window, cx),
+                SavedTab::Diagram { connection } => self.add_er_tab(connection, cx),
             }
             if session.active == Some(index) {
                 active = self.active_tab;
@@ -155,7 +159,7 @@ impl AppView {
         }
     }
 
-    /// Fills the table tabs of a connection that has just come up.
+    /// Fills the table and diagram tabs of a connection that has just come up.
     pub(super) fn load_tables_of(&mut self, connection_id: &str, cx: &mut Context<Self>) {
         let tabs: Vec<u64> = self
             .tabs
@@ -167,6 +171,17 @@ impl AppView {
             .collect();
         for id in tabs {
             self.load_table(id, cx);
+        }
+        let diagrams: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| {
+                matches!(&tab.body, TabBody::ErDiagram(er) if er.connection_id == connection_id)
+            })
+            .map(|tab| tab.id)
+            .collect();
+        for id in diagrams {
+            self.load_er_tab(id, cx);
         }
     }
 }

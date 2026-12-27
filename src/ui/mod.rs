@@ -7,6 +7,7 @@ pub mod logo;
 pub mod markdown;
 pub mod masking;
 pub mod pg_types;
+pub mod theme;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;

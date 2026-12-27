@@ -609,6 +609,43 @@ impl AppView {
         })
     }
 
+    /// The model and effort menus. Only Anthropic's models have these names
+    /// and levels, so other providers get the model name alone.
+    fn render_model_pickers(&self, cx: &mut Context<Self>) -> AnyElement {
+        let model = self.chat.config.model().to_string();
+        if self.chat.config.provider != crate::core::llm::Provider::Anthropic {
+            return div().child(model).into_any_element();
+        }
+        let efforts = std::iter::once(i18n::t("chat.effortAuto"))
+            .chain(
+                crate::core::llm::EFFORTS
+                    .iter()
+                    .map(|level| level.to_string()),
+            )
+            .collect::<Vec<_>>();
+        let effort = match self.chat.config.effort() {
+            Some(level) => level.to_string(),
+            None => i18n::t("chat.effortAutoShort"),
+        };
+        h_flex()
+            .gap_2()
+            .child(ui::chooser(
+                "chat-model",
+                model,
+                self.chat_models(),
+                &cx.entity(),
+                |this, index, cx| this.pick_chat_model(index, cx),
+            ))
+            .child(ui::chooser(
+                "chat-effort",
+                format!("{}: {effort}", i18n::t("chat.effort")),
+                efforts,
+                &cx.entity(),
+                |this, index, cx| this.pick_chat_effort(index, cx),
+            ))
+            .into_any_element()
+    }
+
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (border, muted, background) = (theme.border, theme.muted_foreground, theme.background);
@@ -633,6 +670,7 @@ impl AppView {
                     .child(Textarea::new(&self.chat.input).appearance(false))
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_3()
                             .px_1()
                             .text_xs()
@@ -659,7 +697,7 @@ impl AppView {
                                     })),
                             )
                             .child(div().flex_1())
-                            .child(div().child(self.chat.config.model().to_string()))
+                            .child(self.render_model_pickers(cx))
                             .child(if busy {
                                 Button::new("stop")
                                     .outline()

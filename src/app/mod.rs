@@ -15,7 +15,7 @@ mod tests;
 
 use crate::core::model::driver::Driver;
 use crate::core::model::profile::Profile;
-use crate::core::model::workspace::{ColorScheme, Snippet};
+use crate::core::model::workspace::Snippet;
 use crate::core::service::{self, Backend};
 use crate::core::storage::prefs;
 use crate::core::storage::store::Store;
@@ -25,6 +25,7 @@ use crate::features::chat::session as chat;
 use crate::features::connections::local;
 use crate::features::query::completion;
 use crate::features::query::query_tab::QueryTab;
+use crate::features::schema::schema_tools::ErTab;
 use crate::features::settings::page;
 use crate::features::settings::page::Section;
 use crate::features::table::table_tab::TableTab;
@@ -36,7 +37,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -152,6 +152,7 @@ pub enum TabBody {
     Query(QueryTab),
     Table(TableTab),
     Diagnostics(DiagnosticsTab),
+    ErDiagram(ErTab),
 }
 
 pub struct Tab {
@@ -179,7 +180,8 @@ pub struct AppView {
     /// The connection of the last run, while it is being opened again.
     reconnecting: Option<String>,
     pub active_connection: Option<String>,
-    pub scheme: ColorScheme,
+    /// The id of the colour theme in use.
+    pub theme: String,
     pub language: Language,
     pub explorer: Explorer,
     pub snippets: Vec<Snippet>,
@@ -247,10 +249,8 @@ impl AppView {
         let backend = Arc::new(Backend::new(store));
         let language = prefs::language(&backend.store);
         i18n::set_language(language);
-        let scheme = prefs::theme(&backend.store);
-        if scheme == ColorScheme::Dark {
-            Theme::change(ThemeMode::Dark, Some(window), cx);
-        }
+        let theme = prefs::theme(&backend.store);
+        ui::theme::apply(&theme, cx);
         ui::tune_theme(cx);
         let profiles = prefs::connections(&backend.store);
         let snippets = prefs::snippets(&backend.store);
@@ -305,7 +305,7 @@ impl AppView {
             session_pending: false,
             reconnecting: None,
             active_connection: None,
-            scheme,
+            theme,
             language,
             explorer: Explorer::default(),
             snippets,
@@ -362,6 +362,7 @@ impl AppView {
                 TabBody::Query(query) => Some(query.connection_id.clone()),
                 TabBody::Table(table) => Some(table.connection_id.clone()),
                 TabBody::Diagnostics(diag) => diag.connection_id.clone(),
+                TabBody::ErDiagram(diagram) => Some(diagram.connection_id.clone()),
             })
     }
 
@@ -501,15 +502,23 @@ impl AppView {
         cx.notify();
     }
 
-    pub fn toggle_scheme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.scheme = self.scheme.toggled();
-        let mode = match self.scheme {
-            ColorScheme::Light => ThemeMode::Light,
-            ColorScheme::Dark => ThemeMode::Dark,
+    /// Switches between the light and the dark theme.
+    pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        let next = if crate::core::model::theme::is_dark(&self.theme) {
+            crate::core::model::theme::LIGHT
+        } else {
+            crate::core::model::theme::DARK
         };
-        Theme::change(mode, Some(window), cx);
+        self.set_theme(next, cx);
+    }
+
+    /// Makes `id` the theme in use, and keeps it for the next start.
+    pub fn set_theme(&mut self, id: &str, cx: &mut Context<Self>) {
+        let id = crate::core::model::theme::known(id).to_string();
+        ui::theme::apply(&id, cx);
         ui::tune_theme(cx);
-        prefs::set_theme(&self.backend.store, self.scheme);
+        prefs::set_theme(&self.backend.store, &id);
+        self.theme = id;
         cx.notify();
     }
 
@@ -627,6 +636,18 @@ impl AppView {
         let Some(connection_id) = self.active_connection.clone() else {
             return;
         };
+        self.open_table_on(connection_id, schema, table, window, cx);
+    }
+
+    /// [`Self::open_table`] on a given connection, whichever one is active.
+    pub fn open_table_on(
+        &mut self,
+        connection_id: String,
+        schema: String,
+        table: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.set_mode(Mode::Classic, window, cx);
         let existing = self.tabs.iter().find_map(|tab| match &tab.body {
             TabBody::Table(view)
@@ -802,6 +823,7 @@ impl AppView {
                     TabBody::Query(_) => IconName::SquareTerminal,
                     TabBody::Table(_) => IconName::Table2,
                     TabBody::Diagnostics(_) => IconName::Activity,
+                    TabBody::ErDiagram(_) => IconName::Network,
                 };
                 h_flex()
                     .id(("tab", id))
@@ -866,6 +888,7 @@ impl AppView {
                             .into_any_element()
                     }
                     TabBody::Table(table) => table.render(id, cx).into_any_element(),
+                    TabBody::ErDiagram(diagram) => diagram.render(),
                     TabBody::Diagnostics(diag) => {
                         let is_postgres = diag.connection_id.as_deref().is_some_and(|connection| {
                             self.table_driver(connection) == Driver::Postgres

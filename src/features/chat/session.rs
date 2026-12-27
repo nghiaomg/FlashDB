@@ -124,6 +124,43 @@ impl AppView {
         cx.notify();
     }
 
+    /// The models the composer's menu lists: the presets, and the one in use
+    /// first when it is not among them (typed in Settings).
+    pub fn chat_models(&self) -> Vec<String> {
+        let current = self.chat.config.model().to_string();
+        let mut models: Vec<String> = crate::core::llm::MODELS
+            .iter()
+            .map(|m| m.to_string())
+            .collect();
+        if !models.contains(&current) {
+            models.insert(0, current);
+        }
+        models
+    }
+
+    pub fn pick_chat_model(&mut self, index: usize, cx: &mut Context<Self>) {
+        // Read the list as the menu did, before the choice changes it.
+        let Some(model) = self.chat_models().get(index).cloned() else {
+            return;
+        };
+        self.chat.config.model = model;
+        prefs::set_llm(&self.backend.store, &self.chat.config);
+        cx.notify();
+    }
+
+    /// Index 0 is the model's own default; the rest follow `EFFORTS`.
+    pub fn pick_chat_effort(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.chat.config.effort = match index {
+            0 => String::new(),
+            _ => crate::core::llm::EFFORTS
+                .get(index - 1)
+                .map(|level| level.to_string())
+                .unwrap_or_default(),
+        };
+        prefs::set_llm(&self.backend.store, &self.chat.config);
+        cx.notify();
+    }
+
     pub fn set_share_rows(&mut self, on: bool, cx: &mut Context<Self>) {
         self.chat.share_rows = on;
         prefs::set_flag(&self.backend.store, "preferences.chatShareRows", on);

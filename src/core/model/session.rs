@@ -14,12 +14,17 @@ pub enum SavedTab {
         schema: String,
         table: String,
     },
+    Diagram {
+        connection: String,
+    },
 }
 
 impl SavedTab {
     pub fn connection(&self) -> &str {
         match self {
-            SavedTab::Query { connection, .. } | SavedTab::Table { connection, .. } => connection,
+            SavedTab::Query { connection, .. }
+            | SavedTab::Table { connection, .. }
+            | SavedTab::Diagram { connection } => connection,
         }
     }
 }

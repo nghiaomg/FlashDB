@@ -541,7 +541,7 @@ impl AppView {
             .and_then(|tab| match &tab.body {
                 TabBody::Query(query) => Some(query.grid.clone()),
                 TabBody::Table(table) => Some(table.grid.clone()),
-                TabBody::Diagnostics(_) => None,
+                TabBody::Diagnostics(_) | TabBody::ErDiagram(_) => None,
             })
         else {
             return;

@@ -35,14 +35,17 @@ impl AppView {
             .bg(cx.theme().sidebar)
             .child(
                 h_flex()
-                    .h(px(38.))
+                    .h(px(36.))
                     .flex_shrink_0()
-                    .px_2()
+                    .pl_3()
+                    .pr_2()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
+                            .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
                             .child(i18n::t("sidebar.connections")),
                     )
                     .child(
@@ -84,6 +87,7 @@ impl AppView {
                 div()
                     .px_2()
                     .py_2()
+                    .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(i18n::t("connectionList.noConnections"))
                     .into_any_element(),
@@ -105,17 +109,33 @@ impl AppView {
                             .contains(&filter)
                 })
                 .collect();
-            if matching.is_empty() {
+            let Some(first) = matching.first() else {
                 continue;
-            }
+            };
+            // The dot takes the colour of the environment's connections.
+            let dot = rgb(parse_hex_color(&first.accent()));
             groups.push(
-                div()
+                h_flex()
                     .px_2()
-                    .pt_2()
+                    .pt_3()
                     .pb_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(environment.label())
+                    .gap_2()
+                    .items_center()
+                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(cx.theme().muted_foreground)
+                            .child(environment.label()),
+                    )
+                    .child(
+                        div()
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(matching.len().to_string()),
+                    )
                     .into_any_element(),
             );
             for profile in matching {
@@ -188,18 +208,39 @@ impl AppView {
                 ))
             });
 
+        // The logo sits on a small tile so every database has the same frame.
+        let tile = h_flex()
+            .size(px(30.))
+            .flex_shrink_0()
+            .justify_center()
+            .items_center()
+            .rounded_md()
+            .bg(cx.theme().background)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(driver_logo(profile.config.driver, px(18.), cx));
+
         h_flex()
             .id(SharedString::from(format!("connection-{id}")))
-            .px_2()
+            .pl_1()
+            .pr_1()
             .py_1()
             .gap_2()
             .items_center()
             .rounded_md()
             .cursor_pointer()
             .hover(|row| row.bg(cx.theme().muted))
-            .when(is_active, |this| this.bg(cx.theme().secondary))
-            .child(div().size(px(8.)).rounded_full().bg(accent).flex_shrink_0())
-            .child(driver_logo(profile.config.driver, px(18.), cx))
+            .when(is_active, |row| row.bg(cx.theme().secondary))
+            // A bar on the left marks the connection being browsed.
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(22.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .when(is_active, |bar| bar.bg(accent)),
+            )
+            .child(tile)
             .child(
                 v_flex()
                     .flex_1()
@@ -256,6 +297,7 @@ impl AppView {
 
     fn render_explorer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows: Vec<AnyElement> = Vec::new();
+        let muted = cx.theme().muted_foreground;
         // Renaming a table is offered only for SQL connections, as in the Svelte explorer.
         let can_rename = self
             .active_connection
@@ -263,15 +305,20 @@ impl AppView {
             .is_some_and(|connection| self.table_driver(connection).is_sql());
         match &self.explorer.schemas {
             None => {
-                if self.active_connection.is_some() {
-                    rows.push(
-                        div()
-                            .px_2()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(i18n::t("connectionList.connecting"))
-                            .into_any_element(),
-                    );
-                }
+                let text = if self.active_connection.is_some() {
+                    i18n::t("connectionList.connecting")
+                } else {
+                    i18n::t("explorer.pickConnection")
+                };
+                rows.push(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(text)
+                        .into_any_element(),
+                );
             }
             Some(schemas) => {
                 for schema in schemas {
@@ -282,23 +329,33 @@ impl AppView {
                         IconName::ChevronRight
                     };
                     let toggle_name = name.clone();
+                    let count = schema.tables.as_ref().map(|tables| tables.len());
                     rows.push(
                         h_flex()
                             .id(SharedString::from(format!("schema-{name}")))
                             .mx_1()
-                            .px_1()
-                            .h(px(26.))
-                            .gap_1()
+                            .px_2()
+                            .h(px(28.))
+                            .gap_2()
                             .items_center()
                             .rounded_md()
                             .cursor_pointer()
                             .hover(|row| row.bg(cx.theme().muted))
+                            .child(div().text_color(muted).child(ui::icon(chevron)))
+                            .child(div().text_color(muted).child(ui::icon(IconName::Folder)))
                             .child(
                                 div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(ui::icon(chevron)),
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(name.clone()),
                             )
-                            .child(div().font_weight(FontWeight::MEDIUM).child(name.clone()))
+                            .children(count.map(|count| {
+                                div().text_xs().text_color(muted).child(count.to_string())
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.toggle_schema(toggle_name.clone(), cx);
                             }))
@@ -308,12 +365,16 @@ impl AppView {
                         match &schema.tables {
                             None => rows.push(
                                 div()
-                                    .pl(px(28.))
-                                    .text_color(cx.theme().muted_foreground)
+                                    .pl(px(36.))
+                                    .py_1()
+                                    .text_sm()
+                                    .text_color(muted)
                                     .child(i18n::t("connectionList.connecting"))
                                     .into_any_element(),
                             ),
                             Some(tables) => {
+                                // A guide line ties the tables to their schema.
+                                let mut table_rows: Vec<AnyElement> = Vec::new();
                                 for table in tables {
                                     let schema_name = name.clone();
                                     let table_name = table.clone();
@@ -325,12 +386,11 @@ impl AppView {
                                             && matches!(&tab.body, TabBody::Table(view)
                                                 if view.schema == name && &view.table == table)
                                     });
-                                    rows.push(
+                                    table_rows.push(
                                         h_flex()
                                             .id(SharedString::from(format!("table-{name}.{table}")))
                                             .group(group.clone())
-                                            .mx_1()
-                                            .pl(px(24.))
+                                            .pl_2()
                                             .pr_1()
                                             .h(px(26.))
                                             .gap_2()
@@ -343,7 +403,7 @@ impl AppView {
                                             .when(shown, |row| row.bg(cx.theme().secondary))
                                             .child(
                                                 div()
-                                                    .text_color(cx.theme().muted_foreground)
+                                                    .text_color(muted)
                                                     .child(ui::icon(IconName::Table2)),
                                             )
                                             .child(
@@ -395,6 +455,15 @@ impl AppView {
                                             .into_any_element(),
                                     );
                                 }
+                                rows.push(
+                                    v_flex()
+                                        .ml(px(20.))
+                                        .mr_1()
+                                        .border_l_1()
+                                        .border_color(cx.theme().border)
+                                        .children(table_rows)
+                                        .into_any_element(),
+                                );
                             }
                         }
                     }
@@ -413,6 +482,12 @@ impl AppView {
                     .label(i18n::t("sidebar.monitor"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_diagnostics(cx)))
             });
+        // The database being browsed, under the heading.
+        let browsing = self
+            .active_connection
+            .as_deref()
+            .and_then(|id| self.profile(id))
+            .map(|profile| profile.config.name.clone());
 
         v_flex()
             .id("explorer")
@@ -423,15 +498,31 @@ impl AppView {
             .border_color(cx.theme().border)
             .child(
                 h_flex()
-                    .px_2()
-                    .py_1()
+                    .pl_3()
+                    .pr_2()
+                    .pt_2()
+                    .pb_1()
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(i18n::t("sidebar.explorer")),
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted)
+                                    .child(i18n::t("sidebar.explorer")),
+                            )
+                            .children(browsing.map(|name| {
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(name)
+                            })),
                     )
                     .children(monitor),
             )
@@ -440,8 +531,9 @@ impl AppView {
                     .flex_1()
                     .min_h_0()
                     .id("sidebar-scroll")
+                    .px_1()
                     .overflow_y_scroll()
-                    .child(v_flex().children(rows)),
+                    .child(v_flex().gap_px().children(rows)),
             )
     }
 }

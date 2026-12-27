@@ -209,7 +209,7 @@ impl AppView {
         match action {
             PaletteAction::NewQuery => self.new_query_tab(None, window, cx),
             PaletteAction::NewConnection => self.open_connection_dialog(None, window, cx),
-            PaletteAction::ToggleTheme => self.toggle_scheme(window, cx),
+            PaletteAction::ToggleTheme => self.toggle_theme(cx),
             PaletteAction::ToggleLanguage => self.toggle_language(cx),
             PaletteAction::ServerMonitor => self.open_server_monitor(window, cx),
             PaletteAction::Compare => self.open_diff(window, cx),

@@ -126,6 +126,7 @@ mod tests {
             base_url: url,
             api_key: "secret".into(),
             model: "m".into(),
+            effort: String::new(),
         };
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
         let reply = stream(&config, "s", &[Message::User("q".into())], sender)

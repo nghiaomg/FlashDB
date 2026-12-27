@@ -43,7 +43,22 @@ pub struct Config {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    /// How hard the model thinks; empty leaves it to the model's default.
+    pub effort: String,
 }
+
+/// The Anthropic models the chat offers, the default first.
+pub const MODELS: [&str; 6] = [
+    "claude-opus-5-6",
+    "claude-opus-5-5",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+];
+
+/// The effort levels the chat offers, lowest first.
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 impl Config {
     pub fn model(&self) -> &str {
@@ -51,6 +66,12 @@ impl Config {
             "" => self.provider.default_model(),
             model => model,
         }
+    }
+
+    /// The chosen effort, when it is one the API knows.
+    pub fn effort(&self) -> Option<&'static str> {
+        let effort = self.effort.trim();
+        EFFORTS.into_iter().find(|level| *level == effort)
     }
 
     fn base_url(&self) -> &str {
@@ -141,13 +162,8 @@ const TOOL_DESCRIPTION: &str = "Run a script on the connected database. The user
 pub fn request(config: &Config, system: &str, messages: &[Message]) -> Request {
     let key = config.api_key.trim().to_string();
     match config.provider {
-        Provider::Anthropic => Request {
-            url: format!("{}/v1/messages", config.base_url().trim_end_matches("/v1")),
-            headers: vec![
-                ("x-api-key", key),
-                ("anthropic-version", "2023-06-01".to_string()),
-            ],
-            body: json!({
+        Provider::Anthropic => {
+            let mut body = json!({
                 "model": config.model(),
                 "max_tokens": MAX_TOKENS,
                 "stream": true,
@@ -158,8 +174,19 @@ pub fn request(config: &Config, system: &str, messages: &[Message]) -> Request {
                     "input_schema": tool_schema()
                 }],
                 "messages": messages.iter().map(anthropic_message).collect::<Vec<_>>()
-            }),
-        },
+            });
+            if let Some(effort) = config.effort() {
+                body["output_config"] = json!({ "effort": effort });
+            }
+            Request {
+                url: format!("{}/v1/messages", config.base_url().trim_end_matches("/v1")),
+                headers: vec![
+                    ("x-api-key", key),
+                    ("anthropic-version", "2023-06-01".to_string()),
+                ],
+                body,
+            }
+        }
         Provider::OpenAi => {
             let mut all = vec![json!({ "role": "system", "content": system })];
             for message in messages {
@@ -440,6 +467,25 @@ mod tests {
         assert_eq!(reply.calls()[0].argument("sql"), "x");
         let error = Reply::default().line(Provider::OpenAi, r#"data: {"error":{"message":"no"}}"#);
         assert_eq!(error, Err("no".to_string()));
+    }
+
+    #[test]
+    fn sends_the_chosen_effort_only_to_anthropic() {
+        let mut config = Config {
+            provider: Provider::Anthropic,
+            ..Config::default()
+        };
+        let body = request(&config, "s", &[]).body;
+        assert!(body.get("output_config").is_none(), "{body}");
+
+        config.effort = " high ".to_string();
+        let body = request(&config, "s", &[]).body;
+        assert_eq!(body["output_config"]["effort"], "high");
+
+        config.effort = "turbo".to_string();
+        assert_eq!(config.effort(), None);
+        let body = request(&config, "s", &[]).body;
+        assert!(body.get("output_config").is_none(), "{body}");
     }
 
     #[test]

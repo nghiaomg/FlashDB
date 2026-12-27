@@ -4,7 +4,7 @@
 use crate::app::{AppView, backend_runtime};
 use crate::core::llm::llm_client;
 use crate::core::llm::{Config, Message, Provider};
-use crate::core::model::workspace::ColorScheme;
+use crate::core::model::theme as palettes;
 use crate::core::storage::prefs;
 use crate::features::update::view::Stage;
 use crate::i18n::{self, Language};
@@ -88,6 +88,7 @@ impl SettingsPage {
             base_url: value(&self.base_url),
             model: value(&self.model),
             api_key: value(&self.api_key),
+            effort: String::new(),
         }
     }
 
@@ -251,7 +252,11 @@ impl AppView {
         let Some(page) = &mut self.settings else {
             return;
         };
-        let config = page.config(cx);
+        // The settings page does not edit effort: keep the one already chosen.
+        let config = Config {
+            effort: prefs::llm(&self.backend.store).effort,
+            ..page.config(cx)
+        };
         if config.leaks_key() {
             page.status = Status::Failed(i18n::t("chat.plainHttp"));
             cx.notify();
@@ -444,31 +449,38 @@ impl AppView {
             .gap_2()
             .child(language("language-vi", "Tiếng Việt", Language::Vietnamese))
             .child(language("language-en", "English", Language::English));
-        let scheme = |id, label: &str, icon: IconName, value: ColorScheme| {
-            let button = choice(id, i18n::t(label), self.scheme == value).icon(ui::icon(icon));
-            button.on_click(cx.listener(move |this, _, window, cx| {
-                if this.scheme != value {
-                    this.toggle_scheme(window, cx);
-                }
-            }))
-        };
-        let schemes = h_flex()
-            .gap_2()
-            .child(scheme(
-                "scheme-light",
-                "settings.light",
-                IconName::Sun,
-                ColorScheme::Light,
-            ))
-            .child(scheme(
-                "scheme-dark",
-                "settings.dark",
-                IconName::Moon,
-                ColorScheme::Dark,
-            ));
+        // Each choice is drawn as it looks, so it is picked by sight.
+        let current = self.theme.clone();
+        let themes = palettes::choices().map(|id| {
+            let selected = current == id;
+            let name = i18n::t(&format!("theme.{id}"));
+            v_flex()
+                .gap_1()
+                .items_center()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("theme-{id}")))
+                        .cursor_pointer()
+                        .rounded_lg()
+                        .child(ui::theme::preview(id, selected))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_theme(id, cx))),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .when(selected, |label| label.font_weight(FontWeight::SEMIBOLD))
+                        .child(name),
+                )
+        });
+        let schemes = h_flex().flex_wrap().gap_4().children(themes);
         let appearance = card("settings.appearance", IconName::Palette, cx)
             .child(row("settings.language", None, languages, cx))
-            .child(row("settings.theme", None, schemes, cx));
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(div().child(i18n::t("settings.theme")))
+                    .child(schemes),
+            );
 
         // Where the other sections stand, with a way into each.
         let config = page.config(cx);

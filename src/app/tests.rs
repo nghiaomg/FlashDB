@@ -393,7 +393,6 @@ async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext
     });
     for open in [
         super::AppView::open_diff,
-        super::AppView::open_er_diagram,
         super::AppView::open_schema_lint,
         super::AppView::open_backup,
         super::AppView::open_profile,
@@ -405,6 +404,35 @@ async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext
             window.close_dialog(cx);
         });
     }
+}
+
+#[gpui_kit::test]
+async fn the_er_diagram_opens_in_one_tab_and_is_kept(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    for _ in 0..2 {
+        app.update(cx, |view, window, cx| {
+            view.active_connection = Some(STAGING.to_string());
+            view.open_er_diagram(window, cx);
+        });
+    }
+    app.in_window(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        assert!(!window.has_active_dialog(cx));
+    });
+    app.update(cx, |view, _, cx| {
+        assert_eq!(view.tabs.len(), 1);
+        let id = view.tabs[0].id;
+        assert_eq!(view.active_tab, Some(id));
+        assert_eq!(view.tab_connection(id).as_deref(), Some(STAGING));
+        view.save_session(cx);
+        let session = crate::core::storage::prefs::session(&view.backend.store);
+        assert_eq!(
+            session.tabs,
+            [SavedTab::Diagram {
+                connection: STAGING.to_string()
+            }]
+        );
+    });
 }
 
 #[gpui_kit::test]

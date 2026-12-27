@@ -1,9 +1,10 @@
-//! The ER diagram and schema check dialogs. Ports of `ErDiagramView.svelte`
+//! The ER diagram tab and the schema check dialog. Ports of `ErDiagramView.svelte`
 //! and the lint tab of `SeedLintDrawer.svelte`.
 
-use crate::app::{AppView, TabBody, run_backend};
+use crate::app::{AppView, Mode, Tab, TabBody, run_backend};
 use crate::core::model::driver::Driver;
 use crate::core::model::snapshot::{Snapshot, TableInfo};
+use crate::core::service::Backend;
 use crate::core::snapshot;
 use crate::features::schema::er_diagram::{Diagram, HEADER_HEIGHT, NODE_WIDTH, ROW_HEIGHT, layout};
 use crate::features::schema::schema_lint::{Finding, Severity, lint};
@@ -12,13 +13,29 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::sync::Arc;
 
 /// More boxes than this cannot be read.
 const DIAGRAM_TABLES: usize = 40;
 const LINTED_TABLES: usize = 200;
 
+/// The diagram of one connection, in a tab of its own.
+pub struct ErTab {
+    pub connection_id: String,
+    view: Entity<ErView>,
+}
+
+impl ErTab {
+    pub fn render(&self) -> AnyElement {
+        self.view.clone().into_any_element()
+    }
+}
+
 struct ErView {
     app: WeakEntity<AppView>,
+    backend: Arc<Backend>,
+    connection_id: String,
+    driver: Driver,
     tables: Vec<TableInfo>,
     diagram: Diagram,
     truncated: bool,
@@ -28,6 +45,22 @@ struct ErView {
 }
 
 impl ErView {
+    /// Reads the tables, again if they were read before.
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.status = Some(i18n::t("er.loading").into());
+        let (id, driver) = (self.connection_id.clone(), self.driver);
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { snapshot::load(&backend, &id, driver, DIAGRAM_TABLES).await },
+            |this: &mut ErView, snapshot, cx| {
+                this.show(snapshot);
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
     fn show(&mut self, snapshot: Result<Snapshot, String>) {
         match snapshot {
             Ok(snapshot) => {
@@ -94,10 +127,12 @@ impl ErView {
             )
             .children(columns)
             .on_click(cx.listener(move |this, _, window, cx| {
-                let (app, schema, name) = (this.app.clone(), schema.clone(), name.clone());
+                let (app, id) = (this.app.clone(), this.connection_id.clone());
+                let (schema, name) = (schema.clone(), name.clone());
                 window.defer(cx, move |window, cx| {
-                    window.close_dialog(cx);
-                    let _ = app.update(cx, |app, cx| app.open_table(schema, name, window, cx));
+                    let _ = app.update(cx, |app, cx| {
+                        app.open_table_on(id, schema, name, window, cx)
+                    });
                 });
             }))
     }
@@ -165,6 +200,13 @@ impl Render for ErView {
             .child(step("er-in", "+", zoom + 0.2))
             .child(step("er-reset", "1:1", 1.))
             .child(
+                Button::new("er-refresh")
+                    .outline()
+                    .small()
+                    .label(i18n::t("common.refresh"))
+                    .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
+            )
+            .child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
@@ -186,19 +228,27 @@ impl Render for ErView {
             .map(|index| self.node(index, cx).into_any_element())
             .collect();
         v_flex()
+            .size_full()
+            .p_3()
             .gap_2()
             .child(toolbar)
             .children(self.status.clone().map(|status| div().child(status)))
             .child(
-                div().id("er-viewport").h(px(520.)).overflow_scroll().child(
-                    div()
-                        .relative()
-                        .flex_shrink_0()
-                        .w(px(self.diagram.width * zoom))
-                        .h(px(self.diagram.height * zoom))
-                        .child(self.edges(cx))
-                        .children(nodes),
-                ),
+                div()
+                    .id("er-viewport")
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_scroll()
+                    .child(
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .w(px(self.diagram.width * zoom))
+                            .h(px(self.diagram.height * zoom))
+                            .child(self.edges(cx))
+                            .children(nodes),
+                    ),
             )
     }
 }
@@ -295,39 +345,63 @@ impl AppView {
         Some((id, driver))
     }
 
+    /// Shows the diagram of the active connection in its tab, read anew.
     pub fn open_er_diagram(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, driver)) = self.sql_target(cx) else {
+        let Some((id, _)) = self.sql_target(cx) else {
             return;
         };
-        let app = cx.weak_entity();
-        let backend = self.backend.clone();
-        let view = cx.new(|cx| {
-            run_backend(
-                cx,
-                backend,
-                move |backend| async move {
-                    snapshot::load(&backend, &id, driver, DIAGRAM_TABLES).await
-                },
-                |this: &mut ErView, snapshot, cx| {
-                    this.show(snapshot);
-                    cx.notify();
-                },
-            );
-            ErView {
-                app,
-                tables: Vec::new(),
-                diagram: Diagram::default(),
-                truncated: false,
-                zoom: 1.,
-                status: Some(i18n::t("er.loading").into()),
-            }
+        self.set_mode(Mode::Classic, window, cx);
+        let existing = self.tabs.iter().find_map(|tab| match &tab.body {
+            TabBody::ErDiagram(diagram) if diagram.connection_id == id => Some(tab.id),
+            _ => None,
         });
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title(i18n::t("er.title"))
-                .width(px(1000.))
-                .child(view.clone())
+        match existing {
+            Some(tab) => self.active_tab = Some(tab),
+            None => self.add_er_tab(id, cx),
+        }
+        if let Some(tab) = self.active_tab {
+            self.load_er_tab(tab, cx);
+        }
+        cx.notify();
+    }
+
+    /// A diagram tab with nothing read into it yet.
+    pub(crate) fn add_er_tab(&mut self, connection_id: String, cx: &mut Context<Self>) {
+        let name = self
+            .profile(&connection_id)
+            .map(|profile| profile.config.name.clone())
+            .unwrap_or_default();
+        let view = ErView {
+            app: cx.weak_entity(),
+            backend: self.backend.clone(),
+            driver: self.table_driver(&connection_id),
+            connection_id: connection_id.clone(),
+            tables: Vec::new(),
+            diagram: Diagram::default(),
+            truncated: false,
+            zoom: 1.,
+            status: Some(i18n::t("er.waiting").into()),
+        };
+        let id = self.next_id();
+        self.tabs.push(Tab {
+            id,
+            title: i18n::tv("er.tabTitle", &[("name", name)]).into(),
+            body: TabBody::ErDiagram(ErTab {
+                connection_id,
+                view: cx.new(|_| view),
+            }),
         });
+        self.active_tab = Some(id);
+    }
+
+    pub(crate) fn load_er_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let view = self.tabs.iter().find_map(|tab| match &tab.body {
+            TabBody::ErDiagram(diagram) if tab.id == tab_id => Some(diagram.view.clone()),
+            _ => None,
+        });
+        if let Some(view) = view {
+            view.update(cx, |view, cx| view.load(cx));
+        }
     }
 
     /// Checks the tables, and the script in the active query tab.

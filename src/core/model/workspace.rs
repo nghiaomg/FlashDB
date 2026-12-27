@@ -78,23 +78,6 @@ pub struct RenameHistoryEntry {
     pub connection_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum ColorScheme {
-    #[default]
-    Light,
-    Dark,
-}
-
-impl ColorScheme {
-    pub fn toggled(self) -> ColorScheme {
-        match self {
-            ColorScheme::Light => ColorScheme::Dark,
-            ColorScheme::Dark => ColorScheme::Light,
-        }
-    }
-}
-
 /// Language as persisted in preferences (`"en"` / `"vi"`).
 pub fn language_code(language: Language) -> &'static str {
     language.code()

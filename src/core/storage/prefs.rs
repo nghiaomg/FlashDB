@@ -9,9 +9,10 @@ use crate::core::model::driver::ConnectionConfig;
 use crate::core::model::mcp::McpAccess;
 use crate::core::model::profile::Profile;
 use crate::core::model::session::SavedSession;
+use crate::core::model::theme as palettes;
 use crate::core::model::workspace::{
-    ColorScheme, DeleteHistoryEntry, HISTORY_LIMIT, QueryHistoryEntry, RenameHistoryEntry, Snippet,
-    cap, language_code, language_from_code, now_millis, record_run,
+    DeleteHistoryEntry, HISTORY_LIMIT, QueryHistoryEntry, RenameHistoryEntry, Snippet, cap,
+    language_code, language_from_code, now_millis, record_run,
 };
 use crate::core::storage::store::Store;
 use crate::core::storage::vault::MARK;
@@ -186,12 +187,16 @@ pub fn delete_snippet(store: &Store, id: &str) -> Vec<Snippet> {
     list
 }
 
-pub fn theme(store: &Store) -> ColorScheme {
-    load_or_default(store, "preferences.theme")
+/// The chosen theme's id; an old or unknown value gives the default.
+pub fn theme(store: &Store) -> String {
+    match store.get("preferences.theme") {
+        Value::String(id) => palettes::known(&id).to_string(),
+        _ => palettes::DEFAULT.to_string(),
+    }
 }
 
-pub fn set_theme(store: &Store, theme: ColorScheme) {
-    save(store, "preferences.theme", &theme);
+pub fn set_theme(store: &Store, id: &str) {
+    save(store, "preferences.theme", &id);
 }
 
 pub fn language(store: &Store) -> Language {

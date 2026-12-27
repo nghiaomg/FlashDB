@@ -8,4 +8,5 @@ pub mod profile;
 pub mod query;
 pub mod session;
 pub mod snapshot;
+pub mod theme;
 pub mod workspace;
