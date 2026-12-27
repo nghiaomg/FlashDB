@@ -162,7 +162,10 @@ impl MongoSession {
             sampled += 1;
             for (name, value) in &document {
                 if !types.contains_key(name) {
-                    order.push(name.clone());
+                    // `_id` leads the list already.
+                    if name != "_id" {
+                        order.push(name.clone());
+                    }
                     types.insert(name.clone(), bson_type_name(value).to_string());
                 } else if types.get(name).map(String::as_str) != Some(bson_type_name(value)) {
                     types.insert(name.clone(), "mixed".to_string());
