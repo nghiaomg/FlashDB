@@ -43,6 +43,10 @@ keyring = { version = "3", default-features = false, features = ["apple-native",
 # Checksums and signatures of downloaded updates.
 ring = "0.17"
 
+[build-dependencies]
+# Already used by GPUI; here it puts the icon into flashdb.exe.
+embed-resource = "3"
+
 [dev-dependencies]
 # Headless windows with simulated clicks and typing, for the tests in src/app.
 gpui-kit = { version = "1", features = ["test-support"] }
