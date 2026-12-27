@@ -3,5 +3,6 @@
 
 pub mod activity;
 pub mod chat;
+pub mod connections;
 pub mod mongo;
 pub mod settings;

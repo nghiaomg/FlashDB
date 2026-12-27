@@ -7,7 +7,6 @@ mod backup_dialog;
 mod builder;
 mod chart_view;
 mod completion;
-mod connection_form;
 mod csv_import;
 mod designer;
 mod diagnostics;

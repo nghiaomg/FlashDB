@@ -2,14 +2,14 @@
 //! a connection string, with a test button. Port of `ConnectionDialog.svelte`.
 
 use crate::app::{AppView, run_backend};
-use crate::backend::diagnose;
 use crate::core::engine::types::SshTunnelSettings;
 use crate::core::model::driver::{ConnectionConfig, Driver, SslSetting};
 use crate::core::model::profile::{Environment, Profile, new_profile_id};
 use crate::core::service::Backend;
 use crate::core::sql::dialect::driver_label;
-use crate::domain::connection_hint::hint;
-use crate::domain::connection_url::{format_connection_url, url_to_profile};
+use crate::features::connections::connection_hint::hint;
+use crate::features::connections::connection_url::{format_connection_url, url_to_profile};
+use crate::features::connections::diagnose;
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -406,8 +406,8 @@ fn uses_key(config: &ConnectionConfig) -> bool {
     SshTunnelSettings::from_config(config).uses_private_key()
 }
 
-fn url_error_text(error: &crate::domain::connection_url::UrlParseError) -> String {
-    use crate::domain::connection_url::UrlErrorCode;
+fn url_error_text(error: &crate::features::connections::connection_url::UrlParseError) -> String {
+    use crate::features::connections::connection_url::UrlErrorCode;
     match error.code {
         UrlErrorCode::Empty => i18n::t("connectionUrl.empty"),
         UrlErrorCode::Scheme => i18n::t("connectionUrl.scheme"),
