@@ -2,7 +2,6 @@
 //! inline cell editing, row delete, and the add-row and CSV-import dialogs (in
 //! their own modules). Port of `TableTab.svelte` / `DataExplorer.svelte`.
 
-use crate::app::add_row::columns_from_reply;
 use crate::app::{AppView, TabBody, run_backend};
 use crate::core::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::core::format::display_text;
@@ -19,7 +18,8 @@ use crate::core::sql::sql_builders::{
     build_filter_groups_sql, build_joins_clause, build_row_updates,
 };
 use crate::core::storage::prefs;
-use crate::domain::seed::insert_script;
+use crate::features::table::add_row::columns_from_reply;
+use crate::features::table::seed::insert_script;
 use crate::i18n;
 use crate::ui;
 use crate::ui::grid::{
@@ -824,7 +824,7 @@ impl AppView {
 
     /// Paging and filtering would drop staged edits, so they wait until the
     /// user applies or reverts them. Returns true when the request must wait.
-    pub(super) fn block_on_pending_edits(&mut self, tab_id: u64, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn block_on_pending_edits(&mut self, tab_id: u64, cx: &mut Context<Self>) -> bool {
         let pending = match self
             .tabs
             .iter()

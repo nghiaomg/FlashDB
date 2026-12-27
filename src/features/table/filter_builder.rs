@@ -5,12 +5,12 @@
 //! only mirror those strings, so a picker's event never has to find its row
 //! again, and option lists can be refreshed without losing the selection.
 
-use crate::app::add_row::columns_from_reply;
 use crate::app::{AppView, TabBody, run_backend};
 use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
 use crate::core::sql::quote::supports_ilike;
 use crate::core::sql::sql_builders::{FilterGroup, FilterRule, JoinConfig, RULE_OPERATORS};
+use crate::features::table::add_row::columns_from_reply;
 use crate::i18n;
 use crate::ui::grid::SortOrder;
 use gpui_kit::base::{Disableable as _, IndexPath};

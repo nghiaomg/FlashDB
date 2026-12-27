@@ -14,5 +14,4 @@ pub mod palette;
 pub mod pg_admin;
 pub mod schema_diff;
 pub mod schema_lint;
-pub mod seed;
 pub mod server_monitor;

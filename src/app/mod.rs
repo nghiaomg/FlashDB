@@ -2,26 +2,22 @@
 //! connections, the open tabs and the status line, and lays out the window.
 //! Each feature lives in its own submodule as an `impl AppView` block.
 
-mod add_row;
 mod backup_dialog;
 mod csv_import;
 mod designer;
 mod diagnostics;
 mod diff_dialog;
 mod explorer;
-mod filter_builder;
 mod home;
 mod impact_form;
 mod multi_env;
 mod palette;
 mod pg_forms;
 mod profile_dialog;
-mod rename;
 mod schema_tools;
 mod server_monitor;
 mod session;
 mod sidebar;
-mod table_tab;
 #[cfg(test)]
 mod tests;
 
@@ -37,6 +33,7 @@ use crate::features::query::completion;
 use crate::features::query::query_tab::QueryTab;
 use crate::features::settings::page;
 use crate::features::settings::page::Section;
+use crate::features::table::table_tab::TableTab;
 use crate::i18n::{self, Language};
 use crate::ui;
 use diagnostics::DiagnosticsTab;
@@ -54,7 +51,6 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use table_tab::TableTab;
 
 actions!(
     flashdb,

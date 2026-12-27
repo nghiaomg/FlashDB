@@ -7,3 +7,4 @@ pub mod connections;
 pub mod mongo;
 pub mod query;
 pub mod settings;
+pub mod table;

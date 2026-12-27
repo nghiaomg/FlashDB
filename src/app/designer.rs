@@ -334,7 +334,7 @@ impl AppView {
         });
     }
 
-    pub(super) fn open_index_form(
+    pub(crate) fn open_index_form(
         &mut self,
         connection_id: String,
         schema: String,

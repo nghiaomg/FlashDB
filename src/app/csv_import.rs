@@ -166,7 +166,7 @@ impl CsvImportForm {
         app: WeakEntity<AppView>,
         tab_id: u64,
         backend: Arc<Backend>,
-        target: crate::app::add_row::AddRowTarget,
+        target: crate::features::table::add_row::AddRowTarget,
     ) -> Self {
         Self {
             app,
@@ -630,7 +630,7 @@ impl AppView {
             .find(|tab| tab.id == tab_id)
             .map(|tab| &tab.body)
         {
-            Some(TabBody::Table(view)) => crate::app::add_row::AddRowTarget {
+            Some(TabBody::Table(view)) => crate::features::table::add_row::AddRowTarget {
                 connection_id: view.connection_id.clone(),
                 driver: view.driver,
                 schema: view.schema.clone(),

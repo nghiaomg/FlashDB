@@ -513,7 +513,7 @@ impl Render for RoleForm {
 }
 
 impl AppView {
-    pub(super) fn open_alter_form(
+    pub(crate) fn open_alter_form(
         &mut self,
         connection_id: String,
         schema: String,
@@ -576,7 +576,7 @@ impl AppView {
         });
     }
 
-    pub(super) fn open_grant_form(
+    pub(crate) fn open_grant_form(
         &mut self,
         connection_id: String,
         schema: String,

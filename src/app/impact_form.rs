@@ -185,7 +185,7 @@ impl Render for ImpactForm {
 }
 
 impl AppView {
-    pub(super) fn open_impact(
+    pub(crate) fn open_impact(
         &mut self,
         connection_id: String,
         schema: String,
