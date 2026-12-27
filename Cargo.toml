@@ -1,6 +1,6 @@
 [package]
 name = "flashdb"
-version = "0.1.8"
+version = "0.2.0"
 description = "Minimal multi-engine database GUI client"
 authors = ["FlashDB"]
 license = "MIT"
