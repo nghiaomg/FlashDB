@@ -9,6 +9,7 @@ use crate::backend::drivers::Conn;
 use crate::backend::prefs;
 use crate::backend::store::Store;
 use crate::domain::activity;
+use crate::domain::dry_run;
 use crate::domain::secrets::Secrets;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -222,6 +223,49 @@ pub async fn query_page(
         }
         Err(error) => fail(error),
     }
+}
+
+/// Tries one `INSERT`, `UPDATE` or `DELETE` and undoes it. `rows` are the rows
+/// it would change, new values shown as `old → new` in the `changed` columns.
+pub async fn query_dry_run(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let mut conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    if let Err(error) = conn.check_dry_run(sql) {
+        return fail(error);
+    }
+    let Some(plan) = dry_run::plan(conn.driver(), sql) else {
+        return fail("This statement cannot be tried out");
+    };
+    // A session of its own: no other tab's statement lands in the transaction.
+    if conn.driver() != Driver::DuckDb {
+        let Some(config) = stored_config(backend, connection_id) else {
+            return fail("Connection profile not found");
+        };
+        conn = match Conn::open(&config).await {
+            Ok(own) => Arc::new(own),
+            Err(error) => return fail(error),
+        };
+    }
+    let outcome = match conn.dry_run(&plan).await {
+        Ok(outcome) => outcome,
+        Err(error) => return fail(error),
+    };
+    let mut reply = json!({ "ok": true, "affected": outcome.affected });
+    if let Some(mut output) = outcome.rows {
+        output.rows.truncate(dry_run::PREVIEW_ROWS);
+        let names: Vec<String> = output.fields.iter().map(|f| f.name.clone()).collect();
+        let order = dry_run::merge(&names, &mut output.rows, &plan.changed);
+        output.fields = order
+            .iter()
+            .filter_map(|name| output.fields.iter().find(|f| &f.name == name).cloned())
+            .collect();
+        reply["fields"] = json!(output.fields);
+        reply["rows"] = json!(output.rows);
+        reply["changed"] = json!(plan.changed);
+    }
+    reply
 }
 
 /// [`query_run`] for a script nobody has reviewed: the database refuses writes.
@@ -754,6 +798,80 @@ mod read_only_tests {
         let last = query_page(&backend, "page", &statement, 2000).await;
         assert_eq!(last["rowCount"], 500, "{last}");
         assert_eq!(last["more"], false);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// The preview shows old and new values, and nothing is written.
+    #[tokio::test]
+    async fn a_dry_run_previews_and_writes_nothing() {
+        let directory = std::env::temp_dir().join(format!("flashdb-dry-{}", std::process::id()));
+        let backend = Backend::new(Store::open(directory.join("flashdb.json")).unwrap());
+        let profile = Profile {
+            config: ConnectionConfig {
+                id: "dry".into(),
+                driver: Driver::DuckDb,
+                database: ":memory:".into(),
+                ..ConnectionConfig::default()
+            },
+            ..Profile::default()
+        };
+        prefs::set_connections(&backend.store, &[profile]);
+        let opened = connection_connect(&backend, "dry").await;
+        assert_eq!(opened["ok"], true, "{opened}");
+        for sql in [
+            "CREATE TABLE posts (id INTEGER, publish BOOLEAN)",
+            "INSERT INTO posts VALUES (1, false), (2, true)",
+        ] {
+            assert_eq!(query_run(&backend, "dry", sql).await["ok"], true);
+        }
+
+        let reply = query_dry_run(&backend, "dry", "UPDATE posts SET publish = true").await;
+        assert_eq!(reply["affected"], 2, "{reply}");
+        assert_eq!(reply["rows"][0]["publish"], "false → true");
+        let after = query_run(&backend, "dry", "SELECT publish FROM posts ORDER BY id").await;
+        assert_eq!(after["rows"][0]["publish"], false, "{after}");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    /// MySQL rolls back InnoDB only: any other table is never touched.
+    #[tokio::test]
+    #[ignore = "needs MySQL: set FLASHDB_TEST_MYSQL"]
+    async fn a_mysql_dry_run_leaves_every_table_as_it_was() {
+        let host = std::env::var("FLASHDB_TEST_MYSQL").expect("FLASHDB_TEST_MYSQL");
+        let path = std::env::temp_dir().join(format!("flashdb-drym-{}.json", std::process::id()));
+        let backend = Backend::new(Store::open(path.clone()).unwrap());
+        let profile = Profile {
+            config: ConnectionConfig {
+                id: "my".into(),
+                driver: Driver::MySql,
+                host,
+                port: 3306,
+                database: "shop".into(),
+                user: "flash".into(),
+                password: "test".into(),
+                ..ConnectionConfig::default()
+            },
+            ..Profile::default()
+        };
+        prefs::set_connections(&backend.store, &[profile]);
+        assert_eq!(connection_connect(&backend, "my").await["ok"], true);
+
+        for (engine, affected) in [("InnoDB", json!(1)), ("MyISAM", Value::Null)] {
+            for sql in [
+                "DROP TABLE IF EXISTS dry_run",
+                &format!("CREATE TABLE dry_run (id INT, n INT) ENGINE={engine}"),
+                "INSERT INTO dry_run VALUES (1, 1)",
+            ] {
+                let reply = query_run(&backend, "my", sql).await;
+                assert_eq!(reply["ok"], true, "{reply}");
+            }
+            let reply = query_dry_run(&backend, "my", "UPDATE dry_run SET n = 2").await;
+            assert_eq!(reply["affected"], affected, "{reply}");
+            assert_eq!(reply["rows"][0]["n"], "1 → 2", "{reply}");
+            let after = query_run(&backend, "my", "SELECT n FROM dry_run").await;
+            assert_eq!(after["rows"][0]["n"].to_string().trim_matches('"'), "1");
+        }
+        query_run(&backend, "my", "DROP TABLE dry_run").await;
         let _ = std::fs::remove_file(path);
     }
 }

@@ -361,10 +361,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "messages.keychainUnreadable",
         "Không đọc được mật khẩu từ kho khóa của hệ điều hành.",
     ),
-    ("guard.affected", "Số dòng sẽ bị ảnh hưởng: {count}"),
-    ("guard.counting", "Đang đếm số dòng bị ảnh hưởng…"),
-    ("guard.countFailed", "Không đếm được số dòng bị ảnh hưởng."),
-    ("guard.count", "Đếm số dòng"),
     ("transaction.begin", "Bắt đầu transaction"),
     ("transaction.commit", "Commit"),
     ("transaction.rollback", "Rollback"),
@@ -408,6 +404,22 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "diagnose.hint.host",
         "Không phân giải được tên máy chủ. Hãy kiểm tra chính tả.",
     ),
+    ("guard.trying", "Đang chạy thử rồi hoàn tác…"),
+    (
+        "guard.affected",
+        "Số dòng sẽ bị ảnh hưởng: {count}. Chưa có gì được ghi.",
+    ),
+    ("guard.firstRows", "Đang hiện {count} dòng đầu."),
+    (
+        "guard.notTried",
+        "Chưa chạy thử: bảng hoặc dạng câu lệnh này không thể hoàn tác an toàn. Chưa có gì được ghi.",
+    ),
+    (
+        "guard.inTransaction",
+        "Không xem trước được khi đang mở transaction. Hãy chạy, kiểm tra rồi commit hoặc rollback.",
+    ),
+    ("guard.preview", "Xem trước"),
+    ("guard.apply", "Áp dụng"),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

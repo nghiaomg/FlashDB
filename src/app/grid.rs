@@ -19,7 +19,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One result column: its name and PostgreSQL type OID (0 when unknown).
 #[derive(Clone, Debug, PartialEq)]
@@ -64,6 +64,8 @@ pub struct RowsDelegate {
     pub sort: Option<SortOrder>,
     /// Columns that are foreign keys, by name.
     pub references: HashMap<String, ForeignKey>,
+    /// Columns, in lower case, whose `old → new` cells stand out.
+    pub highlighted: HashSet<String>,
     /// Set for table tabs only.
     pub link: Option<TableLink>,
     /// Hide the values of columns that hold personal data.
@@ -371,6 +373,12 @@ impl TableDelegate for RowsDelegate {
             })
             .when(numeric && !null, |this| this.font_family(ui::MONO))
             .when(staged, |this| this.bg(cx.theme().secondary))
+            .when(
+                self.highlighted
+                    .contains(&self.fields[col_ix].name.to_lowercase())
+                    && value.as_str().is_some_and(|text| text.contains(" → ")),
+                |this| this.bg(cx.theme().warning.opacity(0.2)),
+            )
             .child(match hidden {
                 _ if null => "NULL".to_string(),
                 Some(category) => masking::mask(&value, category),

@@ -358,13 +358,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("impact.kind.index", "Index"),
     ("backup.jsonHint", "A JSON file made by this app."),
     ("messages.readOnlyRefused", "This connection is read-only."),
-    ("guard.affected", "Rows that will be affected: {count}"),
-    ("guard.counting", "Counting the affected rows…"),
-    (
-        "guard.countFailed",
-        "The affected rows could not be counted.",
-    ),
-    ("guard.count", "Count rows"),
     ("transaction.begin", "Begin transaction"),
     ("transaction.commit", "Commit"),
     ("transaction.rollback", "Rollback"),
@@ -408,6 +401,22 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "diagnose.hint.host",
         "The host name did not resolve. Check its spelling.",
     ),
+    ("guard.trying", "Trying the statement, then undoing it…"),
+    (
+        "guard.affected",
+        "Rows that will be affected: {count}. Nothing has been written yet.",
+    ),
+    ("guard.firstRows", "The first {count} rows are shown."),
+    (
+        "guard.notTried",
+        "The statement was not tried: this table or form of statement cannot be undone safely. Nothing has been written.",
+    ),
+    (
+        "guard.inTransaction",
+        "No preview while a transaction is open. Run it, check, then commit or roll back.",
+    ),
+    ("guard.preview", "Preview"),
+    ("guard.apply", "Apply"),
     ("classic.export", "Export"),
     (
         "classic.runHint",

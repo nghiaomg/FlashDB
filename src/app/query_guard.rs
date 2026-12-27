@@ -1,16 +1,34 @@
 //! The step between "Run" and the database: asks for placeholder values, and
 //! asks for confirmation before a destructive script.
 
+use super::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
 use super::{AppView, run_backend};
 use crate::backend::db::Driver;
+use crate::backend::drivers::OPEN_TRANSACTION;
 use crate::backend::service::{self, Backend};
-use crate::domain::query_guard::{bind_params, count_query, extract_params, risks};
+use crate::domain::dry_run;
+use crate::domain::query_guard::{bind_params, extract_params, risks};
 use crate::i18n;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
+use serde_json::Value;
 use std::sync::Arc;
+
+/// Where the dry run of the statement stands.
+enum Preview {
+    /// Not asked for, or the placeholder values changed since.
+    Missing,
+    Loading,
+    Ready {
+        summary: SharedString,
+        rows: bool,
+    },
+    Failed(SharedString),
+}
 
 struct GuardForm {
     app: WeakEntity<AppView>,
@@ -20,12 +38,14 @@ struct GuardForm {
     explain: bool,
     reasons: Vec<&'static str>,
     params: Vec<(String, Entity<InputState>)>,
-    countable: bool,
+    /// One `INSERT`, `UPDATE` or `DELETE`, which is tried before it runs.
+    previewable: bool,
     /// Held here: the app cannot be read while it is opening this dialog.
     connection_id: String,
     backend: Arc<Backend>,
-    /// What an `UPDATE` or `DELETE` would touch, once counted.
-    affected: Option<SharedString>,
+    preview: Preview,
+    grid: Entity<TableState<RowsDelegate>>,
+    _param_changes: Vec<Subscription>,
 }
 
 impl GuardForm {
@@ -38,29 +58,63 @@ impl GuardForm {
         bind_params(&self.sql, &values, self.driver == Driver::MySql)
     }
 
-    /// Counts the rows with the values typed so far.
-    fn count(&mut self, cx: &mut Context<Self>) {
-        let Some(count) = count_query(self.driver, &self.bound_sql(cx)) else {
-            return;
-        };
+    /// Tries the statement with the values typed so far.
+    fn try_out(&mut self, cx: &mut Context<Self>) {
+        let sql = self.bound_sql(cx);
         let (connection, backend) = (self.connection_id.clone(), self.backend.clone());
-        self.affected = Some(i18n::t("guard.counting").into());
+        self.preview = Preview::Loading;
+        let sent = sql.clone();
         run_backend(
             cx,
             backend,
-            move |backend| async move { service::query_run(&backend, &connection, &count).await },
-            |this, reply, cx| {
-                let value = &reply["rows"][0]["n"];
-                let rows = value
-                    .as_u64()
-                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()));
-                this.affected = Some(match rows {
-                    Some(rows) => i18n::tv("guard.affected", &[("count", rows.to_string())]).into(),
-                    None => i18n::t("guard.countFailed").into(),
-                });
-                cx.notify();
+            move |backend| async move { service::query_dry_run(&backend, &connection, &sent).await },
+            move |this, reply, cx| {
+                // The values may have been edited while the database worked.
+                if matches!(this.preview, Preview::Loading) && this.bound_sql(cx) == sql {
+                    this.show_preview(&reply, cx);
+                }
             },
         );
+        cx.notify();
+    }
+
+    fn show_preview(&mut self, reply: &Value, cx: &mut Context<Self>) {
+        if reply["ok"].as_bool() != Some(true) {
+            let message = match reply["error"].as_str() {
+                Some(OPEN_TRANSACTION) => i18n::t("guard.inTransaction"),
+                _ => AppView::reply_error(reply),
+            };
+            self.preview = Preview::Failed(message.into());
+            cx.notify();
+            return;
+        }
+        let fields: Vec<GridField> = fields_from_reply(reply);
+        let rows = rows_from_reply(reply);
+        let shown = rows.len();
+        let mut lines = vec![match reply["affected"].as_u64() {
+            Some(count) => i18n::tv("guard.affected", &[("count", count.to_string())]),
+            None => i18n::t("guard.notTried"),
+        }];
+        if shown == dry_run::PREVIEW_ROWS {
+            lines.push(i18n::tv("guard.firstRows", &[("count", shown.to_string())]));
+        }
+        let changed = reply["changed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_lowercase))
+            .collect();
+        self.preview = Preview::Ready {
+            summary: lines.join("\n").into(),
+            rows: !fields.is_empty(),
+        };
+        self.grid.update(cx, |grid, cx| {
+            let delegate = grid.delegate_mut();
+            delegate.fields = fields;
+            delegate.rows = rows;
+            delegate.highlighted = changed;
+            grid.refresh(cx);
+        });
         cx.notify();
     }
 
@@ -97,19 +151,33 @@ impl Render for GuardForm {
             .p_1()
             .children(warnings)
             .children(fields)
-            .children(self.affected.clone().map(|text| div().child(text)))
+            .children(match &self.preview {
+                Preview::Missing => None,
+                Preview::Loading => Some(div().child(i18n::t("guard.trying")).into_any_element()),
+                Preview::Failed(error) => Some(
+                    div()
+                        .text_color(cx.theme().danger)
+                        .child(error.clone())
+                        .into_any_element(),
+                ),
+                Preview::Ready { summary, rows } => Some(
+                    v_flex()
+                        .gap_2()
+                        .child(div().child(summary.clone()))
+                        .children(rows.then(|| div().h(px(280.)).child(DataTable::new(&self.grid))))
+                        .into_any_element(),
+                ),
+            })
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .children(
-                        (!self.explain && !self.params.is_empty() && self.countable).then(|| {
-                            Button::new("guard-count")
-                                .ghost()
-                                .label(i18n::t("guard.count"))
-                                .on_click(cx.listener(|this, _, _, cx| this.count(cx)))
-                        }),
-                    )
+                    .children((self.previewable && !self.params.is_empty()).then(|| {
+                        Button::new("guard-preview")
+                            .ghost()
+                            .label(i18n::t("guard.preview"))
+                            .on_click(cx.listener(|this, _, _, cx| this.try_out(cx)))
+                    }))
                     .child(
                         Button::new("guard-cancel")
                             .outline()
@@ -119,7 +187,15 @@ impl Render for GuardForm {
                     .child(
                         Button::new("guard-run")
                             .primary()
-                            .label(i18n::t("query.run"))
+                            .label(match self.previewable {
+                                true => i18n::t("guard.apply"),
+                                false => i18n::t("query.run"),
+                            })
+                            // Nothing is applied that has not been seen.
+                            .disabled(
+                                self.previewable
+                                    && matches!(self.preview, Preview::Missing | Preview::Loading),
+                            )
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                     ),
             )
@@ -149,38 +225,55 @@ impl AppView {
             // Key names and documents are not SQL: only Redis's flush commands count.
             reasons.retain(|reason| *reason == "flush");
         }
-        let countable = !explain && driver.is_sql() && count_query(driver, &sql).is_some();
-        if names.is_empty() && reasons.is_empty() && !countable {
+        let previewable = !explain && driver.is_sql() && dry_run::plan(driver, &sql).is_some();
+        if names.is_empty() && reasons.is_empty() && !previewable {
             self.run_query(tab_id, sql, explain, cx);
             return;
         }
         let app = cx.weak_entity();
         let backend = self.backend.clone();
-        let form = cx.new(|cx| GuardForm {
-            app,
-            tab_id,
-            sql,
-            driver,
-            explain,
-            reasons,
-            params: names
+        let form = cx.new(|cx| {
+            let params: Vec<(String, Entity<InputState>)> = names
                 .into_iter()
                 .map(|name| (name, cx.new(|cx| InputState::new(window, cx))))
-                .collect(),
-            countable,
-            connection_id,
-            backend,
-            affected: None,
-        });
-        form.update(cx, |form, cx| {
-            if form.params.is_empty() && form.countable {
-                form.count(cx);
+                .collect();
+            let changes = params
+                .iter()
+                .map(|(_, input)| {
+                    cx.subscribe(input, |this: &mut GuardForm, _, event, cx| {
+                        if matches!(event, InputEvent::Change) {
+                            this.preview = Preview::Missing;
+                            cx.notify();
+                        }
+                    })
+                })
+                .collect();
+            let delegate = RowsDelegate::new(Vec::new(), Vec::new());
+            let grid = cx.new(|cx| TableState::new(delegate, window, cx));
+            let mut form = GuardForm {
+                app,
+                tab_id,
+                sql,
+                driver,
+                explain,
+                reasons,
+                params,
+                previewable,
+                connection_id,
+                backend,
+                preview: Preview::Missing,
+                grid,
+                _param_changes: changes,
+            };
+            if form.previewable && form.params.is_empty() {
+                form.try_out(cx);
             }
+            form
         });
         window.open_dialog(cx, move |dialog, _, _| {
             dialog
                 .title(i18n::t("guard.title"))
-                .width(px(460.))
+                .width(px(if previewable { 760. } else { 460. }))
                 .child(form.clone())
         });
     }

@@ -4,6 +4,8 @@ use crate::backend::redis_driver::{RedisSession, split_redis_commands, tokenize}
 use crate::backend::ssh_tunnel::{self, SshTunnel};
 use crate::backend::types::{SshTunnelSettings, TlsSettings};
 use crate::backend::vault;
+use crate::domain::dialect::string_literal;
+use crate::domain::dry_run::Plan;
 use crate::domain::query_guard::{page_query, transaction_after};
 use crate::domain::read_only;
 use mysql_async::prelude::Queryable;
@@ -196,6 +198,97 @@ impl Conn {
             self.in_transaction.store(open, Ordering::Relaxed);
         }
         result
+    }
+
+    /// Whether `sql` may be tried out and undone here.
+    pub fn check_dry_run(&self, sql: &str) -> Result<(), String> {
+        self.guard(sql)?;
+        self.require_no_transaction()
+    }
+
+    /// Runs the statement of `plan` in a transaction that is rolled back.
+    ///
+    /// PostgreSQL and MySQL clients are shared by every tab, so call this on a
+    /// session opened for it alone: see [`crate::backend::service::query_dry_run`].
+    pub async fn dry_run(&self, plan: &Plan) -> Result<DryRun, String> {
+        // PostgreSQL can show what an INSERT adds.
+        let statement = match &self.inner {
+            ConnKind::Postgres(_) if plan.insert && !has_returning(&plan.statement) => {
+                format!("{}\nRETURNING *", plan.statement)
+            }
+            _ => plan.statement.clone(),
+        };
+        match &self.inner {
+            ConnKind::Postgres(client) => {
+                client
+                    .batch_execute("BEGIN; SET LOCAL lock_timeout = '5s'")
+                    .await
+                    .map_err(driver_error)?;
+                let result = async {
+                    let before = match &plan.select {
+                        Some(select) => Some(run_pg(client, select).await?),
+                        None => None,
+                    };
+                    let done = run_pg(client, &statement).await?;
+                    Ok::<_, String>(DryRun::new(before, done))
+                }
+                .await;
+                client
+                    .batch_execute("ROLLBACK")
+                    .await
+                    .map_err(driver_error)?;
+                result
+            }
+            ConnKind::MySql(client) => {
+                let mut guard = client.lock().await;
+                let before = match &plan.select {
+                    Some(select) => Some(run_mysql_locked(&mut guard, select).await?),
+                    None => None,
+                };
+                // Only a transactional table gives the change back.
+                if !mysql_rolls_back(&mut guard, plan).await? {
+                    return Ok(DryRun {
+                        rows: before,
+                        affected: None,
+                    });
+                }
+                guard
+                    .query_drop("SET SESSION innodb_lock_wait_timeout = 5")
+                    .await
+                    .map_err(driver_error)?;
+                guard
+                    .query_drop("START TRANSACTION")
+                    .await
+                    .map_err(driver_error)?;
+                let done = run_mysql_locked(&mut guard, &statement).await;
+                guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
+                Ok(DryRun::new(before, done?))
+            }
+            ConnKind::DuckDb(conn) => {
+                let (conn, select) = (conn.clone(), plan.select.clone());
+                tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
+                    guard
+                        .execute_batch("BEGIN TRANSACTION")
+                        .map_err(driver_error)?;
+                    let result = (|| {
+                        let before = match &select {
+                            Some(select) => Some(run_duckdb(&guard, select)?),
+                            None => None,
+                        };
+                        let done = run_duckdb(&guard, &statement)?;
+                        Ok::<_, String>(DryRun::new(before, done))
+                    })();
+                    guard.execute_batch("ROLLBACK").map_err(driver_error)?;
+                    result
+                })
+                .await
+                .map_err(driver_error)?
+            }
+            ConnKind::Mongo(_) | ConnKind::Redis(_) => {
+                Err("A dry run needs a SQL connection".to_string())
+            }
+        }
     }
 
     /// [`Conn::run_query`] that keeps the result of every statement and loads
@@ -930,6 +1023,49 @@ pub struct StatementResult {
     pub statement: String,
     /// Whether the statement was cut at [`PAGE_ROWS`].
     pub more: bool,
+}
+
+/// What a dry run saw: the rows before the change (or the rows an `INSERT`
+/// would add), and how many rows the statement changed, if it was tried.
+pub struct DryRun {
+    pub rows: Option<QueryOutput>,
+    pub affected: Option<u64>,
+}
+
+impl DryRun {
+    fn new(before: Option<QueryOutput>, done: QueryOutput) -> DryRun {
+        let affected = Some(done.affected);
+        DryRun {
+            rows: before.or_else(|| (!done.fields.is_empty()).then_some(done)),
+            affected,
+        }
+    }
+}
+
+fn has_returning(statement: &str) -> bool {
+    crate::domain::query_guard::tokenize(statement)
+        .iter()
+        .any(|(_, text)| text.eq_ignore_ascii_case("returning"))
+}
+
+/// Whether the table `plan` changes is one whose changes can be rolled back.
+async fn mysql_rolls_back(conn: &mut mysql_async::Conn, plan: &Plan) -> Result<bool, String> {
+    let Some((schema, table)) = &plan.table else {
+        return Ok(false);
+    };
+    let schema = match schema {
+        Some(schema) => string_literal(Driver::MySql, schema),
+        None => "DATABASE()".to_string(),
+    };
+    let sql = format!(
+        "SELECT engine FROM information_schema.tables \
+         WHERE table_schema = {schema} AND table_name = {}",
+        string_literal(Driver::MySql, table)
+    );
+    let engine: Option<Option<String>> = conn.query_first(sql).await.map_err(driver_error)?;
+    Ok(engine
+        .flatten()
+        .is_some_and(|engine| engine.eq_ignore_ascii_case("InnoDB")))
 }
 
 async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutput, String> {

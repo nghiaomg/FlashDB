@@ -12,6 +12,7 @@ pub mod connection_url;
 pub mod data_diff;
 pub mod data_profile;
 pub mod dialect;
+pub mod dry_run;
 pub mod er_diagram;
 pub mod export;
 pub mod format;

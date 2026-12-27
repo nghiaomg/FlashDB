@@ -66,7 +66,7 @@ and run `flashdb`.
 | **Insight** | Charts, column profile, ER diagram, schema check, compare two schemas or row sets, server monitor |
 | **PostgreSQL** | Table and index forms, `ALTER TABLE`, grants, roles, `VACUUM` / `REINDEX`, impact analysis before a drop |
 | **MongoDB** | Documents, sampled schema, indexes (TTL, wildcard), validation rules, explain, aggregation builder |
-| **Safety** | Read-only connections, a row count before `UPDATE` / `DELETE`, passwords in the system keychain, backup and restore with checksums, activity log with masked passwords, SSH tunnels, TLS with client certificates |
+| **Safety** | Read-only connections, a dry run before `INSERT` / `UPDATE` / `DELETE`, passwords in the system keychain, backup and restore with checksums, activity log with masked passwords, SSH tunnels, TLS with client certificates |
 | **Comfort** | Tabs restored on restart, step-by-step connection test, command palette (`Ctrl/Cmd+K`), connections grouped by environment, light and dark, English and Vietnamese |
 
 ## Chat mode and what the model sees
@@ -177,6 +177,19 @@ docker run --rm -v "${PWD}:/work" -v flashdb-target:/cache/target `
 The image also contains mingw-w64 and the `x86_64-pc-windows-gnu` target, so
 the Windows code path can be type-checked from Linux with
 `cargo check --target x86_64-pc-windows-gnu`.
+
+## Dry run
+
+Running a single `INSERT`, `UPDATE` or `DELETE` first tries it in a transaction
+that is rolled back, and shows the rows it would change (`old → new`, the first
+100) and how many. Nothing is written until you press *Apply*.
+
+- Scripts with several statements are not previewed.
+- `UPDATE` and `DELETE` with joins or `LIMIT` show the count only.
+- MySQL tables that are not InnoDB cannot roll back, so they are never tried.
+- A trial run still takes locks briefly and can consume sequence numbers, and
+  whatever a trigger does outside the database is not undone.
+- The data can change between the preview and *Apply*.
 
 ## Read-only connections and transactions
 

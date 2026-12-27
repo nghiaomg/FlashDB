@@ -9,7 +9,9 @@ Safer work on real data, and fewer steps in daily use.
 - **Read-only connections**, on by default for *Production*.
 - **Transactions**: begin, commit and roll back from the editor, with a banner
   while one is open.
-- **Row count before `UPDATE` / `DELETE`**, for single-table statements.
+- **Dry run** before `INSERT` / `UPDATE` / `DELETE`: the statement is tried and
+  rolled back, the changed rows are shown as `old → new`, and nothing is written
+  until you press *Apply*.
 
 ## Daily work
 
