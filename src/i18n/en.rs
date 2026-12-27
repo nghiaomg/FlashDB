@@ -564,6 +564,22 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("connectionDialog.connect", "Connect"),
     ("connectionDialog.saveAnyway", "Save without connecting"),
+    ("start.localTitle", "Running on this computer"),
+    ("connectionDialog.useUrl", "Paste a connection URL"),
+    ("connectionDialog.useForm", "Fill in the fields"),
+    (
+        "connectionDialog.emptyMeans",
+        "A box left empty uses the grey value in it.",
+    ),
+    (
+        "connectionDialog.fromClipboard",
+        "Filled in from the connection URL you copied (server {host}).",
+    ),
+    ("connectionDialog.startEmpty", "Start empty"),
+    (
+        "connectionDialog.needsPassword",
+        "This server asks for a password. Type it and press Enter.",
+    ),
     ("connectionDialog.newTitle", "New connection"),
     ("connectionDialog.editTitle", "Edit connection"),
     (
@@ -584,8 +600,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("connectionDialog.clientKey", "Client key path"),
     ("connectionDialog.name", "Name"),
     ("connectionDialog.environment", "Environment"),
-    ("connectionDialog.formTab", "Form"),
-    ("connectionDialog.urlTab", "Connection URL"),
     ("connectionDialog.host", "Host"),
     ("connectionDialog.port", "Port"),
     ("connectionDialog.database", "Database"),

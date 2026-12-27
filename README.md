@@ -63,6 +63,20 @@ The builds carry no code-signing certificate. On Windows, SmartScreen may ask:
 *More info › Run anyway*. On macOS, the first start is refused: allow it under
 *System Settings › Privacy & Security › Open Anyway*.
 
+## First start
+
+With nothing set up yet, FlashDB shows one screen with the quick ways in:
+
+- **Servers running on this computer** (PostgreSQL, MySQL, MongoDB, Redis on
+  their usual ports) are one click. Only `localhost` is looked at. Connecting
+  asks for a password if the server wants one.
+- **Sample data:** a small shop in a DuckDB file, made on your computer.
+- **Your database:** pick its kind. A connection URL you have copied fills the
+  form, as does one pasted into the *Host* box. A box left empty uses the grey
+  value in it, and `Enter` connects.
+
+The language follows the computer's until you pick one.
+
 ## Updates
 
 At start, FlashDB asks GitHub whether a newer release has been published, and
@@ -269,8 +283,9 @@ Settings are stored as one pretty-printed JSON file:
 It holds `connections`, `activeConnectionId`, `snippets`, the chat
 conversations, and the `preferences` group (`theme`, `language`, `classicMode`,
 `llm`, `chatAutoRun`, `chatShareRows`, `queryHistory`, `deleteHistory`,
-`renameHistory`, `activityLog`, `session`, `noUpdateCheck`). This is the same location the Tauri build used,
+`renameHistory`, `activityLog`, `session`, `noUpdateCheck`, `languagePicked`). This is the same location the Tauri build used,
 so existing profiles are read unchanged.
+Opening the sample data puts `sample.duckdb` next to it.
 
 Database, SSH and key passwords and the API key are stored in the system
 keychain (Windows Credential Manager, macOS Keychain, Secret Service on Linux);
@@ -337,4 +352,6 @@ hand.
 
 ## License
 
-MIT
+MIT. The database logos in `assets/logos/` come from
+[Devicon](https://devicon.dev) (MIT); each is a trademark of its owner and only
+says which kind of database is meant.

@@ -10,6 +10,7 @@ use crate::features::query::chart_view::{ChartTarget, ChatCard, render_chart};
 use crate::features::settings::page::Section;
 use crate::i18n;
 use crate::ui;
+use crate::ui::logo::driver_logo;
 use crate::ui::markdown;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
@@ -123,6 +124,7 @@ impl AppView {
                     row.bg(selected)
                 })
                 .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
+                .child(driver_logo(profile.config.driver, px(16.), cx))
                 .child(
                     div()
                         .flex_1()

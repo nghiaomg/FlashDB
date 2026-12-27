@@ -561,6 +561,22 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("connectionDialog.connect", "Kết nối"),
     ("connectionDialog.saveAnyway", "Lưu mà chưa kết nối"),
+    ("start.localTitle", "Đang chạy trên máy này"),
+    ("connectionDialog.useUrl", "Dán chuỗi kết nối (URL)"),
+    ("connectionDialog.useForm", "Nhập từng ô"),
+    (
+        "connectionDialog.emptyMeans",
+        "Ô để trống sẽ dùng giá trị chữ mờ trong ô.",
+    ),
+    (
+        "connectionDialog.fromClipboard",
+        "Đã điền sẵn từ chuỗi kết nối bạn đã copy (máy chủ {host}).",
+    ),
+    ("connectionDialog.startEmpty", "Để trống"),
+    (
+        "connectionDialog.needsPassword",
+        "Máy chủ này cần mật khẩu. Nhập mật khẩu rồi nhấn Enter.",
+    ),
     ("connectionDialog.newTitle", "Kết nối mới"),
     ("connectionDialog.editTitle", "Sửa kết nối"),
     (
@@ -584,8 +600,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("connectionDialog.clientKey", "Đường dẫn khóa máy khách"),
     ("connectionDialog.name", "Tên"),
     ("connectionDialog.environment", "Môi trường"),
-    ("connectionDialog.formTab", "Biểu mẫu"),
-    ("connectionDialog.urlTab", "URL kết nối"),
     ("connectionDialog.host", "Máy chủ"),
     ("connectionDialog.port", "Cổng"),
     ("connectionDialog.database", "Cơ sở dữ liệu"),

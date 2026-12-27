@@ -5,8 +5,10 @@ use crate::app::{AppView, Mode, run_backend};
 use crate::core::engine::sample;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::profile::Profile;
+use crate::core::sql::dialect::driver_label;
 use crate::i18n;
 use crate::ui;
+use crate::ui::logo::{driver_card, driver_logo};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -19,6 +21,68 @@ impl AppView {
     /// Nothing is set up yet, so there is nothing for the other views to show.
     pub(crate) fn is_first_run(&self) -> bool {
         self.profiles.is_empty() && self.chat.history.is_empty() && self.tabs.is_empty()
+    }
+
+    /// Servers found running here, each a click away.
+    fn render_local_servers(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if self.local_servers.is_empty() {
+            return None;
+        }
+        let servers = self
+            .local_servers
+            .clone()
+            .into_iter()
+            .enumerate()
+            .map(|(index, driver)| {
+                let theme = cx.theme();
+                h_flex()
+                    .flex_1()
+                    .min_w(px(300.))
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .items_center()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(driver_logo(driver, px(28.), cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(driver_label(driver)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("localhost:{}", driver.default_port())),
+                            ),
+                    )
+                    .child(
+                        Button::new(("start-local", index))
+                            .primary()
+                            .small()
+                            .label(i18n::t("connectionDialog.connect"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.connect_local(driver, window, cx)
+                            })),
+                    )
+            })
+            .collect::<Vec<_>>();
+        Some(
+            v_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(i18n::t("start.localTitle")),
+                )
+                .child(h_flex().flex_wrap().gap_2().children(servers)),
+        )
     }
 
     pub(crate) fn render_start(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -61,16 +125,12 @@ impl AppView {
         .into_iter()
         .enumerate()
         .map(|(index, (driver, label))| {
-            Button::new(("start-kind", index))
-                .outline()
-                .flex_1()
-                .h(px(52.))
-                .label(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_new_connection(driver, false, window, cx)
-                }))
+            driver_card(("start-kind", index), driver, label, false, cx).on_click(cx.listener(
+                move |this, _, window, cx| this.open_new_connection(driver, false, window, cx),
+            ))
         })
         .collect::<Vec<_>>();
+        let local = self.render_local_servers(cx);
         let column = v_flex()
             .w_full()
             .max_w(px(720.))
@@ -95,6 +155,7 @@ impl AppView {
                             .child(i18n::t("start.subtitle")),
                     ),
             )
+            .children(local)
             .child(sample)
             .child(
                 v_flex()

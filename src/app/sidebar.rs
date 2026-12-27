@@ -8,6 +8,7 @@ use crate::core::model::profile::Environment;
 use crate::core::sql::dialect::driver_label;
 use crate::i18n;
 use crate::ui;
+use crate::ui::logo::driver_logo;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -198,6 +199,7 @@ impl AppView {
             .hover(|row| row.bg(cx.theme().muted))
             .when(is_active, |this| this.bg(cx.theme().secondary))
             .child(div().size(px(8.)).rounded_full().bg(accent).flex_shrink_0())
+            .child(driver_logo(profile.config.driver, px(18.), cx))
             .child(
                 v_flex()
                     .flex_1()

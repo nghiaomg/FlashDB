@@ -22,6 +22,7 @@ use crate::core::storage::store::Store;
 use crate::core::storage::vault::SystemVault;
 use crate::features::admin::diagnostics::DiagnosticsTab;
 use crate::features::chat::session as chat;
+use crate::features::connections::local;
 use crate::features::query::completion;
 use crate::features::query::query_tab::QueryTab;
 use crate::features::settings::page;
@@ -161,6 +162,8 @@ pub struct AppView {
     pub chat: chat::ChatState,
     pub backend: Arc<Backend>,
     pub profiles: Vec<Profile>,
+    /// Database servers found running on this computer.
+    pub local_servers: Vec<Driver>,
     pub connected: BTreeSet<String>,
     /// Connections with a transaction left open.
     pub transactions: BTreeSet<String>,
@@ -206,17 +209,31 @@ impl AppView {
         prefs::migrate_secrets(&store);
         // A newcomer gets the computer's language, until one is picked. Not in
         // `with_store`: the tests read the English texts.
-        if !prefs::flag(&store, LANGUAGE_PICKED) && prefs::connections(&store).is_empty() {
-            if let Some(locale) = sys_locale::get_locale() {
-                prefs::set_language(&store, Language::from_locale(&locale));
-            }
+        if !prefs::flag(&store, LANGUAGE_PICKED)
+            && prefs::connections(&store).is_empty()
+            && let Some(locale) = sys_locale::get_locale()
+        {
+            prefs::set_language(&store, Language::from_locale(&locale));
         }
         let mut view = Self::with_store(store, window, cx);
         // Not in `with_store`, which the tests use: they stay off the network.
         if view.checks_for_updates() {
             view.check_for_updates(false, cx);
         }
+        view.find_local_servers(cx);
         view
+    }
+
+    fn find_local_servers(&mut self, cx: &mut Context<Self>) {
+        run_backend(
+            cx,
+            self.backend.clone(),
+            |_| async { tokio::task::spawn_blocking(local::running).await },
+            |this, found, cx| {
+                this.local_servers = found.unwrap_or_default();
+                cx.notify();
+            },
+        );
     }
 
     /// Builds the window over a given settings file.
@@ -275,6 +292,7 @@ impl AppView {
             chat,
             backend,
             profiles,
+            local_servers: Vec::new(),
             connected: BTreeSet::new(),
             transactions: BTreeSet::new(),
             saved_session: Default::default(),
