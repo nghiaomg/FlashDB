@@ -1,14 +1,49 @@
+<div align="center">
+
+<img src="assets/icons/icon.png" width="96" alt="FlashDB logo">
+
 # FlashDB
 
-A minimal multi-engine database GUI client. It connects to **PostgreSQL**,
-**MySQL/MariaDB**, **DuckDB** (a file or `:memory:`), **MongoDB** and **Redis**
-from one interface.
+**One small, fast desktop client for PostgreSQL, MySQL, DuckDB, MongoDB and Redis.**<br>
+Ask in plain words, or write the query yourself. Pure Rust, GPU-rendered, no web view.
 
-FlashDB is written entirely in Rust. The interface is built with
-[GPUI](https://www.gpui.rs/) (the GPU-accelerated UI framework from Zed) and the
-[GPUI Component](https://github.com/longbridge/gpui-component) widget set, pulled
-in through the `gpui-kit` facade crate. There is no Node.js, web view, or
-Tauri runtime.
+[![Release](https://img.shields.io/github/v/release/nghiaomg/FlashDB?style=flat-square&color=111)](https://github.com/nghiaomg/FlashDB/releases/latest)
+[![CI](https://img.shields.io/github/actions/workflow/status/nghiaomg/FlashDB/ci.yml?style=flat-square&label=CI)](https://github.com/nghiaomg/FlashDB/actions/workflows/ci.yml)
+![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-555?style=flat-square)
+![Rust](https://img.shields.io/badge/Rust-2024-b7410e?style=flat-square&logo=rust&logoColor=white)
+![License](https://img.shields.io/badge/license-MIT-3da639?style=flat-square)
+
+[**Download**](https://github.com/nghiaomg/FlashDB/releases/latest) ·
+[Features](#features) ·
+[Privacy of the AI agent](#chat-mode-and-what-the-model-sees) ·
+[Build from source](#build-from-source)
+
+<img src="docs/screenshots/chat.png" width="900" alt="Chat mode: a question, the SQL the model proposed, and the result">
+
+</div>
+
+---
+
+## Why FlashDB
+
+- **One window for five engines.** Relational, document and key-value stores
+  share the same explorer, tabs and grids.
+- **AI that waits for you.** The model proposes SQL; you run or decline it.
+- **Careful with your data.** Edits are previewed, backups carry checksums, and
+  passwords are masked in the activity log.
+- **Native.** Rust and [GPUI](https://www.gpui.rs/), the UI framework from Zed:
+  no Node.js, no web view.
+
+## A quick look
+
+| Browse and edit tables | Chart a result |
+| :---: | :---: |
+| <img src="docs/screenshots/table.png" alt="Table browser in the dark theme"> | <img src="docs/screenshots/chart.png" alt="Query editor with a bar chart of the result"> |
+
+<div align="center">
+<img src="docs/screenshots/er.png" width="700" alt="ER diagram drawn from the foreign keys">
+<br><sub>ER diagram, drawn from the database's own foreign keys. All screenshots use demo data.</sub>
+</div>
 
 ## Install
 
@@ -22,14 +57,23 @@ and run `flashdb`.
 | Linux x64 | `flashdb-linux-x64.tar.gz` | Built on Ubuntu 22.04. Needs a Vulkan driver and the usual X11 or Wayland libraries. |
 | macOS (Apple silicon) | `flashdb-macos-arm64.tar.gz` | A plain executable, not signed or notarised. Run `xattr -d com.apple.quarantine flashdb` once, then `./flashdb`. |
 
----
+## Features
 
-## Two modes
+| | |
+| --- | --- |
+| **Query** | SQL editor with formatting and `EXPLAIN`, visual query builder, filter builder, history, snippets in folders |
+| **Data** | Paged grids, inline editing with a SQL preview, CSV / JSON / XLSX import and export, sensitive-data masking |
+| **Insight** | Charts, column profile, ER diagram, schema check, compare two schemas or row sets, server monitor |
+| **PostgreSQL** | Table and index forms, `ALTER TABLE`, grants, roles, `VACUUM` / `REINDEX`, impact analysis before a drop |
+| **MongoDB** | Documents, sampled schema, indexes (TTL, wildcard), validation rules, explain, aggregation builder |
+| **Safety** | Backup and restore with checksums, activity log with masked passwords, SSH tunnels, TLS with client certificates |
+| **Comfort** | Command palette (`Ctrl/Cmd+K`), connections grouped by environment, light and dark, English and Vietnamese |
 
-**Chat** (the default): ask in plain words. The model proposes SQL as cards you
-run or decline, and the results appear in the conversation. Set it up under
+## Chat mode and what the model sees
+
+Chat is the default mode, for SQL connections. Set it up under
 *Settings › AI Agent* with an Anthropic key, or any OpenAI-compatible server
-(OpenAI, OpenRouter, Ollama, …). SQL connections only.
+(OpenAI, OpenRouter, Ollama, …).
 
 - Table and column names are sent to the model. Result rows are not, unless you
   turn on *AI sees results*.
@@ -42,56 +86,6 @@ run or decline, and the results appear in the conversation. Set it up under
   function that already exists, so connect the chat with a database login that
   has only the rights it needs.
 - The API key and the conversations are saved in the settings file in plain text.
-
-**Classic**: the explorer, query tabs and table grids described below.
-
-## Features
-
-- **Connection profiles** grouped by environment (prod, staging, dev, local,
-  custom) with an accent colour per group. Profiles can be created from fields
-  or from a connection URL (`postgres://`, `mysql://`, `mariadb://`,
-  `mongodb://`, `mongodb+srv://`, `redis://`, `rediss://`, `duckdb://`).
-- **Schema explorer**: databases, schemas, and tables are loaded lazily when
-  you expand them.
-- **Query editor** with SQL formatting, run, and EXPLAIN. Results appear in a
-  data grid. Each run is recorded in query history.
-- **Table browser**: paged rows (100 per page), a quick text filter across
-  columns, and CSV or JSON export.
-- **Inline cell editing** for tables with a primary key. Double-click a cell,
-  type, and press Enter. Changes are staged, shown in a SQL preview, and then
-  applied in one transaction. Primary-key columns are read-only.
-- **Snippets**: save a query as a named snippet, organise it into folders, and
-  reopen it from the sidebar.
-- **Localisation**: English and Vietnamese, switchable at runtime.
-- **Light and dark themes.**
-- **Query builder**, filter builder, result charts and CSV/JSON/XLSX import and
-  export.
-- **Sensitive-data masking** in table grids.
-- **SSH tunnels** and TLS, including client certificates.
-- **Activity log** of what was run, with passwords masked; filter, search and
-  export it. Statements that spell out a password are kept out of the query
-  history.
-- Settings persist as JSON in the platform config directory.
-
-### Tools (Ctrl/Cmd+K)
-
-- **Server monitor** for PostgreSQL, MySQL and Redis sessions.
-- **ER diagram** and **schema check**, using the database's own foreign keys.
-- **Compare** two schemas or row sets and run the generated SQL.
-- **Backup and restore**: SQL databases as scripts (and
-  `pg_dump`/`pg_restore`), MongoDB and Redis as JSON files. Each file carries a
-  checksum that is verified before a restore.
-- **Profile** a result's columns and time a read-only query.
-- **PostgreSQL administration**: table and index forms, `ALTER TABLE`, grants,
-  roles, `VACUUM`/`REINDEX`, and *impact analysis* of what depends on a table or
-  column before it is dropped.
-- **MongoDB tools**: documents, sampled schema, indexes (including TTL and
-  wildcard), validation rules, explain and an aggregation builder.
-
-Some features of the last Tauri build are not ported yet, among them JSON
-backups of SQL databases and copying tables between two kinds of database.
-
----
 
 ## Supported engines
 
@@ -107,9 +101,10 @@ Every engine is reached through one `Conn` enum in
 `src/backend/drivers.rs`, so the UI never branches on driver specifics beyond
 the dialect helpers in `src/domain/dialect.rs`.
 
----
+## Under the hood
 
-## Project layout
+<details>
+<summary><b>Project layout</b></summary>
 
 ```
 src/
@@ -138,9 +133,9 @@ assets/icons/          Application icons
 Dockerfile             Linux build and test environment
 ```
 
----
+</details>
 
-## Getting started
+## Build from source
 
 ### Prerequisites
 
@@ -166,8 +161,9 @@ Some tests need database servers and are skipped by default. Set
 `FLASHDB_TEST_PG` (user `postgres`, password `test`, database `shop`) and
 `FLASHDB_TEST_MYSQL` (user `flash`, password `test`, database `shop`) to their
 hosts, `FLASHDB_TEST_MONGO` and `FLASHDB_TEST_REDIS` to servers without
-authentication (their test databases are emptied), and add `-- --include-ignored`. `.github/workflows/ci.yml` does this on
-Linux, and runs the other tests on Windows and macOS.
+authentication (their test databases are emptied), and add
+`-- --include-ignored`. `.github/workflows/ci.yml` does this on Linux, and runs
+the other tests on Windows and macOS.
 
 ### Docker (Linux build and tests)
 
@@ -181,8 +177,6 @@ The image also contains mingw-w64 and the `x86_64-pc-windows-gnu` target, so
 the Windows code path can be type-checked from Linux with
 `cargo check --target x86_64-pc-windows-gnu`.
 
----
-
 ## Persisted data
 
 Settings are stored as one pretty-printed JSON file:
@@ -191,14 +185,13 @@ Settings are stored as one pretty-printed JSON file:
 - macOS: `~/Library/Application Support/dev.flashdb.app/flashdb.json`
 - Linux: `~/.config/dev.flashdb.app/flashdb.json`
 
-It holds `connections`, `activeConnectionId`, `snippets`, and the `preferences`
-group (`queryHistory`, `deleteHistory`, `renameHistory`, `theme`, `language`,
-`sidebarWidth`, `sidebarHeight`, `activityLog`). This is the same location the Tauri build
-used, so existing profiles are read unchanged.
+It holds `connections`, `activeConnectionId`, `snippets`, the chat
+conversations, and the `preferences` group (`theme`, `language`, `classicMode`,
+`llm`, `chatAutoRun`, `chatShareRows`, `queryHistory`, `deleteHistory`,
+`renameHistory`, `activityLog`). This is the same location the Tauri build used,
+so existing profiles are read unchanged.
 
 Passwords are stored in this file in plain text, as they were before.
-
----
 
 ## Localisation
 
@@ -206,8 +199,6 @@ The language is a persisted preference (`preferences.language`) and can be
 switched at runtime. Catalogs live in `src/i18n/en.rs` and `src/i18n/vi.rs`.
 Every key must exist in both, and the unit tests in `src/i18n/mod.rs` enforce
 that. See [docs/i18n.md](docs/i18n.md).
-
----
 
 ## Releases
 
@@ -217,16 +208,12 @@ notes in [docs/release-notes.md](docs/release-notes.md). Run by hand
 (*workflow_dispatch*), it only builds and keeps the archives as workflow
 artifacts.
 
----
+## Good to know
 
-## Changes from the Tauri version
-
-- The Svelte frontend and the Node-based tooling (`dev/`, `scripts/`,
-  `npm run i18n:check`) are removed. Their checks are replaced by Rust unit tests.
-- SQL formatting uses `sqlformat`, which produces slightly different output
-  from `sql-formatter`. Formatting is still deterministic.
-- The browser-based dev mock is gone. The app runs as a native window.
-- The version shown under *Settings › About* is the one in `Cargo.toml`.
+- Passwords of saved connections are stored in the settings file in plain text.
+- Release builds are not signed, and there are no installers yet.
+- Some features of the earlier Tauri app are not ported yet, among them JSON
+  backups of SQL databases and copying tables between two kinds of database.
 
 ## License
 

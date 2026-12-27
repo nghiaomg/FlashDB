@@ -2,9 +2,10 @@
 //! conversation and its composer in a centred column.
 
 use super::settings::Section;
-use super::{AppView, parse_hex_color};
+use super::{AppView, parse_hex_color, ui};
 use crate::domain::chat::{Item, Query, State};
 use crate::i18n;
+use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
@@ -128,6 +129,19 @@ impl AppView {
                     this.choose_chat_connection(id.clone(), window, cx)
                 }))
         });
+        let action_row = |id: &'static str, icon: IconName, label: &str| {
+            h_flex()
+                .id(id)
+                .flex_shrink_0()
+                .h(px(30.))
+                .px_2()
+                .gap_2()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(move |row| row.bg(selected))
+                .child(ui::icon(icon))
+                .child(i18n::t(label))
+        };
         v_flex()
             .w(px(248.))
             .h_full()
@@ -161,22 +175,18 @@ impl AppView {
                     .children(connections),
             )
             .child(
-                Button::new("chat-add-connection")
-                    .ghost()
-                    .small()
-                    .label(i18n::t("chat.addConnection"))
-                    .on_click(cx.listener(|this, _, window, cx| {
+                action_row("chat-add-connection", IconName::Plus, "chat.addConnection").on_click(
+                    cx.listener(|this, _, window, cx| {
                         this.open_connection_dialog(None, window, cx)
-                    })),
+                    }),
+                ),
             )
             .child(
-                Button::new("chat-settings")
-                    .ghost()
-                    .small()
-                    .label(i18n::t("chat.settings"))
-                    .on_click(cx.listener(|this, _, window, cx| {
+                action_row("chat-settings", IconName::Settings, "chat.settings").on_click(
+                    cx.listener(|this, _, window, cx| {
                         this.open_settings(Section::Agent, window, cx)
-                    })),
+                    }),
+                ),
             )
     }
 
