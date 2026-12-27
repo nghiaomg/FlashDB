@@ -66,15 +66,15 @@ fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
-/// Runs `then` once this process is gone. `$0` is `path` in the script.
-fn after_exit(then: &str, path: &Path) -> Result<(), String> {
+/// Runs `then` once process `pid` is gone. `$0` is `path` in the script.
+fn after_exit(pid: u32, then: &str, path: &Path) -> Result<(), String> {
     Command::new("sh")
         .arg("-c")
         .arg(format!(
             "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; {then}"
         ))
         .arg(path)
-        .arg(std::process::id().to_string())
+        .arg(pid.to_string())
         .spawn()
         .map(drop)
         .map_err(|error| error.to_string())
@@ -144,11 +144,11 @@ pub fn install(kind: &InstallKind, file: &Path) -> Result<(), String> {
             .map_err(|error| error.to_string()),
         InstallKind::MacApp(bundle) => {
             replace_bundle(file, bundle)?;
-            after_exit("open -n \"$0\"", bundle)
+            after_exit(std::process::id(), "open -n \"$0\"", bundle)
         }
         InstallKind::AppImage(target) => {
             replace_file(file, target)?;
-            after_exit("exec \"$0\"", target)
+            after_exit(std::process::id(), "exec \"$0\"", target)
         }
         InstallKind::Manual => Err("this copy is updated by hand".to_string()),
     }
@@ -215,6 +215,28 @@ mod tests {
         let mode = std::fs::metadata(&old).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o755);
         assert!(!directory.join("FlashDB.AppImage.new").exists());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn the_new_version_starts_only_after_the_old_one_is_gone() {
+        let directory = std::env::temp_dir().join(format!("flashdb-again-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let (script, started) = (directory.join("new.sh"), directory.join("started"));
+        let _ = std::fs::remove_file(&started);
+        std::fs::write(&script, format!("touch '{}'\n", started.display())).unwrap();
+        let mut old = Command::new("sleep").arg("1").spawn().unwrap();
+        after_exit(old.id(), "exec sh \"$0\"", &script).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(!started.exists(), "started while the old one still ran");
+        old.wait().unwrap();
+        for _ in 0..50 {
+            if started.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(started.exists());
         let _ = std::fs::remove_dir_all(&directory);
     }
 }
