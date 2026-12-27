@@ -77,7 +77,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.defaultUrl", "Empty means {url}"),
     (
         "chat.plainHttp",
-        "The key would cross the network unencrypted. Use https.",
+        "The API key is not sent over unencrypted HTTP. Use https, or a server on this computer.",
     ),
     (
         "chat.privacy",
@@ -126,6 +126,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "settings.fileNote",
         "Connection passwords, the API key and conversations are stored here in plain text.",
+    ),
+    (
+        "settings.fileNoteKeychain",
+        "Passwords and API keys are kept in the system keychain. Conversations are stored here in plain text.",
+    ),
+    (
+        "chat.privacyKeychain",
+        "Table and column names are sent to this server with your messages. The key is kept in the system keychain.",
+    ),
+    (
+        "messages.keychainUnreadable",
+        "The password could not be read from the system keychain.",
     ),
     ("settings.shortcutNew", "New conversation or query tab"),
     ("settings.shortcutRun", "Run the query (Classic)"),
@@ -345,6 +357,74 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("impact.kind.trigger", "Trigger"),
     ("impact.kind.index", "Index"),
     ("backup.jsonHint", "A JSON file made by this app."),
+    ("messages.readOnlyRefused", "This connection is read-only."),
+    ("transaction.begin", "Begin transaction"),
+    ("transaction.commit", "Commit"),
+    ("transaction.rollback", "Rollback"),
+    (
+        "transaction.open",
+        "A transaction is open on this connection, for all of its tabs. Nothing is saved until you commit.",
+    ),
+    (
+        "messages.openTransaction",
+        "Commit or roll back the open transaction first.",
+    ),
+    ("result.set", "Result {n}"),
+    (
+        "result.partial",
+        "Showing the first {count} rows. Export and charts use only what is loaded.",
+    ),
+    ("result.loadMore", "Load more"),
+    ("data.openReference", "Open the referenced row"),
+    ("diagnose.dns", "Name lookup"),
+    ("diagnose.tcp", "Reach the port"),
+    ("diagnose.login", "Sign in"),
+    ("diagnose.query", "Query latency"),
+    (
+        "diagnose.hint.tls",
+        "Check the SSL mode and the certificate files.",
+    ),
+    (
+        "diagnose.hint.auth",
+        "Check the user name and password, and that this user may connect from your address.",
+    ),
+    ("diagnose.hint.database", "Check the database name."),
+    (
+        "diagnose.hint.refused",
+        "Nothing is listening there. Check the port and that the server is running.",
+    ),
+    (
+        "diagnose.hint.timeout",
+        "No answer. Check the firewall, the VPN or the SSH tunnel.",
+    ),
+    (
+        "diagnose.hint.host",
+        "The host name did not resolve. Check its spelling.",
+    ),
+    ("guard.trying", "Trying the statement, then undoing it…"),
+    (
+        "guard.affected",
+        "Rows that will be affected: {count}. Nothing has been written yet.",
+    ),
+    ("guard.firstRows", "The first {count} rows are shown."),
+    (
+        "guard.notTried",
+        "The statement was not tried: this table or form of statement cannot be undone safely. Nothing has been written.",
+    ),
+    (
+        "guard.inTransaction",
+        "No preview while a transaction is open. Run it, check, then commit or roll back.",
+    ),
+    ("guard.preview", "Preview"),
+    (
+        "guard.irreversible",
+        "Not tried: the statement calls a function whose effect cannot be undone. Nothing has been written.",
+    ),
+    (
+        "guard.sideEffects",
+        "A trial run does not give back the sequence numbers it took, nor undo what a trigger does outside the database.",
+    ),
+    ("guard.apply", "Apply"),
     ("classic.export", "Export"),
     (
         "classic.runHint",
@@ -394,6 +474,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("connectionDialog.newTitle", "New connection"),
     ("connectionDialog.editTitle", "Edit connection"),
+    (
+        "connectionDialog.readOnly",
+        "Read-only: refuse every statement that writes",
+    ),
+    ("statusbar.readOnly", "Read-only"),
     ("connectionDialog.sshTunnel", "SSH tunnel"),
     ("connectionDialog.sshKey", "Private key"),
     ("connectionDialog.sshKeyPath", "Private key path"),

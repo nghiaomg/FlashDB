@@ -6,6 +6,7 @@
 //! exists in the database; a login with few rights is what closes that.
 
 use crate::backend::db::{ConnectionConfig, Driver, redact_credentials, split_sql_statements};
+use crate::domain::query_guard::{Kind, tokenize};
 use serde_json::{Map, Value};
 
 pub const HIDDEN: &str = "[hidden]";
@@ -95,7 +96,10 @@ pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
     let lower = sql.to_ascii_lowercase();
     let all = words(&lower);
     // Spellings that hide a name from the check, or run text built at runtime.
-    let hidden = lower.contains("u&\"") || lower.contains("u&'") || lower.contains("/*!");
+    let hidden = lower.contains("u&\"")
+        || lower.contains("u&'")
+        || lower.contains("/*!")
+        || lower.contains("/*m!");
     let named = all.iter().any(|word| NAMES.contains(word))
         || lower.contains("flashdb.json")
         || ["mysql.", "`mysql`", "\"mysql\"", "sys.", "`sys`"]
@@ -120,11 +124,17 @@ pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
         || files
         || split_sql_statements(driver, &lower)
             .iter()
-            .any(forbidden_kind)
+            .any(|statement| forbidden_kind(driver, statement))
 }
 
-fn forbidden_kind(statement: &String) -> bool {
-    let all = words(statement);
+fn forbidden_kind(driver: Driver, statement: &str) -> bool {
+    // A comment in front must not hide what kind of statement this is.
+    let code: String = tokenize(driver, statement)
+        .into_iter()
+        .filter(|(kind, _)| *kind != Kind::Comment)
+        .map(|(_, text)| text)
+        .collect();
+    let all = words(&code);
     let first = all.first().copied().unwrap_or("");
     let second = all.get(1).copied().unwrap_or("");
     let account = |word: &&str| matches!(*word, "user" | "role" | "password" | "identified");
@@ -435,5 +445,28 @@ mod tests {
         );
         assert!(!sent.contains("shop_admin"), "{sent}");
         assert!(!sent.contains("s3cret"), "{sent}");
+    }
+}
+
+#[cfg(test)]
+mod comment_tests {
+    use super::reaches_credentials;
+    use crate::backend::db::Driver;
+
+    #[test]
+    fn a_comment_does_not_hide_what_a_statement_does() {
+        for sql in [
+            "/* x */ COPY (SELECT 1) TO '/tmp/a'",
+            "-- x\nDO $$ BEGIN END $$",
+            "/*x*/ CALL p()",
+            "SELECT 1; /* a /* b */ */ PREPARE q AS SELECT 1",
+        ] {
+            assert!(reaches_credentials(Driver::Postgres, sql), "{sql}");
+        }
+        assert!(reaches_credentials(Driver::MySql, "# x\nCALL p()"));
+        assert!(!reaches_credentials(
+            Driver::Postgres,
+            "/* note */ SELECT 1"
+        ));
     }
 }

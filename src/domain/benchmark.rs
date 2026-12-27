@@ -4,6 +4,7 @@
 use crate::backend::db::{Driver, split_sql_statements};
 use crate::domain::data_profile::percentile;
 use crate::domain::query_guard::{Kind, tokenize};
+use crate::domain::read_only::sql_allowed;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Summary {
@@ -45,23 +46,19 @@ pub fn delta(baseline: &Summary, candidate: &Summary) -> f64 {
 
 /// A benchmark runs its script many times, so only reading is allowed.
 pub fn is_read_only(driver: Driver, sql: &str) -> bool {
-    const WRITES: [&str; 14] = [
-        "insert", "update", "delete", "merge", "drop", "create", "alter", "truncate", "grant",
-        "revoke", "call", "copy", "into", "nextval",
-    ];
     let statements = split_sql_statements(driver, sql);
     !statements.is_empty()
         && statements.iter().all(|statement| {
-            let words: Vec<String> = tokenize(statement)
-                .iter()
-                .filter(|(kind, _)| *kind == Kind::Word)
-                .map(|(_, text)| text.to_ascii_lowercase())
-                .collect();
+            let first = tokenize(driver, statement)
+                .into_iter()
+                .find(|(kind, _)| *kind == Kind::Word)
+                .map(|(_, text)| text.to_ascii_lowercase());
             matches!(
-                words.first().map(String::as_str),
+                first.as_deref(),
                 Some("select" | "with" | "show" | "values" | "table")
-            ) && !words.iter().any(|word| WRITES.contains(&word.as_str()))
+            )
         })
+        && sql_allowed(driver, sql)
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 //! `.xlsx` workbook. Port of `dataImport.ts` and the reading half of
 //! `xlsxBridge.ts`.
 
+use crate::domain::export::unguard_formula;
 use calamine::{Data, Reader, Xlsx};
 use serde_json::Value;
 use std::io::Cursor;
@@ -97,6 +98,13 @@ pub fn parse_delimited(text: &str, delimiter: char) -> CsvData {
             cell.trim().to_string()
         });
         end_record(&mut record, record_quoted);
+    }
+    for cell in records.iter_mut().flatten() {
+        if let Some(rest) = cell.strip_prefix('\'')
+            && unguard_formula(cell) == rest
+        {
+            cell.remove(0);
+        }
     }
     let mut records = records.into_iter();
     let headers = records.next().unwrap_or_default();

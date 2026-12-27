@@ -33,6 +33,7 @@ mod query_tab;
 mod rename;
 mod schema_tools;
 mod server_monitor;
+mod session;
 mod settings;
 mod sidebar;
 mod snippets;
@@ -45,6 +46,7 @@ use crate::backend::db::Driver;
 use crate::backend::prefs;
 use crate::backend::service::{self, Backend};
 use crate::backend::store::Store;
+use crate::backend::vault::SystemVault;
 use crate::domain::profile::Profile;
 use crate::domain::workspace::{ColorScheme, Snippet};
 use crate::i18n::{self, Language};
@@ -180,6 +182,13 @@ pub struct AppView {
     pub backend: Arc<Backend>,
     pub profiles: Vec<Profile>,
     pub connected: BTreeSet<String>,
+    /// Connections with a transaction left open.
+    pub transactions: BTreeSet<String>,
+    /// The session as the file has it, and whether a save is on its way.
+    saved_session: crate::domain::session::SavedSession,
+    session_pending: bool,
+    /// The connection of the last run, while it is being opened again.
+    reconnecting: Option<String>,
     pub active_connection: Option<String>,
     pub scheme: ColorScheme,
     pub language: Language,
@@ -205,6 +214,11 @@ impl AppView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = Store::open(settings_path())
             .unwrap_or_else(|error| panic!("cannot open the settings file: {error}"));
+        let store = match SystemVault::open() {
+            Some(vault) => store.with_vault(Box::new(vault)),
+            None => store,
+        };
+        prefs::migrate_secrets(&store);
         Self::with_store(store, window, cx)
     }
 
@@ -251,13 +265,23 @@ impl AppView {
             window.focus(&this.focus, cx);
         });
 
-        Self {
+        // What changed since the last timed save.
+        let quit = cx.on_app_quit(|this, cx| {
+            this.save_session(cx);
+            async {}
+        });
+
+        let mut view = Self {
             mode,
             settings: None,
             chat,
             backend,
             profiles,
             connected: BTreeSet::new(),
+            transactions: BTreeSet::new(),
+            saved_session: Default::default(),
+            session_pending: false,
+            reconnecting: None,
             active_connection: None,
             scheme,
             language,
@@ -273,8 +297,10 @@ impl AppView {
             snippet_search,
             closed_folders: Default::default(),
             focus,
-            _subscriptions: vec![filter_events, search_events, focus_lost, chat_events],
-        }
+            _subscriptions: vec![filter_events, search_events, focus_lost, chat_events, quit],
+        };
+        view.restore_session(window, cx);
+        view
     }
 
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -325,6 +351,14 @@ impl AppView {
             .iter()
             .position(|item| item.config.id == profile.config.id)
         {
+            // The session was opened with the old setting: drop it.
+            Some(index)
+                if self.profiles[index].is_read_only() != profile.is_read_only()
+                    && self.connected.contains(&profile.config.id) =>
+            {
+                self.disconnect(profile.config.id.clone(), cx);
+                self.profiles[index] = profile;
+            }
             Some(index) => self.profiles[index] = profile,
             None => self.profiles.push(profile),
         }
@@ -357,14 +391,19 @@ impl AppView {
             self.backend.clone(),
             move |backend| async move { service::connection_connect(&backend, &target).await },
             move |this, reply, cx| {
+                if this.reconnecting.as_ref() == Some(&id) {
+                    this.reconnecting = None;
+                }
                 if reply["ok"].as_bool() == Some(true) {
                     this.connected.insert(id.clone());
+                    this.load_tables_of(&id, cx);
                     this.active_connection = Some(id.clone());
                     this.follow_active_connection(cx);
                     // Without the build notes some servers append.
                     let version = reply["serverVersion"].as_str().unwrap_or("");
                     let version = version.split(" (").next().unwrap_or("").to_string();
-                    this.set_status(format!("{name} · {version}"));
+                    let latency = reply["latencyMs"].as_u64().unwrap_or(0);
+                    this.set_status(format!("{name} · {version} · {latency} ms"));
                     this.reload_schema_cache(&id, cx);
                     // The start page lists the tables.
                     this.schema_cache(&id, cx);
@@ -389,6 +428,7 @@ impl AppView {
             move |backend| async move { service::connection_disconnect(&backend, &target).await },
             move |this, _, cx| {
                 this.connected.remove(&id);
+                this.transactions.remove(&id);
                 if this.active_connection.as_deref() == Some(id.as_str()) {
                     this.active_connection = None;
                     this.explorer = Explorer::default();
@@ -504,6 +544,12 @@ impl AppView {
             editor.set_selected_range(end..end, cx);
             editor.focus(window, cx);
         });
+        cx.subscribe(&body.editor, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.touch_session(cx);
+            }
+        })
+        .detach();
         self.tabs.push(Tab {
             id,
             title: title.into(),
@@ -540,6 +586,22 @@ impl AppView {
             cx.notify();
             return;
         }
+        self.add_table_tab(connection_id, schema, table, window, cx);
+        if let Some(id) = self.active_tab {
+            self.load_table(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// A tab for a table, with nothing loaded into it yet.
+    pub(super) fn add_table_tab(
+        &mut self,
+        connection_id: String,
+        schema: String,
+        table: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_id();
         let driver = self.table_driver(&connection_id);
         let body = TableTab::new(id, connection_id, schema, table.clone(), driver, window, cx);
@@ -549,8 +611,6 @@ impl AppView {
             body: TabBody::Table(body),
         });
         self.active_tab = Some(id);
-        self.load_table(id, cx);
-        cx.notify();
     }
 
     /// Writes text to a file the user picks in the native save dialog.
@@ -736,7 +796,13 @@ impl AppView {
             Some(index) => {
                 let id = self.tabs[index].id;
                 match &self.tabs[index].body {
-                    TabBody::Query(query) => query.render(id, cx).into_any_element(),
+                    TabBody::Query(query) => {
+                        let read_only = self
+                            .profile(&query.connection_id)
+                            .is_some_and(|profile| profile.is_read_only());
+                        let open = self.transactions.contains(&query.connection_id);
+                        query.render(id, open, read_only, cx).into_any_element()
+                    }
                     TabBody::Table(table) => table.render(id, cx).into_any_element(),
                     TabBody::Diagnostics(diag) => {
                         let is_postgres = diag.connection_id.as_deref().is_some_and(|connection| {
@@ -770,7 +836,10 @@ impl AppView {
         else {
             return disconnected;
         };
-        let label = format!("{} · {}", profile.config.name, profile.env_name());
+        let mut label = format!("{} · {}", profile.config.name, profile.env_name());
+        if profile.is_read_only() {
+            label = format!("{label} · {}", i18n::t("statusbar.readOnly"));
+        }
         if self.connected.contains(&profile.config.id) {
             label
         } else {
@@ -803,6 +872,8 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Opening, closing and picking a tab all redraw the window.
+        self.touch_session(cx);
         v_flex()
             .key_context("FlashDB")
             .track_focus(&self.focus)

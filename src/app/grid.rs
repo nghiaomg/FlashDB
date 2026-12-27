@@ -6,6 +6,7 @@
 
 use super::AppView;
 use super::ui;
+use crate::backend::snapshot::ForeignKey;
 use crate::domain::format::display_text;
 use crate::domain::masking;
 use crate::domain::pg_types;
@@ -18,6 +19,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Map, Value};
+use std::collections::{HashMap, HashSet};
 
 /// One result column: its name and PostgreSQL type OID (0 when unknown).
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +62,10 @@ pub struct RowsDelegate {
     pub edits: Vec<PendingCellEdit>,
     /// Sort the tab's rows are loaded with; `None` keeps the database order.
     pub sort: Option<SortOrder>,
+    /// Columns that are foreign keys, by name.
+    pub references: HashMap<String, ForeignKey>,
+    /// Columns, in lower case, whose `old → new` cells stand out.
+    pub highlighted: HashSet<String>,
     /// Set for table tabs only.
     pub link: Option<TableLink>,
     /// Hide the values of columns that hold personal data.
@@ -367,6 +373,12 @@ impl TableDelegate for RowsDelegate {
             })
             .when(numeric && !null, |this| this.font_family(ui::MONO))
             .when(staged, |this| this.bg(cx.theme().secondary))
+            .when(
+                self.highlighted
+                    .contains(&self.fields[col_ix].name.to_lowercase())
+                    && value.as_str().is_some_and(|text| text.contains(" → ")),
+                |this| this.bg(cx.theme().warning.opacity(0.2)),
+            )
             .child(match hidden {
                 _ if null => "NULL".to_string(),
                 Some(category) => masking::mask(&value, category),
@@ -376,11 +388,18 @@ impl TableDelegate for RowsDelegate {
         if hidden.is_some() {
             return cell.into_any_element();
         }
+        let follow = self
+            .references
+            .contains_key(&self.fields[col_ix].name)
+            .then(|| self.link.clone())
+            .flatten()
+            .filter(|_| !null);
         // Double-click edits where editing is possible, and otherwise (or
         // with Shift) opens the whole value.
         let editable = self.editable() && !self.is_primary_key(col_ix);
         let column = self.fields[col_ix].name.clone();
-        cell.id(SharedString::from(format!("cell-{row_ix}-{col_ix}")))
+        let cell = cell
+            .id(SharedString::from(format!("cell-{row_ix}-{col_ix}")))
             .on_click(cx.listener(move |table, event: &ClickEvent, window, cx| {
                 if event.click_count() < 2 {
                     return;
@@ -390,7 +409,27 @@ impl TableDelegate for RowsDelegate {
                 } else {
                     super::cell_view::open(column.clone(), &value, window, cx);
                 }
-            }))
+            }));
+        let Some(link) = follow else {
+            return cell.into_any_element();
+        };
+        let button = Button::new(SharedString::from(format!("follow-{row_ix}-{col_ix}")))
+            .ghost()
+            .xsmall()
+            .icon(super::ui::icon(gpui_kit::assets::IconName::ArrowRight))
+            .tooltip(i18n::t("data.openReference"))
+            .on_click(move |_, window, cx| {
+                let tab_id = link.tab_id;
+                let _ = link.app.update(cx, |view, cx| {
+                    view.follow_reference(tab_id, row_ix, col_ix, window, cx)
+                });
+            });
+        h_flex()
+            .size_full()
+            .items_center()
+            .gap_1()
+            .child(div().flex_1().min_w_0().child(cell))
+            .child(button)
             .into_any_element()
     }
 

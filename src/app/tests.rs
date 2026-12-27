@@ -9,8 +9,10 @@ use super::history::HistoryTab;
 use super::{AppView, TabBody};
 use crate::backend::db::{ConnectionConfig, Driver};
 use crate::backend::prefs;
+use crate::backend::snapshot::ForeignKey;
 use crate::backend::store::Store;
 use crate::domain::profile::Profile;
+use crate::domain::session::SavedTab;
 use crate::domain::sql_builders::ColumnInfo;
 use crate::domain::workspace::{RenameHistoryEntry, RenameKind};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -453,13 +455,15 @@ async fn a_chat_script_after_passwords_is_never_offered(cx: &mut TestAppContext)
             )
             .unwrap();
         view.chat.current.connection_id = STAGING.to_string();
+        // On its last step, so the refusal is not sent back to a model: that
+        // request would wake the test from another thread, now and then.
+        view.chat.steps = usize::MAX - 1;
         view.receive_reply(Ok(reply), cx);
         let first = view.chat.current.items.iter().find_map(|item| match item {
             crate::domain::chat::Item::Assistant { queries, .. } => queries.first(),
             _ => None,
         });
         assert_eq!(first.map(|q| q.state.clone()), Some(crate::domain::chat::State::Failed));
-        view.stop_chat(cx);
     });
 }
 
@@ -489,4 +493,104 @@ async fn settings_cover_the_window_and_save_the_model(cx: &mut TestAppContext) {
             "switching mode leaves the settings"
         );
     });
+}
+
+/// Tabs, the SQL typed in them and the active one come back after a restart.
+#[gpui_kit::test]
+async fn a_restart_brings_the_tabs_back(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let store_path = app.directory.join("flashdb.json");
+    app.update(cx, |view, window, cx| {
+        prefs::set_connections(&view.backend.store, &view.profiles);
+        view.new_query_tab_on(STAGING.to_string(), Some("select 1".into()), window, cx);
+        view.active_connection = Some(PRODUCTION.to_string());
+        view.open_table("shop".into(), "users".into(), window, cx);
+        view.new_query_tab_on(
+            STAGING.to_string(),
+            Some("alter user a password 'x'".into()),
+            window,
+            cx,
+        );
+        view.active_tab = Some(view.tabs[0].id);
+        view.save_session(cx);
+    });
+
+    let store = Store::open(store_path).expect("the saved store");
+    let session = prefs::session(&store);
+    assert_eq!(session.tabs.len(), 3);
+    assert_eq!(session.active, Some(0));
+    assert_eq!(
+        session.tabs[2],
+        SavedTab::Query {
+            connection: STAGING.to_string(),
+            sql: String::new(),
+        }
+    );
+    let opened = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| AppView::with_store(store, window, cx))
+        })
+    });
+    let (_, view) = opened.await.expect("open a second window");
+    cx.read(|cx| {
+        let view = view.read(cx);
+        assert_eq!(view.tabs.len(), 3);
+        assert_eq!(view.tab_sql(view.tabs[0].id, cx), "select 1");
+        assert_eq!(view.active_tab, Some(view.tabs[0].id));
+        assert!(matches!(&view.tabs[1].body, TabBody::Table(table) if table.table == "users"));
+    });
+}
+
+/// The arrow of a foreign-key cell opens the referenced table on that row, on
+/// the source tab's connection rather than the active one.
+#[gpui_kit::test]
+async fn a_foreign_key_cell_opens_the_referenced_row(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let tab_id = app.staging_table_behind_production(cx);
+    app.update(cx, |view, window, cx| {
+        let Some(TabBody::Table(table)) = view
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            panic!("no table tab");
+        };
+        table.grid.clone().update(cx, |grid, _| {
+            let key = ForeignKey {
+                column: "id".into(),
+                ref_schema: "shop".into(),
+                ref_table: "accounts".into(),
+                ref_column: "account_id".into(),
+            };
+            grid.delegate_mut().references.insert("id".into(), key);
+        });
+        view.follow_reference(tab_id, 0, 0, window, cx);
+    });
+    app.update(cx, |view, _, _| {
+        let Some(TabBody::Table(table)) = view
+            .tabs
+            .iter()
+            .find(|tab| Some(tab.id) == view.active_tab)
+            .map(|tab| &tab.body)
+        else {
+            panic!("no table tab");
+        };
+        assert_eq!(table.table, "accounts");
+        assert_eq!(table.connection_id, STAGING);
+        assert_eq!(table.filter_groups[0].rules[0].column, "account_id");
+    });
+}
+
+/// Running a DELETE opens the dialog that counts its rows, instead of running it.
+#[gpui_kit::test]
+async fn a_delete_is_counted_before_it_runs(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let app = TestApp::open(cx).await;
+    app.update(cx, |view, window, cx| {
+        view.new_query_tab_on(PRODUCTION.to_string(), None, window, cx);
+        let tab = view.active_tab.expect("a query tab");
+        view.request_run(tab, "delete from a where b = 1".into(), false, window, cx);
+    });
+    assert!(app.in_window(cx, |window, cx| window.has_active_dialog(cx)));
 }

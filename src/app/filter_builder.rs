@@ -10,7 +10,7 @@ use super::grid::SortOrder;
 use super::{AppView, TabBody, run_backend};
 use crate::backend::db::{Driver, supports_ilike};
 use crate::backend::service::{self, Backend};
-use crate::domain::sql_builders::{FilterGroup, FilterRule, JoinConfig};
+use crate::domain::sql_builders::{FilterGroup, FilterRule, JoinConfig, RULE_OPERATORS};
 use crate::i18n;
 use gpui_kit::base::{Disableable as _, IndexPath};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -24,24 +24,6 @@ use std::sync::Arc;
 
 /// Join kinds offered in the dialog, shown as typed.
 pub const JOIN_TYPES: [&str; 4] = ["LEFT JOIN", "INNER JOIN", "RIGHT JOIN", "FULL JOIN"];
-
-/// Operators, in the order the dialog lists them. Keys are the SQL spelling.
-const OPERATORS: [&str; 14] = [
-    "=",
-    "!=",
-    "<",
-    "<=",
-    ">",
-    ">=",
-    "LIKE",
-    "NOT LIKE",
-    "ILIKE",
-    "NOT ILIKE",
-    "IS NULL",
-    "IS NOT NULL",
-    "IN",
-    "NOT IN",
-];
 
 type Picker = Entity<SelectState<Vec<SharedString>>>;
 type PickEvent = SelectEvent<Vec<SharedString>>;
@@ -224,7 +206,7 @@ impl FilterForm {
 
     fn operator_options(&self) -> Vec<SharedString> {
         let ilike = supports_ilike(self.driver);
-        OPERATORS
+        RULE_OPERATORS
             .iter()
             .filter(|op| ilike || !op.contains("ILIKE"))
             .map(|op| SharedString::from(operator_label(op)))
@@ -311,7 +293,7 @@ impl FilterForm {
             cx.notify();
         });
         let operator_event = Self::on_pick(&operator_picker, window, cx, move |this, label, cx| {
-            let op = OPERATORS
+            let op = RULE_OPERATORS
                 .iter()
                 .find(|op| operator_label(op) == label)
                 .map(|op| op.to_string())

@@ -1,6 +1,7 @@
 //! Sends a chat request and streams the reply.
 
 use crate::domain::llm::{Config, Message, Reply, request};
+use crate::i18n;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -14,6 +15,9 @@ pub async fn stream(
     messages: &[Message],
     text: UnboundedSender<String>,
 ) -> Result<Reply, String> {
+    if config.leaks_key() {
+        return Err(i18n::t("chat.plainHttp"));
+    }
     let request = request(config, system, messages);
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(20))

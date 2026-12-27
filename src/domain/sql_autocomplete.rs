@@ -2,6 +2,7 @@
 //! `src/lib/sqlAutocomplete.ts`.
 
 use super::query_guard::{Kind, tokenize};
+use crate::backend::db::Driver;
 use std::collections::HashMap;
 
 const MAX_ITEMS: usize = 12;
@@ -153,7 +154,8 @@ pub struct Mentions {
 }
 
 pub fn mentions(sql: &str) -> Mentions {
-    let tokens: Vec<(Kind, &str)> = tokenize(sql)
+    // Names only are gathered here, so one dialect's reading serves all.
+    let tokens: Vec<(Kind, &str)> = tokenize(Driver::Postgres, sql)
         .into_iter()
         .filter(|(kind, _)| !matches!(kind, Kind::Space | Kind::Comment))
         .collect();

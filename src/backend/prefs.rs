@@ -2,11 +2,14 @@
 //! the same dotted keys (`connections`, `preferences.queryHistory`, …) are
 //! read and written through the JSON [`Store`].
 
+use crate::backend::db::ConnectionConfig;
 use crate::backend::store::Store;
+use crate::backend::vault::MARK;
 use crate::domain::activity::{self, Entry};
 use crate::domain::chat::Conversation;
 use crate::domain::llm::Config;
 use crate::domain::profile::Profile;
+use crate::domain::session::SavedSession;
 use crate::domain::workspace::{
     ColorScheme, DeleteHistoryEntry, HISTORY_LIMIT, QueryHistoryEntry, RenameHistoryEntry, Snippet,
     cap, language_code, language_from_code, now_millis, record_run,
@@ -33,12 +36,72 @@ fn save<T: Serialize>(store: &Store, key: &str, value: &T) {
     }
 }
 
+/// The fields of a connection that are secrets, by their name in the vault.
+fn secret_fields(config: &mut ConnectionConfig) -> [(&'static str, &mut String); 3] {
+    [
+        ("password", &mut config.password),
+        ("sshPassword", &mut config.ssh_password),
+        ("sshPassphrase", &mut config.ssh_passphrase),
+    ]
+}
+
+const LLM_KEY: &str = "llm/apiKey";
+
+fn secret_key(id: &str, field: &str) -> String {
+    format!("conn/{id}/{field}")
+}
+
 pub fn connections(store: &Store) -> Vec<Profile> {
-    load_or_default(store, "connections")
+    let mut profiles: Vec<Profile> = load_or_default(store, "connections");
+    if let Some(vault) = store.vault() {
+        for profile in &mut profiles {
+            let id = profile.config.id.clone();
+            for (field, value) in secret_fields(&mut profile.config) {
+                vault.reveal(&secret_key(&id, field), value);
+            }
+        }
+    }
+    profiles
 }
 
 pub fn set_connections(store: &Store, profiles: &[Profile]) {
+    let mut profiles = profiles.to_vec();
+    if let Some(vault) = store.vault() {
+        let mut stored: Vec<Profile> = load_or_default(store, "connections");
+        for profile in &mut profiles {
+            let id = profile.config.id.clone();
+            let mut before = stored
+                .iter()
+                .find(|item| item.config.id == id)
+                .map(|item| item.config.clone())
+                .unwrap_or_default();
+            let before = secret_fields(&mut before).map(|(_, value)| value.clone());
+            for ((field, value), before) in
+                secret_fields(&mut profile.config).into_iter().zip(before)
+            {
+                vault.conceal(&secret_key(&id, field), value, &before);
+            }
+        }
+        // Deleted connections take their secrets with them.
+        stored.retain(|item| profiles.iter().all(|p| p.config.id != item.config.id));
+        for mut gone in stored {
+            let id = gone.config.id.clone();
+            for (field, value) in secret_fields(&mut gone.config) {
+                if value == MARK {
+                    vault.forget(&secret_key(&id, field));
+                }
+            }
+        }
+    }
     save(store, "connections", &profiles);
+}
+
+/// Moves the secrets an earlier version left in the file into the vault.
+pub fn migrate_secrets(store: &Store) {
+    if store.vault().is_some() {
+        set_connections(store, &connections(store));
+        set_llm(store, &llm(store));
+    }
 }
 
 pub fn query_history(store: &Store) -> Vec<QueryHistoryEntry> {
@@ -182,11 +245,20 @@ pub fn push_rename_history(store: &Store, entry: RenameHistoryEntry) {
 }
 
 pub fn llm(store: &Store) -> Config {
-    load_or_default(store, "preferences.llm")
+    let mut config: Config = load_or_default(store, "preferences.llm");
+    if let Some(vault) = store.vault() {
+        vault.reveal(LLM_KEY, &mut config.api_key);
+    }
+    config
 }
 
 pub fn set_llm(store: &Store, config: &Config) {
-    save(store, "preferences.llm", config);
+    let mut config = config.clone();
+    if let Some(vault) = store.vault() {
+        let stored: Config = load_or_default(store, "preferences.llm");
+        vault.conceal(LLM_KEY, &mut config.api_key, &stored.api_key);
+    }
+    save(store, "preferences.llm", &config);
 }
 
 pub fn chats(store: &Store) -> Vec<Conversation> {
@@ -197,10 +269,74 @@ pub fn set_chats(store: &Store, chats: &[Conversation]) {
     save(store, "chats", &chats);
 }
 
+pub fn session(store: &Store) -> SavedSession {
+    load_or_default(store, "preferences.session")
+}
+
+pub fn set_session(store: &Store, session: &SavedSession) {
+    save(store, "preferences.session", session);
+}
+
 pub fn flag(store: &Store, key: &str) -> bool {
     load_or_default(store, key)
 }
 
 pub fn set_flag(store: &Store, key: &str, on: bool) {
     save(store, key, &on);
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+    use crate::backend::vault::tests::MemoryVault;
+    use std::sync::atomic::Ordering;
+
+    fn profile(id: &str, password: &str) -> Profile {
+        let mut profile = Profile::default();
+        profile.config.id = id.into();
+        profile.config.password = password.into();
+        profile
+    }
+
+    #[test]
+    fn secrets_live_in_the_vault_not_in_the_file() {
+        let path = std::env::temp_dir().join(format!("flashdb-vault-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // A file written by an earlier version.
+        set_connections(
+            &Store::open(path.clone()).unwrap(),
+            &[profile("a", "hunter2")],
+        );
+        let vault = MemoryVault::default();
+        let open = || {
+            Store::open(path.clone())
+                .unwrap()
+                .with_vault(Box::new(vault.clone()))
+        };
+        let file = || std::fs::read_to_string(&path).unwrap();
+
+        migrate_secrets(&open());
+        assert!(!file().contains("hunter2"), "{}", file());
+        assert_eq!(connections(&open())[0].config.password, "hunter2");
+
+        let mut key = llm(&open());
+        key.api_key = "sk-test-123".into();
+        set_llm(&open(), &key);
+        assert!(!file().contains("sk-test-123"));
+        assert_eq!(llm(&open()).api_key, "sk-test-123");
+
+        // A locked keychain must not cost the saved password.
+        vault.broken.store(true, Ordering::Relaxed);
+        let store = open();
+        let loaded = connections(&store);
+        assert_eq!(loaded[0].config.password, MARK);
+        set_connections(&store, &loaded);
+        vault.broken.store(false, Ordering::Relaxed);
+        assert_eq!(connections(&open())[0].config.password, "hunter2");
+
+        // Deleting the connection deletes its secret.
+        set_connections(&open(), &[]);
+        assert_eq!(vault.entries.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
 }

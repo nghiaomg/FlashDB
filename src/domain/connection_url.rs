@@ -525,6 +525,7 @@ pub fn url_to_profile(input: &str, base: Option<&Profile>) -> Result<UrlImport, 
         env: base.map(|p| p.env).unwrap_or(Environment::Local),
         env_label: base.and_then(|p| p.env_label.clone()),
         color: base.and_then(|p| p.color.clone()),
+        read_only: base.and_then(|profile| profile.read_only),
     };
     Ok(UrlImport { profile, warnings })
 }

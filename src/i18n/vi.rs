@@ -77,7 +77,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.defaultUrl", "Để trống là dùng {url}"),
     (
         "chat.plainHttp",
-        "Key sẽ đi qua mạng mà không được mã hóa. Hãy dùng https.",
+        "Không gửi API key qua HTTP chưa mã hóa. Hãy dùng https, hoặc máy chủ chạy trên máy này.",
     ),
     (
         "chat.privacy",
@@ -345,6 +345,89 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("impact.kind.trigger", "Trigger"),
     ("impact.kind.index", "Chỉ mục"),
     ("backup.jsonHint", "Tệp JSON do app này tạo."),
+    (
+        "messages.readOnlyRefused",
+        "Kết nối này đang ở chế độ chỉ đọc.",
+    ),
+    (
+        "settings.fileNoteKeychain",
+        "Mật khẩu và API key nằm trong kho khóa của hệ điều hành. Hội thoại được lưu ở đây dạng chữ thường.",
+    ),
+    (
+        "chat.privacyKeychain",
+        "Tên bảng và tên cột được gửi tới máy chủ này cùng tin nhắn. Key được giữ trong kho khóa của hệ điều hành.",
+    ),
+    (
+        "messages.keychainUnreadable",
+        "Không đọc được mật khẩu từ kho khóa của hệ điều hành.",
+    ),
+    ("transaction.begin", "Bắt đầu transaction"),
+    ("transaction.commit", "Commit"),
+    ("transaction.rollback", "Rollback"),
+    (
+        "transaction.open",
+        "Kết nối này đang có transaction mở, áp dụng cho mọi tab của nó. Chưa có gì được lưu cho đến khi bạn commit.",
+    ),
+    (
+        "messages.openTransaction",
+        "Hãy commit hoặc rollback transaction đang mở trước.",
+    ),
+    ("result.set", "Kết quả {n}"),
+    (
+        "result.partial",
+        "Đang hiện {count} dòng đầu. Xuất file và biểu đồ chỉ dùng phần đã tải.",
+    ),
+    ("result.loadMore", "Tải thêm"),
+    ("data.openReference", "Mở dòng được tham chiếu"),
+    ("diagnose.dns", "Tra tên máy chủ"),
+    ("diagnose.tcp", "Kết nối tới cổng"),
+    ("diagnose.login", "Đăng nhập"),
+    ("diagnose.query", "Độ trễ truy vấn"),
+    (
+        "diagnose.hint.tls",
+        "Hãy kiểm tra chế độ SSL và các file chứng chỉ.",
+    ),
+    (
+        "diagnose.hint.auth",
+        "Hãy kiểm tra tên đăng nhập, mật khẩu và quyền kết nối từ địa chỉ của bạn.",
+    ),
+    ("diagnose.hint.database", "Hãy kiểm tra tên cơ sở dữ liệu."),
+    (
+        "diagnose.hint.refused",
+        "Không có gì lắng nghe ở đó. Hãy kiểm tra cổng và máy chủ đã chạy chưa.",
+    ),
+    (
+        "diagnose.hint.timeout",
+        "Không có phản hồi. Hãy kiểm tra tường lửa, VPN hoặc đường hầm SSH.",
+    ),
+    (
+        "diagnose.hint.host",
+        "Không phân giải được tên máy chủ. Hãy kiểm tra chính tả.",
+    ),
+    ("guard.trying", "Đang chạy thử rồi hoàn tác…"),
+    (
+        "guard.affected",
+        "Số dòng sẽ bị ảnh hưởng: {count}. Chưa có gì được ghi.",
+    ),
+    ("guard.firstRows", "Đang hiện {count} dòng đầu."),
+    (
+        "guard.notTried",
+        "Chưa chạy thử: bảng hoặc dạng câu lệnh này không thể hoàn tác an toàn. Chưa có gì được ghi.",
+    ),
+    (
+        "guard.inTransaction",
+        "Không xem trước được khi đang mở transaction. Hãy chạy, kiểm tra rồi commit hoặc rollback.",
+    ),
+    ("guard.preview", "Xem trước"),
+    (
+        "guard.irreversible",
+        "Không chạy thử: câu lệnh gọi hàm có tác dụng không hoàn tác được. Chưa có gì được ghi.",
+    ),
+    (
+        "guard.sideEffects",
+        "Chạy thử không trả lại số tự tăng đã cấp, và không hoàn tác được việc trigger làm bên ngoài database.",
+    ),
+    ("guard.apply", "Áp dụng"),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",
@@ -394,6 +477,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("connectionDialog.newTitle", "Kết nối mới"),
     ("connectionDialog.editTitle", "Sửa kết nối"),
+    (
+        "connectionDialog.readOnly",
+        "Chỉ đọc: từ chối mọi câu lệnh ghi",
+    ),
+    ("statusbar.readOnly", "Chỉ đọc"),
     ("connectionDialog.sshTunnel", "Đường hầm SSH"),
     ("connectionDialog.sshKey", "Khóa riêng"),
     ("connectionDialog.sshKeyPath", "Đường dẫn khóa riêng"),

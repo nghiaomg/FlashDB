@@ -3,6 +3,7 @@
 
 use super::{AppView, run_backend, ui};
 use crate::backend::service::{self, Backend};
+use crate::domain::dialect::string_literal;
 use crate::domain::impact::{Dependent, Risk, dependents_sql, drop_script, risk};
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -193,14 +194,18 @@ impl AppView {
     ) {
         let app = cx.weak_entity();
         let backend = self.backend.clone();
+        let driver = self.table_driver(&connection_id);
         let title = format!("{} · {schema}.{table}", i18n::t("impact.title"));
         let form =
             cx.new(|cx| {
                 let columns = {
-                    let (s, t) = (schema.replace('\'', "''"), table.replace('\'', "''"));
+                    let (s, t) = (
+                        string_literal(driver, &schema),
+                        string_literal(driver, &table),
+                    );
                     format!(
                         "SELECT column_name AS name FROM information_schema.columns \
-                     WHERE table_schema = '{s}' AND table_name = '{t}' ORDER BY ordinal_position"
+                     WHERE table_schema = {s} AND table_name = {t} ORDER BY ordinal_position"
                     )
                 };
                 let connection = connection_id.clone();

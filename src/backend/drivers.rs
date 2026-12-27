@@ -1,14 +1,22 @@
 use crate::backend::db::{self, ConnectionConfig, Driver, Field, QueryOutput, SslSetting};
-use crate::backend::mongo::MongoSession;
-use crate::backend::redis_driver::RedisSession;
+use crate::backend::mongo::{MongoSession, split_json_statements};
+use crate::backend::redis_driver::{RedisSession, split_redis_commands, tokenize};
 use crate::backend::ssh_tunnel::{self, SshTunnel};
 use crate::backend::types::{SshTunnelSettings, TlsSettings};
+use crate::backend::vault;
+use crate::domain::dialect::string_literal;
+use crate::domain::dry_run::Plan;
+use crate::domain::query_guard::{page_query, transaction_after};
+use crate::domain::read_only;
 use mysql_async::prelude::Queryable;
 use serde_json::{Map, Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_postgres::SimpleQueryMessage;
+
+pub const OPEN_TRANSACTION: &str = "Commit or roll back the open transaction first";
 
 /// All driver errors cross IPC; strip URI userinfo/passwords before returning.
 pub(crate) fn driver_error<E: std::fmt::Display + 'static>(error: E) -> String {
@@ -68,6 +76,12 @@ enum ConnKind {
 /// A live database connection plus the optional bastion forwarder that keeps it reachable.
 pub struct Conn {
     inner: ConnKind,
+    read_only: bool,
+    /// Whether the script runs left a transaction open.
+    in_transaction: AtomicBool,
+    /// Keeps the statements of a read-only PostgreSQL client, which every tab
+    /// shares, out of one another's transactions.
+    read_only_turn: AsyncMutex<()>,
     _tunnel: Option<Arc<SshTunnel>>,
 }
 
@@ -75,6 +89,9 @@ impl Conn {
     fn new(inner: ConnKind, tunnel: Option<Arc<SshTunnel>>) -> Conn {
         Conn {
             inner,
+            read_only: false,
+            in_transaction: AtomicBool::new(false),
+            read_only_turn: AsyncMutex::new(()),
             _tunnel: tunnel,
         }
     }
@@ -91,6 +108,16 @@ impl Conn {
 
     pub async fn open(config: &ConnectionConfig) -> Result<Conn, String> {
         let mut config = config.clone().normalized();
+        if [
+            &config.password,
+            &config.ssh_password,
+            &config.ssh_passphrase,
+        ]
+        .iter()
+        .any(|secret| *secret == vault::MARK)
+        {
+            return Err("The password could not be read from the system keychain".to_string());
+        }
         let tls = TlsSettings::from_config(&config);
         tls.validate()?;
         if tls.requests_tls() && !config.ssl.as_ref().map(|s| s.is_enabled()).unwrap_or(false) {
@@ -114,7 +141,389 @@ impl Conn {
         Ok(Conn::new(inner, tunnel))
     }
 
+    pub fn in_transaction(&self) -> bool {
+        self.in_transaction.load(Ordering::Relaxed)
+    }
+
+    /// A batch of its own would commit the transaction the user has open.
+    fn require_no_transaction(&self) -> Result<(), String> {
+        match self.in_transaction() {
+            true => Err(OPEN_TRANSACTION.to_string()),
+            false => Ok(()),
+        }
+    }
+
+    /// Refuses writes from here on, and tells the database to where it can.
+    pub async fn make_read_only(&mut self) -> Result<(), String> {
+        match &self.inner {
+            ConnKind::Postgres(client) => client
+                .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+                .await
+                .map_err(driver_error)?,
+            ConnKind::MySql(client) => client
+                .lock()
+                .await
+                .query_drop("SET SESSION TRANSACTION READ ONLY")
+                .await
+                .map_err(driver_error)?,
+            ConnKind::DuckDb(_) | ConnKind::Mongo(_) | ConnKind::Redis(_) => {}
+        }
+        self.read_only = true;
+        Ok(())
+    }
+
+    /// Stops a script that writes before it reaches a read-only connection.
+    fn guard(&self, script: &str) -> Result<(), String> {
+        if !self.read_only {
+            return Ok(());
+        }
+        let allowed = match self.driver() {
+            Driver::MongoDb => split_json_statements(script).iter().all(|statement| {
+                serde_json::from_str(statement).is_ok_and(|value| read_only::mongo_allowed(&value))
+            }),
+            Driver::Redis => split_redis_commands(script)
+                .iter()
+                .all(|command| read_only::redis_allowed(&tokenize(command))),
+            driver => read_only::sql_allowed(driver, script),
+        };
+        if allowed {
+            Ok(())
+        } else {
+            Err(read_only::REFUSED.to_string())
+        }
+    }
+
     pub async fn run_query(&self, sql: &str) -> Result<QueryOutput, String> {
+        self.guard(sql)?;
+        let result = self.send(sql).await;
+        // A read-only connection leaves no transaction behind.
+        if self.driver().is_sql() && !self.read_only {
+            let open =
+                transaction_after(self.driver(), sql, self.in_transaction(), result.is_err());
+            self.in_transaction.store(open, Ordering::Relaxed);
+        }
+        result
+    }
+
+    /// Whether `sql` may be tried out and undone here.
+    pub fn check_dry_run(&self, sql: &str) -> Result<(), String> {
+        self.guard(sql)?;
+        self.require_no_transaction()
+    }
+
+    /// The settings of this session that decide what a statement means, as
+    /// statements that give another session the same.
+    pub async fn session_settings(&self) -> Result<Vec<String>, String> {
+        let driver = self.driver();
+        let asked = match driver {
+            Driver::Postgres => {
+                "SELECT current_setting('search_path') AS path, current_setting('role') AS role"
+            }
+            Driver::MySql => "SELECT DATABASE() AS path, @@SESSION.sql_mode AS role",
+            _ => return Ok(Vec::new()),
+        };
+        let out = self.run_query(asked).await?;
+        let value = |name: &str| {
+            out.rows
+                .first()
+                .and_then(|row| row.get(name))
+                .and_then(Value::as_str)
+        };
+        let mut settings = Vec::new();
+        match (driver, value("path"), value("role")) {
+            (Driver::Postgres, path, role) => {
+                if let Some(path) = path {
+                    let path = string_literal(driver, path);
+                    settings.push(format!("SELECT set_config('search_path', {path}, false)"));
+                }
+                if let Some(role) = role.filter(|role| *role != "none") {
+                    settings.push(format!("SET ROLE {}", db::quote_ident(driver, role)));
+                }
+            }
+            (_, database, mode) => {
+                if let Some(database) = database {
+                    settings.push(format!("USE {}", db::quote_ident(driver, database)));
+                }
+                if let Some(mode) = mode {
+                    let mode = string_literal(driver, mode);
+                    settings.push(format!("SET SESSION sql_mode = {mode}"));
+                }
+            }
+        }
+        Ok(settings)
+    }
+
+    /// Runs the statement of `plan` in a transaction that is rolled back.
+    ///
+    /// PostgreSQL and MySQL clients are shared by every tab, so call this on a
+    /// session opened for it alone: see [`crate::backend::service::query_dry_run`].
+    pub async fn dry_run(&self, plan: &Plan) -> Result<DryRun, String> {
+        // PostgreSQL can show what an INSERT adds.
+        let returning = matches!(self.inner, ConnKind::Postgres(_))
+            && plan.insert
+            && !has_returning(&plan.statement);
+        if returning || plan.select.is_some() {
+            let statement = match returning {
+                // On its own line, past any comment the statement ends with.
+                true => format!("{}\nRETURNING *", plan.statement),
+                false => plan.statement.clone(),
+            };
+            let tried = self.try_and_undo(plan, &statement, plan.select.as_deref());
+            if let Ok(outcome) = tried.await {
+                return Ok(outcome);
+            }
+        }
+        // The rows could not be read: the statement alone says whether it works.
+        self.try_and_undo(plan, &plan.statement, None).await
+    }
+
+    async fn try_and_undo(
+        &self,
+        plan: &Plan,
+        statement: &str,
+        select: Option<&str>,
+    ) -> Result<DryRun, String> {
+        match &self.inner {
+            ConnKind::Postgres(client) => {
+                client
+                    .batch_execute("BEGIN; SET LOCAL lock_timeout = '5s'")
+                    .await
+                    .map_err(driver_error)?;
+                let result = async {
+                    let before = match select {
+                        Some(select) => Some(run_pg(client, select).await?),
+                        None => None,
+                    };
+                    let done = run_pg(client, statement).await?;
+                    Ok::<_, String>(DryRun::new(before, done))
+                }
+                .await;
+                client
+                    .batch_execute("ROLLBACK")
+                    .await
+                    .map_err(driver_error)?;
+                result
+            }
+            ConnKind::MySql(client) => {
+                let mut guard = client.lock().await;
+                // More than one statement could commit what is only tried.
+                one_mysql_statement(&mut guard, statement).await?;
+                let before = match select {
+                    Some(select) => {
+                        one_mysql_statement(&mut guard, select).await?;
+                        Some(run_mysql_locked(&mut guard, select).await?)
+                    }
+                    None => None,
+                };
+                // Only a transactional table gives the change back.
+                if !mysql_rolls_back(&mut guard, plan).await? {
+                    return Ok(DryRun {
+                        rows: before,
+                        affected: None,
+                    });
+                }
+                guard
+                    .query_drop("SET SESSION innodb_lock_wait_timeout = 5")
+                    .await
+                    .map_err(driver_error)?;
+                guard
+                    .query_drop("START TRANSACTION")
+                    .await
+                    .map_err(driver_error)?;
+                let done = run_mysql_locked(&mut guard, statement).await;
+                guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
+                Ok(DryRun::new(before, done?))
+            }
+            ConnKind::DuckDb(conn) => {
+                let (conn, statement) = (conn.clone(), statement.to_string());
+                let select = select.map(str::to_string);
+                tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
+                    guard
+                        .execute_batch("BEGIN TRANSACTION")
+                        .map_err(driver_error)?;
+                    let result = (|| {
+                        let before = match &select {
+                            Some(select) => Some(run_duckdb(&guard, select)?),
+                            None => None,
+                        };
+                        let done = run_duckdb(&guard, &statement)?;
+                        Ok::<_, String>(DryRun::new(before, done))
+                    })();
+                    guard.execute_batch("ROLLBACK").map_err(driver_error)?;
+                    result
+                })
+                .await
+                .map_err(driver_error)?
+            }
+            ConnKind::Mongo(_) | ConnKind::Redis(_) => {
+                Err("A dry run needs a SQL connection".to_string())
+            }
+        }
+    }
+
+    /// [`Conn::run_query`] that keeps the result of every statement and loads
+    /// only the first page of an unbounded read.
+    pub async fn run_script(&self, sql: &str) -> Result<Vec<StatementResult>, String> {
+        self.guard(sql)?;
+        if !self.driver().is_sql() {
+            let output = self.send(sql).await?;
+            return Ok(vec![StatementResult {
+                output,
+                statement: sql.to_string(),
+                more: false,
+            }]);
+        }
+        let statements = db::split_sql_statements(self.driver(), sql);
+        let pages: Vec<Option<String>> = statements
+            .iter()
+            // One row past the page tells whether there are more.
+            .map(|statement| page_query(self.driver(), statement, PAGE_ROWS + 1, 0))
+            .collect();
+        let sent: Vec<String> = pages
+            .iter()
+            .zip(&statements)
+            .map(|(page, statement)| page.as_ref().unwrap_or(statement).clone())
+            .collect();
+        let result = self.send_all(&sent).await;
+        if !self.read_only {
+            let open =
+                transaction_after(self.driver(), sql, self.in_transaction(), result.is_err());
+            self.in_transaction.store(open, Ordering::Relaxed);
+        }
+        Ok(result?
+            .into_iter()
+            .zip(statements)
+            .zip(pages)
+            .map(|((mut output, statement), page)| {
+                let more = page.is_some() && output.rows.len() > PAGE_ROWS;
+                if more {
+                    output.rows.truncate(PAGE_ROWS);
+                }
+                StatementResult {
+                    output,
+                    statement,
+                    more,
+                }
+            })
+            .collect())
+    }
+
+    /// The page of `statement` that starts after `offset` rows, and whether
+    /// another follows.
+    pub async fn run_page(
+        &self,
+        statement: &str,
+        offset: usize,
+    ) -> Result<(QueryOutput, bool), String> {
+        let paged = page_query(self.driver(), statement, PAGE_ROWS + 1, offset)
+            .ok_or_else(|| "This statement cannot be paged".to_string())?;
+        self.guard(&paged)?;
+        let mut output = self.send(&paged).await?;
+        let more = output.rows.len() > PAGE_ROWS;
+        output.rows.truncate(PAGE_ROWS);
+        Ok((output, more))
+    }
+
+    async fn send_all(&self, statements: &[String]) -> Result<Vec<QueryOutput>, String> {
+        if self.read_only {
+            return self.send_read_only(statements).await;
+        }
+        match &self.inner {
+            ConnKind::Postgres(client) => run_pg_all(client, statements).await,
+            ConnKind::MySql(client) => {
+                let mut guard = client.lock().await;
+                run_mysql_all(&mut guard, statements).await
+            }
+            ConnKind::DuckDb(conn) => {
+                let (conn, statements) = (conn.clone(), statements.to_vec());
+                tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
+                    run_duckdb_all(&guard, &statements)
+                })
+                .await
+                .map_err(driver_error)?
+            }
+            ConnKind::Mongo(_) | ConnKind::Redis(_) => {
+                Err("Scripts need a SQL connection".to_string())
+            }
+        }
+    }
+
+    /// Runs each statement in a transaction of its own that the database keeps
+    /// from writing, and rolls it back: what a statement sets is given back,
+    /// and no script can leave the transaction.
+    async fn send_read_only(&self, statements: &[String]) -> Result<Vec<QueryOutput>, String> {
+        match &self.inner {
+            ConnKind::Postgres(client) => {
+                let _turn = self.read_only_turn.lock().await;
+                let mut outputs = Vec::new();
+                for statement in statements {
+                    // A run that was canceled may have left one open.
+                    client
+                        .batch_execute("ROLLBACK; BEGIN READ ONLY")
+                        .await
+                        .map_err(driver_error)?;
+                    let result = run_pg_all(client, std::slice::from_ref(statement)).await;
+                    client
+                        .batch_execute("ROLLBACK")
+                        .await
+                        .map_err(driver_error)?;
+                    outputs.extend(result?);
+                }
+                Ok(outputs)
+            }
+            ConnKind::MySql(client) => {
+                let mut guard = client.lock().await;
+                let mut outputs = Vec::new();
+                for statement in statements {
+                    if self.read_only {
+                        guard
+                            .query_drop("SET SESSION TRANSACTION READ ONLY")
+                            .await
+                            .map_err(driver_error)?;
+                    }
+                    one_mysql_statement(&mut guard, statement).await?;
+                    guard
+                        .query_drop("START TRANSACTION READ ONLY")
+                        .await
+                        .map_err(driver_error)?;
+                    let result = run_mysql_all(&mut guard, std::slice::from_ref(statement)).await;
+                    guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
+                    outputs.extend(result?);
+                }
+                Ok(outputs)
+            }
+            ConnKind::DuckDb(conn) => {
+                let (conn, statements) = (conn.clone(), statements.to_vec());
+                tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
+                    let mut outputs = Vec::new();
+                    for statement in &statements {
+                        guard
+                            .execute_batch("BEGIN TRANSACTION READ ONLY")
+                            .map_err(driver_error)?;
+                        let result = run_duckdb_statement(&guard, statement);
+                        guard.execute_batch("ROLLBACK").map_err(driver_error)?;
+                        outputs.push(result?);
+                    }
+                    Ok(outputs)
+                })
+                .await
+                .map_err(driver_error)?
+            }
+            ConnKind::Mongo(_) | ConnKind::Redis(_) => {
+                Err("Scripts need a SQL connection".to_string())
+            }
+        }
+    }
+
+    async fn send(&self, sql: &str) -> Result<QueryOutput, String> {
+        if self.read_only && self.driver().is_sql() {
+            let statements = db::split_sql_statements(self.driver(), sql);
+            let outputs = self.send_read_only(&statements).await?;
+            return Ok(QueryOutput::last_row_output(outputs));
+        }
         match &self.inner {
             ConnKind::Postgres(client) => run_pg(client, sql).await,
             ConnKind::MySql(client) => {
@@ -127,53 +536,29 @@ impl Conn {
         }
     }
 
-    /// Runs a script inside a transaction that the database itself keeps from
-    /// writing, then rolls it back.
+    /// Runs a script nobody has reviewed: it must only read, and the database
+    /// is told so too.
     ///
-    /// A PostgreSQL client is shared by every tab, so call this on a session
-    /// opened for it alone: see [`crate::backend::service::query_read_only`].
+    /// A PostgreSQL or MySQL client is shared by every tab, so call this on a
+    /// session opened for it alone: see [`crate::backend::service::query_read_only`].
     pub async fn run_read_only(&self, sql: &str) -> Result<QueryOutput, String> {
-        match &self.inner {
-            ConnKind::Postgres(client) => {
-                client
-                    .batch_execute("BEGIN READ ONLY")
-                    .await
-                    .map_err(driver_error)?;
-                let result = run_pg(client, sql).await;
-                let _ = client.batch_execute("ROLLBACK").await;
-                result
-            }
-            ConnKind::MySql(client) => {
-                let mut guard = client.lock().await;
-                guard
-                    .query_drop("START TRANSACTION READ ONLY")
-                    .await
-                    .map_err(driver_error)?;
-                let result = run_mysql_locked(&mut guard, sql).await;
-                let _ = guard.query_drop("ROLLBACK").await;
-                result
-            }
-            ConnKind::DuckDb(conn) => {
-                let (conn, sql) = (conn.clone(), sql.to_string());
-                tokio::task::spawn_blocking(move || {
-                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
-                    guard
-                        .execute_batch("BEGIN TRANSACTION READ ONLY")
-                        .map_err(driver_error)?;
-                    let result = run_duckdb(&guard, &sql);
-                    let _ = guard.execute_batch("ROLLBACK");
-                    result
-                })
-                .await
-                .map_err(driver_error)?
-            }
-            ConnKind::Mongo(_) | ConnKind::Redis(_) => {
-                Err("Read-only runs need a SQL connection".to_string())
-            }
+        if !self.driver().is_sql() {
+            return Err("Read-only runs need a SQL connection".to_string());
         }
+        if !read_only::sql_allowed(self.driver(), sql) {
+            return Err(read_only::REFUSED.to_string());
+        }
+        self.require_no_transaction()?;
+        let statements = db::split_sql_statements(self.driver(), sql);
+        let outputs = self.send_read_only(&statements).await?;
+        Ok(QueryOutput::last_row_output(outputs))
     }
 
     pub async fn transaction(&self, statements: &[String]) -> Result<Vec<u64>, String> {
+        if self.read_only {
+            return Err(read_only::REFUSED.to_string());
+        }
+        self.require_no_transaction()?;
         match &self.inner {
             ConnKind::Postgres(client) => pg_transaction(client, statements).await,
             ConnKind::MySql(client) => {
@@ -209,6 +594,9 @@ impl Conn {
         database: &str,
         command: Value,
     ) -> Result<Vec<Value>, String> {
+        if self.read_only && !read_only::mongo_allowed(&command) {
+            return Err(read_only::REFUSED.to_string());
+        }
         match &self.inner {
             ConnKind::Mongo(session) => session.command(database, command).await,
             _ => Err("This needs a MongoDB connection".to_string()),
@@ -231,6 +619,9 @@ impl Conn {
         objects: &[Value],
         overwrite: bool,
     ) -> Result<(u64, u64), String> {
+        if self.read_only {
+            return Err(read_only::REFUSED.to_string());
+        }
         match &self.inner {
             ConnKind::Mongo(session) => session.restore(database, objects, overwrite).await,
             ConnKind::Redis(session) => session.restore(objects, overwrite).await,
@@ -239,6 +630,17 @@ impl Conn {
     }
 
     pub async fn explain(&self, sql: &str) -> Result<Value, String> {
+        // `EXPLAIN` covers the first statement only: the rest would run for real.
+        let driver = self.driver();
+        if driver.is_sql() {
+            let statements = db::split_sql_statements(driver, sql);
+            let [statement] = statements.as_slice() else {
+                return Err(EXPLAIN_ONE.to_string());
+            };
+            if let ConnKind::MySql(client) = &self.inner {
+                one_mysql_statement(&mut *client.lock().await, statement).await?;
+            }
+        }
         match self.driver() {
             Driver::MongoDb => Err("EXPLAIN is not available for MongoDB".to_string()),
             Driver::Redis => Err("EXPLAIN is not available for Redis".to_string()),
@@ -744,28 +1146,89 @@ fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String> {
     Ok(ConnKind::DuckDb(Arc::new(StdMutex::new(connection))))
 }
 
+/// How many rows of one read a script run loads at a time.
+pub const PAGE_ROWS: usize = 1000;
+
+pub const EXPLAIN_ONE: &str = "EXPLAIN takes one statement at a time";
+
+/// What one statement of a script gave back.
+pub struct StatementResult {
+    pub output: QueryOutput,
+    pub statement: String,
+    /// Whether the statement was cut at [`PAGE_ROWS`].
+    pub more: bool,
+}
+
+/// What a dry run saw: the rows before the change (or the rows an `INSERT`
+/// would add), and how many rows the statement changed, if it was tried.
+pub struct DryRun {
+    pub rows: Option<QueryOutput>,
+    pub affected: Option<u64>,
+}
+
+impl DryRun {
+    fn new(before: Option<QueryOutput>, done: QueryOutput) -> DryRun {
+        let affected = Some(done.affected);
+        DryRun {
+            rows: before.or_else(|| (!done.fields.is_empty()).then_some(done)),
+            affected,
+        }
+    }
+}
+
+fn has_returning(statement: &str) -> bool {
+    crate::domain::query_guard::tokenize(Driver::Postgres, statement)
+        .iter()
+        .any(|(_, text)| text.eq_ignore_ascii_case("returning"))
+}
+
+/// Whether the table `plan` changes is one whose changes can be rolled back.
+async fn mysql_rolls_back(conn: &mut mysql_async::Conn, plan: &Plan) -> Result<bool, String> {
+    let Some((schema, table)) = &plan.table else {
+        return Ok(false);
+    };
+    let schema = match schema {
+        Some(schema) => string_literal(Driver::MySql, schema),
+        None => "DATABASE()".to_string(),
+    };
+    let sql = format!(
+        "SELECT engine FROM information_schema.tables \
+         WHERE table_schema = {schema} AND table_name = {}",
+        string_literal(Driver::MySql, table)
+    );
+    let engine: Option<Option<String>> = conn.query_first(sql).await.map_err(driver_error)?;
+    Ok(engine
+        .flatten()
+        .is_some_and(|engine| engine.eq_ignore_ascii_case("InnoDB")))
+}
+
 async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutput, String> {
     let statements = db::split_sql_statements(Driver::Postgres, sql);
-    if statements.is_empty() {
-        return Ok(QueryOutput::default());
-    }
+    let outputs = run_pg_all(client, &statements).await?;
+    Ok(QueryOutput::last_row_output(outputs))
+}
+
+async fn run_pg_all(
+    client: &tokio_postgres::Client,
+    statements: &[String],
+) -> Result<Vec<QueryOutput>, String> {
     let mut outputs = Vec::new();
     for statement in statements {
-        let prepared_fields: Vec<Field> = match client.prepare(&statement).await {
-            Ok(prepared) => prepared
-                .columns()
-                .iter()
-                .map(|column| Field {
-                    name: column.name().to_string(),
-                    data_type_id: column.type_().oid() as i32,
-                })
-                .collect(),
-            Err(_) => Vec::new(),
-        };
-        let messages = client
-            .simple_query(&statement)
+        // The server takes one statement only here, so a script it reads
+        // differently from the splitter stops. Its error is the real one: a
+        // run after it would only report the transaction as aborted.
+        let prepared_fields: Vec<Field> = client
+            .prepare(statement)
             .await
-            .map_err(driver_error)?;
+            .map_err(driver_error)?
+            .columns()
+            .iter()
+            .map(|column| Field {
+                name: column.name().to_string(),
+                data_type_id: column.type_().oid() as i32,
+            })
+            .collect();
+        let messages = client.simple_query(statement).await.map_err(driver_error)?;
         let mut fields = prepared_fields;
         let mut rows = Vec::new();
         let mut affected = 0u64;
@@ -807,10 +1270,10 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutpu
             fields,
             rows,
             affected,
-            command: db::leading_keyword(&statement).unwrap_or_default(),
+            command: db::leading_keyword(statement).unwrap_or_default(),
         });
     }
-    Ok(QueryOutput::last_row_output(outputs))
+    Ok(outputs)
 }
 
 async fn pg_transaction(
@@ -835,11 +1298,26 @@ async fn pg_transaction(
     Ok(counts)
 }
 
+/// Refuses text MySQL reads as more than one statement: preparing it fails
+/// then. Error 1295 says a single statement cannot be prepared.
+async fn one_mysql_statement(conn: &mut mysql_async::Conn, statement: &str) -> Result<(), String> {
+    match conn.prep(statement).await {
+        Ok(prepared) => conn.close(prepared).await.map_err(driver_error),
+        Err(mysql_async::Error::Server(error)) if error.code == 1295 => Ok(()),
+        Err(error) => Err(driver_error(error)),
+    }
+}
+
 async fn run_mysql_locked(conn: &mut mysql_async::Conn, sql: &str) -> Result<QueryOutput, String> {
     let statements = db::split_sql_statements(Driver::MySql, sql);
-    if statements.is_empty() {
-        return Ok(QueryOutput::default());
-    }
+    let outputs = run_mysql_all(conn, &statements).await?;
+    Ok(QueryOutput::last_row_output(outputs))
+}
+
+async fn run_mysql_all(
+    conn: &mut mysql_async::Conn,
+    statements: &[String],
+) -> Result<Vec<QueryOutput>, String> {
     let mut outputs = Vec::new();
     for statement in statements {
         let mut result = conn
@@ -875,10 +1353,10 @@ async fn run_mysql_locked(conn: &mut mysql_async::Conn, sql: &str) -> Result<Que
             fields,
             rows,
             affected,
-            command: db::leading_keyword(&statement).unwrap_or_default(),
+            command: db::leading_keyword(statement).unwrap_or_default(),
         });
     }
-    Ok(QueryOutput::last_row_output(outputs))
+    Ok(outputs)
 }
 
 /// Resolve the primary transaction outcome without letting a secondary
@@ -1015,14 +1493,18 @@ async fn duckdb_transaction(
 
 fn run_duckdb(conn: &duckdb::Connection, sql: &str) -> Result<QueryOutput, String> {
     let statements = db::split_sql_statements(Driver::DuckDb, sql);
-    if statements.is_empty() {
-        return Ok(QueryOutput::default());
-    }
-    let mut outputs = Vec::new();
-    for statement in statements {
-        outputs.push(run_duckdb_statement(conn, &statement)?);
-    }
+    let outputs = run_duckdb_all(conn, &statements)?;
     Ok(QueryOutput::last_row_output(outputs))
+}
+
+fn run_duckdb_all(
+    conn: &duckdb::Connection,
+    statements: &[String],
+) -> Result<Vec<QueryOutput>, String> {
+    statements
+        .iter()
+        .map(|statement| run_duckdb_statement(conn, statement))
+        .collect()
 }
 
 fn run_duckdb_statement(conn: &duckdb::Connection, statement: &str) -> Result<QueryOutput, String> {
@@ -1376,6 +1858,32 @@ pub fn text_plan_node(text: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// The server, not our reading of a script, keeps a read-only run to one
+    /// statement: text the splitter took for one and the server does not stops.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL and MySQL: set FLASHDB_TEST_PG and FLASHDB_TEST_MYSQL"]
+    async fn a_read_only_run_takes_one_statement_at_a_time() {
+        for (variable, driver, port, user) in [
+            ("FLASHDB_TEST_PG", Driver::Postgres, 5432, "postgres"),
+            ("FLASHDB_TEST_MYSQL", Driver::MySql, 3306, "flash"),
+        ] {
+            let config = ConnectionConfig {
+                id: "one".into(),
+                driver,
+                host: std::env::var(variable).expect(variable),
+                port,
+                user: user.into(),
+                password: "test".into(),
+                database: "shop".into(),
+                ..ConnectionConfig::default()
+            };
+            let mut conn = Conn::open(&config).await.unwrap();
+            conn.make_read_only().await.unwrap();
+            let smuggled = ["SELECT 1; COMMIT; SELECT 2".to_string()];
+            assert!(conn.send_read_only(&smuggled).await.is_err(), "{driver:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

@@ -64,14 +64,19 @@ impl Config {
             && (!self.api_key.trim().is_empty() || !self.base_url.trim().is_empty())
     }
 
-    /// Whether a key would cross the network unencrypted.
+    /// Whether a key would cross the network unencrypted. The host is read as
+    /// the request reads it: `localhost.example.com` is not this computer.
     pub fn leaks_key(&self) -> bool {
-        let url = self.base_url();
-        !self.api_key.trim().is_empty()
-            && url.starts_with("http://")
-            && !["http://localhost", "http://127.0.0.1", "http://[::1]"]
-                .iter()
-                .any(|local| url.starts_with(local))
+        let Ok(url) = reqwest::Url::parse(self.base_url()) else {
+            return false;
+        };
+        let host = url.host_str().unwrap_or_default();
+        let local = host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|address| address.is_loopback());
+        !self.api_key.trim().is_empty() && url.scheme() == "http" && !local
     }
 }
 
@@ -478,7 +483,25 @@ mod tests {
         assert_eq!(openai.url, "http://localhost:11434/v1/chat/completions");
         assert_eq!(openai.body["messages"][3]["role"], "tool");
         assert!(!config.leaks_key());
-        config.base_url = "http://10.0.0.5/v1".into();
-        assert!(config.leaks_key());
+        config.api_key = "k".into();
+        for url in [
+            "http://10.0.0.5/v1",
+            "HTTP://10.0.0.5/v1",
+            "http://localhost.example.com/v1",
+            "http://127.0.0.1.example.com/v1",
+            "http://127.0.0.1@example.com/v1",
+        ] {
+            config.base_url = url.into();
+            assert!(config.leaks_key(), "{url}");
+        }
+        for url in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.2/v1",
+            "http://[::1]:8080",
+            "https://example.com",
+        ] {
+            config.base_url = url.into();
+            assert!(!config.leaks_key(), "{url}");
+        }
     }
 }

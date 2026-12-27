@@ -67,9 +67,16 @@ pub struct Profile {
     pub env_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
+    /// Unset follows the environment: production starts read-only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only: Option<bool>,
 }
 
 impl Profile {
+    pub fn is_read_only(&self) -> bool {
+        self.read_only.unwrap_or(self.env == Environment::Prod)
+    }
+
     /// Sidebar label of the environment group.
     pub fn env_name(&self) -> String {
         self.env_label

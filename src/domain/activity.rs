@@ -1,6 +1,7 @@
 //! The activity log: what was run, on which connection, and how it went.
 //! Passwords and tokens are masked before an entry is stored.
 
+use crate::domain::export::guard_formula;
 use crate::domain::secrets::is_secret_name;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -227,15 +228,7 @@ impl Entry {
 }
 
 pub fn to_csv(entries: &[&Entry]) -> String {
-    let field = |text: &str| {
-        // A leading =, +, - or @ is run as a formula by spreadsheets.
-        let guard = if text.starts_with(['=', '+', '-', '@']) {
-            "'"
-        } else {
-            ""
-        };
-        format!("\"{guard}{}\"", text.replace('"', "\"\""))
-    };
+    let field = |text: &str| format!("\"{}\"", guard_formula(text).replace('"', "\"\""));
     let mut out = "time,connection,duration_ms,rows,statement,error\n".to_string();
     for entry in entries {
         let time = chrono::DateTime::from_timestamp_millis(entry.ts)

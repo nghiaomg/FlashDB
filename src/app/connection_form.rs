@@ -3,17 +3,21 @@
 
 use super::{AppView, run_backend};
 use crate::backend::db::{ConnectionConfig, Driver, SslSetting};
-use crate::backend::service::{self, Backend};
+use crate::backend::diagnose;
+use crate::backend::service::Backend;
 use crate::backend::types::SshTunnelSettings;
+use crate::domain::connection_hint::hint;
 use crate::domain::connection_url::{format_connection_url, url_to_profile};
 use crate::domain::dialect::driver_label;
 use crate::domain::profile::{Environment, Profile, new_profile_id};
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use serde_json::Value;
 use std::sync::Arc;
 
 const DRIVERS: [Driver; 5] = [
@@ -80,6 +84,8 @@ pub struct ConnectionForm {
     base: Profile,
     driver: Driver,
     env: Environment,
+    /// Unset follows the environment.
+    read_only: Option<bool>,
     ssl: SslChoice,
     url_mode: bool,
     ssh_enabled: bool,
@@ -144,6 +150,7 @@ impl ConnectionForm {
             backend,
             driver: config.driver,
             env: base.env,
+            read_only: base.read_only,
             ssl: SslChoice::from_config(&config),
             url_mode: false,
             ssh_enabled: config.ssh_enabled,
@@ -209,6 +216,7 @@ impl ConnectionForm {
         profile.config.id = self.base.config.id.clone();
         profile.config.name = name;
         profile.env = self.env;
+        profile.read_only = self.read_only;
         Ok(profile)
     }
 
@@ -292,6 +300,7 @@ impl ConnectionForm {
         self.ssh_enabled = config.ssh_enabled;
         self.ssh_key_auth = uses_key(config);
         self.env = profile.env;
+        self.read_only = profile.read_only;
         self.base = profile.clone();
         let fields = [
             (&self.name, config.name.clone()),
@@ -332,22 +341,10 @@ impl ConnectionForm {
         run_backend(
             cx,
             backend,
-            move |_| async move { service::connection_test(config).await },
+            move |_| async move { diagnose::connection_test(config).await },
             move |this, reply, cx| {
                 this.testing = false;
-                this.message = Some(if reply["ok"].as_bool() == Some(true) {
-                    let version = reply["serverVersion"].as_str().unwrap_or("").to_string();
-                    (
-                        true,
-                        format!(
-                            "{} · {version}",
-                            i18n::t("connectionDialog.connectionSuccessful")
-                        )
-                        .into(),
-                    )
-                } else {
-                    (false, AppView::reply_error(&reply).into())
-                });
+                this.message = Some(test_report(&reply));
                 cx.notify();
             },
         );
@@ -418,6 +415,39 @@ fn url_error_text(error: &crate::domain::connection_url::UrlParseError) -> Strin
     }
 }
 
+/// Each step of a connection test on its own line, then the outcome.
+fn test_report(reply: &Value) -> (bool, SharedString) {
+    let ok = reply["ok"].as_bool() == Some(true);
+    let mut lines: Vec<String> = reply["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|step| {
+            let mark = if step["error"].is_null() {
+                "✓"
+            } else {
+                "✗"
+            };
+            let name = step["name"].as_str().unwrap_or("");
+            let name = i18n::t(&format!("diagnose.{name}"));
+            format!("{mark} {name} · {} ms", step["ms"].as_u64().unwrap_or(0))
+        })
+        .collect();
+    if ok {
+        let version = reply["serverVersion"].as_str().unwrap_or("");
+        // Without the build notes some servers append.
+        let version = version.split(" (").next().unwrap_or("");
+        let done = i18n::t("connectionDialog.connectionSuccessful");
+        lines.push(format!("{done} · {version}"));
+    } else {
+        lines.push(AppView::reply_error(reply));
+        if let Some(cause) = hint(reply["error"].as_str().unwrap_or("")) {
+            lines.push(i18n::t(&format!("diagnose.hint.{cause}")));
+        }
+    }
+    (ok, lines.join("\n").into())
+}
+
 impl Render for ConnectionForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode_row = h_flex()
@@ -478,6 +508,15 @@ impl Render for ConnectionForm {
                         cx,
                     )
                 }));
+
+        let read_only = self.read_only.unwrap_or(self.env == Environment::Prod);
+        let read_only_row = Checkbox::new("connection-read-only")
+            .label(i18n::t("connectionDialog.readOnly"))
+            .checked(read_only)
+            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                this.read_only = Some(*checked);
+                cx.notify();
+            }));
 
         let ssl_row = h_flex().gap_1().children(
             [
@@ -686,7 +725,8 @@ impl Render for ConnectionForm {
                             .text_color(cx.theme().muted_foreground)
                             .child(i18n::t("connectionDialog.environment")),
                     )
-                    .child(env_row),
+                    .child(env_row)
+                    .child(h_flex().child(read_only_row)),
             )
             .children(message)
             .child(

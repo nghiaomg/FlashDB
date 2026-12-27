@@ -3,6 +3,30 @@
 
 use crate::domain::format::{neutral_row, neutral_value};
 use serde_json::{Map, Value};
+use std::borrow::Cow;
+
+/// Spreadsheets run a cell that starts so as a formula; a plain number is safe.
+fn is_formula(text: &str) -> bool {
+    text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.parse::<f64>().is_err()
+}
+
+/// `text` behind a `'`, which makes a spreadsheet show it rather than run it.
+/// Text that already looks so gets one more, so that importing gives it back.
+pub fn guard_formula(text: &str) -> Cow<'_, str> {
+    if is_formula(text.trim_start_matches('\'')) {
+        Cow::Owned(format!("'{text}"))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+/// Takes back what [`guard_formula`] put in front.
+pub fn unguard_formula(text: &str) -> &str {
+    match text.strip_prefix('\'') {
+        Some(rest) if is_formula(rest.trim_start_matches('\'')) => rest,
+        _ => text,
+    }
+}
 
 fn csv_escape(value: &Value) -> String {
     let text = match value {
@@ -12,10 +36,11 @@ fn csv_escape(value: &Value) -> String {
         Value::Bool(flag) => flag.to_string(),
         Value::Number(number) => number.to_string(),
     };
+    let text = guard_formula(&text);
     if text.contains(['"', ',', '\r', '\n']) {
         format!("\"{}\"", text.replace('"', "\"\""))
     } else {
-        text
+        text.into_owned()
     }
 }
 
@@ -127,5 +152,29 @@ mod xlsx_tests {
         let data = read_table("out.xlsx", &bytes).unwrap();
         assert_eq!(data.headers, fields);
         assert_eq!(data.rows, [["9007199254740993", "1.5", "Ân", "true", ""]]);
+    }
+}
+
+#[cfg(test)]
+mod csv_tests {
+    use super::rows_to_csv;
+    use crate::domain::import_formats::parse_delimited;
+    use serde_json::{Map, Value};
+
+    #[test]
+    fn cells_cannot_run_as_formulas_and_import_unchanged() {
+        let cells = ["=1+1", "@cmd", "-2+3", "'=quoted", "-5", "+1.5e3", "'plain"];
+        let rows: Vec<Map<String, Value>> = cells
+            .iter()
+            .map(|cell| Map::from_iter([("v".to_string(), Value::String(cell.to_string()))]))
+            .collect();
+        let csv = rows_to_csv(&rows, &["v".to_string()]);
+        assert_eq!(
+            csv,
+            "v\r\n'=1+1\r\n'@cmd\r\n'-2+3\r\n''=quoted\r\n-5\r\n+1.5e3\r\n'plain"
+        );
+        let back = parse_delimited(&csv, ',');
+        let back: Vec<&str> = back.rows.iter().map(|row| row[0].as_str()).collect();
+        assert_eq!(back, cells);
     }
 }

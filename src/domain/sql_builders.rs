@@ -295,6 +295,24 @@ fn numeric_literal(text: &str) -> Option<String> {
     Some(js_number(n))
 }
 
+/// The operators a filter rule may name.
+pub const RULE_OPERATORS: [&str; 14] = [
+    "=",
+    "!=",
+    "<",
+    "<=",
+    ">",
+    ">=",
+    "LIKE",
+    "NOT LIKE",
+    "ILIKE",
+    "NOT ILIKE",
+    "IS NULL",
+    "IS NOT NULL",
+    "IN",
+    "NOT IN",
+];
+
 pub fn build_rule_sql(
     driver: Driver,
     column: &str,
@@ -309,14 +327,20 @@ pub fn build_rule_sql(
         None => dialect::quote_ident(driver, column),
     };
 
+    // The operator is put into the SQL as it is, so no other may pass; a rule
+    // that names one matches nothing rather than everything.
+    if !RULE_OPERATORS.contains(&operator) {
+        return "1 = 0".to_string();
+    }
+
     if operator == "IS NULL" || operator == "IS NOT NULL" {
         return format!("{col_ident} {operator}");
     }
 
     if matches!(operator, "LIKE" | "NOT LIKE" | "ILIKE" | "NOT ILIKE") {
-        let mut escaped = value.replace('\'', "''");
-        if !escaped.contains('%') {
-            escaped = format!("%{escaped}%");
+        let mut pattern = value.to_string();
+        if !pattern.contains('%') {
+            pattern = format!("%{pattern}%");
         }
         let effective = if driver == Driver::MySql && operator.contains("ILIKE") {
             operator.replace("ILIKE", "LIKE")
@@ -326,7 +350,7 @@ pub fn build_rule_sql(
         return format!(
             "{} {effective} {}",
             dialect::text_cast(driver, &col_ident),
-            dialect::string_literal(driver, &escaped)
+            dialect::string_literal(driver, &pattern)
         );
     }
 
@@ -585,6 +609,13 @@ pub fn build_insert_sql(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rule_takes_only_listed_operators_and_quotes_once() {
+        let rule = |operator, value| build_rule_sql(Driver::Postgres, "a", operator, value, 25);
+        assert_eq!(rule("= 1 OR 1 =", "x"), "1 = 0");
+        assert!(rule("LIKE", "O'Hara").ends_with("'%O''Hara%'"));
+    }
 
     #[test]
     fn rule_on_joined_column_quotes_table_and_column_separately() {

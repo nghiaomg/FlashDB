@@ -2,7 +2,7 @@
 //! Port of `QueryTab.svelte`, `ResultView.svelte` and `QueryPlanVisualizer.svelte`.
 
 use super::chart_view::{ChartChoice, render_chart};
-use super::grid::{RowsDelegate, fields_from_reply, rows_from_reply};
+use super::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
 use super::history::HistoryPanel;
 use super::plan_view::render_plan;
 use super::{AppView, TabBody, run_backend, ui};
@@ -23,7 +23,41 @@ use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde_json::Value;
+use serde_json::{Map, Value};
+
+/// The rows of one statement, kept while another's are on screen.
+pub struct ResultSet {
+    pub fields: Vec<GridField>,
+    pub rows: Vec<Map<String, Value>>,
+    pub message: SharedString,
+    pub statement: String,
+    /// Whether the database has rows past those loaded.
+    pub more: bool,
+}
+
+impl ResultSet {
+    fn from_reply(reply: &Value) -> ResultSet {
+        let row_count = reply["rowCount"].as_u64().unwrap_or(0);
+        let elapsed = reply["elapsedMs"].as_u64().unwrap_or(0);
+        let command = reply["command"].as_str().unwrap_or("");
+        let more = reply["more"].as_bool() == Some(true);
+        let count = match more {
+            true => format!("{row_count}+"),
+            false => row_count.to_string(),
+        };
+        let message = match command {
+            "" => format!("{count} · {elapsed} ms"),
+            _ => format!("{command} · {count} · {elapsed} ms"),
+        };
+        ResultSet {
+            fields: fields_from_reply(reply),
+            rows: rows_from_reply(reply),
+            message: message.into(),
+            statement: reply["statement"].as_str().unwrap_or("").to_string(),
+            more,
+        }
+    }
+}
 
 pub struct QueryTab {
     pub connection_id: String,
@@ -38,6 +72,9 @@ pub struct QueryTab {
     pub show_stats: bool,
     /// The chart shown in place of the table, if any.
     pub chart: Option<ChartChoice>,
+    /// One per statement of the last run; the grid holds the `shown` one.
+    pub results: Vec<ResultSet>,
+    pub shown: usize,
     /// Loads column names as the script starts naming tables.
     pub _editor_changes: Option<Subscription>,
 }
@@ -70,15 +107,40 @@ impl QueryTab {
             running: false,
             show_stats: false,
             chart: None,
+            results: Vec::new(),
+            shown: 0,
             _editor_changes: None,
         }
+    }
+
+    /// Shows result `index` in the grid and returns its summary line.
+    fn show_result(&mut self, index: usize, cx: &mut Context<AppView>) -> String {
+        let Some(result) = self.results.get(index) else {
+            return String::new();
+        };
+        let (fields, rows) = (result.fields.clone(), result.rows.clone());
+        self.shown = index;
+        self.message = result.message.clone();
+        self.grid.update(cx, |grid, cx| {
+            let delegate = grid.delegate_mut();
+            delegate.fields = fields;
+            delegate.rows = rows;
+            grid.refresh(cx);
+        });
+        self.message.to_string()
     }
 
     pub fn editor_text(&self, cx: &App) -> String {
         self.editor.read(cx).value().to_string()
     }
 
-    pub fn render(&self, id: u64, cx: &mut Context<AppView>) -> impl IntoElement {
+    pub fn render(
+        &self,
+        id: u64,
+        in_transaction: bool,
+        read_only: bool,
+        cx: &mut Context<AppView>,
+    ) -> impl IntoElement {
         let running = self.running;
         let is_sql = self.driver.is_sql();
         let has_rows = self.plan.is_none() && !self.grid.read(cx).delegate().fields.is_empty();
@@ -179,6 +241,17 @@ impl QueryTab {
                         "Ctrl + Enter"
                     }),
             )
+            // A read-only connection gives every statement its own transaction.
+            .children((is_sql && !in_transaction && !read_only).then(|| {
+                Button::new(("begin", id))
+                    .ghost()
+                    .small()
+                    .label(i18n::t("transaction.begin"))
+                    .disabled(running)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_query(id, "BEGIN".to_string(), false, cx);
+                    }))
+            }))
             .child(div().flex_1())
             .children(is_sql.then(|| {
                 Button::new(("multi-env", id))
@@ -285,14 +358,88 @@ impl QueryTab {
             },
         };
 
+        let transaction = in_transaction.then(|| {
+            let end = |label: &'static str, statement: &'static str| {
+                Button::new((label, id))
+                    .small()
+                    .label(i18n::t(label))
+                    .disabled(running)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_query(id, statement.to_string(), false, cx);
+                    }))
+            };
+            let commit = end("transaction.commit", "COMMIT").primary();
+            let rollback = end("transaction.rollback", "ROLLBACK").outline();
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().warning)
+                .text_sm()
+                .child(div().flex_1().child(i18n::t("transaction.open")))
+                .child(commit)
+                .child(rollback)
+        });
+
+        let strip = (self.results.len() > 1 && self.plan.is_none()).then(|| {
+            h_flex()
+                .gap_1()
+                .flex_wrap()
+                .flex_shrink_0()
+                .children((0..self.results.len()).map(|index| {
+                    let label = i18n::tv("result.set", &[("n", (index + 1).to_string())]);
+                    let button = Button::new(("result-set", index)).xsmall().label(label);
+                    let button = match index == self.shown {
+                        true => button.primary(),
+                        false => button.ghost(),
+                    };
+                    button.on_click(
+                        cx.listener(move |this, _, _, cx| this.select_result(id, index, cx)),
+                    )
+                }))
+        });
+        let more = self
+            .results
+            .get(self.shown)
+            .filter(|result| result.more && self.plan.is_none())
+            .map(|result| {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(i18n::tv(
+                                "result.partial",
+                                &[("count", result.rows.len().to_string())],
+                            )),
+                    )
+                    .child(
+                        Button::new(("load-more", id))
+                            .xsmall()
+                            .outline()
+                            .label(i18n::t("result.loadMore"))
+                            .disabled(running)
+                            .on_click(cx.listener(move |this, _, _, cx| this.load_more(id, cx))),
+                    )
+            });
+
         v_flex()
             .size_full()
             .p_3()
             .gap_2()
             .child(Editor::new(&self.editor).h(px(190.)))
             .child(toolbar)
+            .children(transaction)
             .child(status)
             .children(stats)
+            .children(strip)
             .child(
                 h_flex()
                     .flex_1()
@@ -310,6 +457,7 @@ impl QueryTab {
                         )
                     }),
             )
+            .children(more)
     }
 }
 
@@ -385,7 +533,15 @@ impl AppView {
             cx,
             self.backend.clone(),
             move |backend| async move {
-                service::run_cancellable(&backend, &run_key, &target, &statement, explain).await
+                match explain {
+                    true => {
+                        service::run_cancellable(&backend, &run_key, &target, &statement, true)
+                            .await
+                    }
+                    false => {
+                        service::script_cancellable(&backend, &run_key, &target, &statement).await
+                    }
+                }
             },
             move |this, reply, cx| {
                 this.apply_query_reply(tab_id, connection_id, sql, explain, reply, cx)
@@ -413,6 +569,12 @@ impl AppView {
         reply: Value,
         cx: &mut Context<Self>,
     ) {
+        match reply["inTransaction"].as_bool() {
+            Some(true) => self.transactions.insert(connection_id.clone()),
+            Some(false) => self.transactions.remove(&connection_id),
+            // A canceled run says nothing about the state.
+            None => false,
+        };
         let ok = reply["ok"].as_bool() == Some(true);
         let error = (!ok).then(|| Self::reply_error(&reply));
         let mut summary = String::new();
@@ -429,33 +591,33 @@ impl AppView {
                 query.error = None;
                 query.message = SharedString::from("EXPLAIN");
                 summary = "EXPLAIN".to_string();
+            } else if ok && matches!(sql.as_str(), "BEGIN" | "COMMIT" | "ROLLBACK") {
+                // Ending or starting a transaction leaves the rows on screen.
+                query.error = None;
+                query.message = sql.clone().into();
+                summary = sql.clone();
             } else if ok {
-                let fields = fields_from_reply(&reply);
-                let rows = rows_from_reply(&reply);
-                let row_count = reply["rowCount"].as_u64().unwrap_or(0);
-                let elapsed = reply["elapsedMs"].as_u64().unwrap_or(0);
-                let command = reply["command"].as_str().unwrap_or("").to_string();
+                let results: Vec<ResultSet> = reply["results"]
+                    .as_array()
+                    .map(|items| items.iter().map(ResultSet::from_reply).collect())
+                    .unwrap_or_default();
+                // The last that has rows to show, as a script's answer.
+                let shown = results
+                    .iter()
+                    .rposition(|result| !result.fields.is_empty())
+                    .unwrap_or(results.len().saturating_sub(1));
                 query.plan = None;
                 query.error = None;
-                query.grid.update(cx, |grid, cx| {
-                    let delegate = grid.delegate_mut();
-                    delegate.fields = fields;
-                    delegate.rows = rows;
-                    grid.refresh(cx);
-                });
-                summary = if command.is_empty() {
-                    format!("{row_count} · {elapsed} ms")
-                } else {
-                    format!("{command} · {row_count} · {elapsed} ms")
-                };
-                query.message = SharedString::from(summary.clone());
+                query.results = results;
+                summary = query.show_result(shown, cx);
             } else {
                 query.error = error.clone().map(SharedString::from);
             }
         }
 
         // Failed runs are kept too: they are what one comes back to fix.
-        if !explain {
+        // The transaction buttons' statements are not worth keeping.
+        if !explain && !matches!(sql.as_str(), "BEGIN" | "COMMIT" | "ROLLBACK") {
             let ts = now_millis();
             prefs::push_query_history(
                 &self.backend.store,
@@ -475,6 +637,67 @@ impl AppView {
             None => self.set_status(summary),
         }
         cx.notify();
+    }
+
+    /// Puts another statement's result on screen.
+    pub fn select_result(&mut self, tab_id: u64, index: usize, cx: &mut Context<Self>) {
+        if let Some(query) = self.query_tab_mut(tab_id) {
+            query.chart = None;
+            let summary = query.show_result(index, cx);
+            self.set_status(summary);
+            cx.notify();
+        }
+    }
+
+    /// Appends the next page of the result on screen.
+    pub fn load_more(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(query) = self.query_tab_mut(tab_id) else {
+            return;
+        };
+        let index = query.shown;
+        let Some(result) = query.results.get(index).filter(|result| result.more) else {
+            return;
+        };
+        let (statement, offset) = (result.statement.clone(), result.rows.len());
+        let connection = query.connection_id.clone();
+        query.running = true;
+        cx.notify();
+        let sent = statement.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move {
+                service::query_page(&backend, &connection, &sent, offset).await
+            },
+            move |this, reply, cx| {
+                let error =
+                    (reply["ok"].as_bool() != Some(true)).then(|| Self::reply_error(&reply));
+                let Some(query) = this.query_tab_mut(tab_id) else {
+                    return;
+                };
+                query.running = false;
+                // The script may have been run again meanwhile.
+                let result = query
+                    .results
+                    .get_mut(index)
+                    .filter(|result| result.statement == statement && result.rows.len() == offset);
+                if let Some(result) = result {
+                    match error {
+                        Some(error) => query.error = Some(error.into()),
+                        None => {
+                            result.rows.extend(rows_from_reply(&reply));
+                            result.more = reply["more"].as_bool() == Some(true);
+                            let plus = if result.more { "+" } else { "" };
+                            result.message = format!("{}{plus}", result.rows.len()).into();
+                            if query.shown == index {
+                                query.show_result(index, cx);
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn export_tab(&mut self, tab_id: u64, csv: bool, cx: &mut Context<Self>) {

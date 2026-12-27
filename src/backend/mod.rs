@@ -4,6 +4,7 @@
 
 pub mod backup;
 pub mod db;
+pub mod diagnose;
 pub mod drivers;
 pub mod llm_client;
 pub mod mongo;
@@ -15,3 +16,4 @@ pub mod snapshot;
 pub mod ssh_tunnel;
 pub mod store;
 pub mod types;
+pub mod vault;

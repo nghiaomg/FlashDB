@@ -68,7 +68,8 @@ jobs:
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libvulkan-dev libasound2-dev libzstd-dev
       - name: Test
-        run: cargo test --locked -- --include-ignored
+        # The keychain test runs on the desktop systems, which have one.
+        run: cargo test --locked -- --include-ignored --skip system_keychain
         env:
           FLASHDB_TEST_PG: 127.0.0.1
           FLASHDB_TEST_MYSQL: 127.0.0.1
@@ -88,3 +89,5 @@ jobs:
       - uses: swatinem/rust-cache@v2
       - name: Test
         run: cargo test --locked
+      - name: Test the system keychain
+        run: cargo test --locked system_keychain -- --ignored

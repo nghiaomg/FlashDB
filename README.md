@@ -61,13 +61,13 @@ and run `flashdb`.
 
 | | |
 | --- | --- |
-| **Query** | SQL editor with formatting and `EXPLAIN`, visual query builder, filter builder, history, snippets in folders |
-| **Data** | Paged grids, inline editing with a SQL preview, CSV / JSON / XLSX import and export, sensitive-data masking |
+| **Query** | SQL editor with formatting and `EXPLAIN`, a result per statement, transaction controls, visual query builder, filter builder, history, snippets in folders |
+| **Data** | Paged grids, foreign keys you can follow, inline editing with a SQL preview, CSV / JSON / XLSX import and export, sensitive-data masking |
 | **Insight** | Charts, column profile, ER diagram, schema check, compare two schemas or row sets, server monitor |
 | **PostgreSQL** | Table and index forms, `ALTER TABLE`, grants, roles, `VACUUM` / `REINDEX`, impact analysis before a drop |
 | **MongoDB** | Documents, sampled schema, indexes (TTL, wildcard), validation rules, explain, aggregation builder |
-| **Safety** | Backup and restore with checksums, activity log with masked passwords, SSH tunnels, TLS with client certificates |
-| **Comfort** | Command palette (`Ctrl/Cmd+K`), connections grouped by environment, light and dark, English and Vietnamese |
+| **Safety** | Read-only connections, a dry run before `INSERT` / `UPDATE` / `DELETE`, passwords in the system keychain, backup and restore with checksums, activity log with masked passwords, SSH tunnels, TLS with client certificates |
+| **Comfort** | Tabs restored on restart, step-by-step connection test, command palette (`Ctrl/Cmd+K`), connections grouped by environment, light and dark, English and Vietnamese |
 
 ## Chat mode and what the model sees
 
@@ -85,7 +85,8 @@ Chat is the default mode, for SQL connections. Set it up under
   results and error messages are masked. These checks cannot see into a view or
   function that already exists, so connect the chat with a database login that
   has only the rights it needs.
-- The API key and the conversations are saved in the settings file in plain text.
+- The API key is kept in the system keychain; the conversations are saved in the
+  settings file in plain text.
 
 ## Supported engines
 
@@ -177,6 +178,39 @@ The image also contains mingw-w64 and the `x86_64-pc-windows-gnu` target, so
 the Windows code path can be type-checked from Linux with
 `cargo check --target x86_64-pc-windows-gnu`.
 
+## Dry run
+
+Running a single `INSERT`, `UPDATE` or `DELETE` first tries it in a transaction
+that is rolled back, and shows the rows it would change (`old → new`, the first
+100) and how many. Nothing is written until you press *Apply*.
+
+- *Apply* stays off when the trial fails.
+- Scripts with several statements are not previewed.
+- Statements that call what cannot be undone (ending another session, `dblink`,
+  `setval`, advisory locks, …) are not tried.
+- The trial runs in a session of its own, with the tab's `search_path` and role
+  (PostgreSQL) or current database (MySQL). Other session settings and
+  temporary tables are not carried over.
+- `UPDATE` and `DELETE` with joins or `LIMIT` show the count only.
+- MySQL tables that are not InnoDB cannot roll back, so they are never tried.
+- A trial run still takes locks briefly and can consume sequence numbers, and
+  whatever a trigger does outside the database is not undone.
+- The data can change between the preview and *Apply*.
+
+## Read-only connections and transactions
+
+A connection marked read-only, the default for the *Production* environment,
+refuses statements that write. PostgreSQL and MySQL also run every statement,
+one at a time, in a read-only transaction that is rolled back. Functions that act
+outside a transaction, such as `pg_terminate_backend`, are refused by name, but
+a name list cannot know your own functions. For DuckDB, MongoDB and Redis the
+check rests on the app. Where it matters, use a database login without write
+rights.
+
+A transaction belongs to the connection, so it covers every tab that uses it.
+While one is open the app refuses its own batches (grid edits, imports), which
+would otherwise commit it.
+
 ## Persisted data
 
 Settings are stored as one pretty-printed JSON file:
@@ -188,10 +222,15 @@ Settings are stored as one pretty-printed JSON file:
 It holds `connections`, `activeConnectionId`, `snippets`, the chat
 conversations, and the `preferences` group (`theme`, `language`, `classicMode`,
 `llm`, `chatAutoRun`, `chatShareRows`, `queryHistory`, `deleteHistory`,
-`renameHistory`, `activityLog`). This is the same location the Tauri build used,
+`renameHistory`, `activityLog`, `session`). This is the same location the Tauri build used,
 so existing profiles are read unchanged.
 
-Passwords are stored in this file in plain text, as they were before.
+Database, SSH and key passwords and the API key are stored in the system
+keychain (Windows Credential Manager, macOS Keychain, Secret Service on Linux);
+the file holds only a marker. Older files are moved over on the first start.
+Where there is no keychain, for example a Linux session without a Secret
+Service, they stay in the file in plain text, and *Settings* says so. A version
+older than 0.1.7 cannot read passwords that have been moved.
 
 ## Localisation
 
@@ -210,7 +249,8 @@ artifacts.
 
 ## Good to know
 
-- Passwords of saved connections are stored in the settings file in plain text.
+- Long reads in the editor load 1000 rows at a time. Export and charts use the
+  loaded rows, and paging without `ORDER BY` can repeat or skip rows.
 - Release builds are not signed, and there are no installers yet.
 - Some features of the earlier Tauri app are not ported yet, among them JSON
   backups of SQL databases and copying tables between two kinds of database.
