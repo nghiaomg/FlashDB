@@ -28,7 +28,8 @@ Ask in plain words, or write the query yourself. Pure Rust, GPU-rendered, no web
 
 - **One window for five engines.** Relational, document and key-value stores
   share the same explorer, tabs and grids.
-- **AI that waits for you.** The model proposes SQL; you run or decline it.
+- **AI that waits for you.** The model proposes SQL, MongoDB or Redis commands;
+  you run or decline them.
 - **Careful with your data.** Edits are previewed, backups carry checksums, and
   passwords are masked in the activity log.
 - **Native.** Rust and [GPUI](https://www.gpui.rs/), the UI framework from Zed:
@@ -92,25 +93,31 @@ running.
 
 ## Chat mode and what the model sees
 
-Chat is the default mode, for SQL connections. Set it up under
+Chat is the default mode. Set it up under
 *Settings › AI Agent* with an Anthropic key, or any OpenAI-compatible server
 (OpenAI, OpenRouter, Ollama, …).
 
-- Table and column names are sent to the model. Result rows are not, unless you
-  turn on *AI sees results*.
+- Table and column names are sent to the model; for MongoDB, collection and
+  field names; for Redis, the shapes of key names (`user:*:profile`) and hash
+  fields. Result rows are not, unless you turn on *AI sees results*.
 - A result card draws charts and exports to CSV, JSON or XLSX, without going
   through the model.
 - In Classic mode, a failed statement has *Explain and fix*. It sends the
   statement, the error without the values it quotes, and table and column
   names. The suggestion is shown as a change, and nothing runs until you do.
 - *Auto-run reads* is off by default. When on, read-only scripts run without
-  asking, inside a read-only transaction that the database enforces.
+  asking. SQL databases run them in a read-only transaction that they enforce;
+  for MongoDB and Redis the check rests on the app.
 - Database accounts and passwords are not given to the model. Scripts that
   reach for credential catalogs, server files, other sessions or account
   statements are refused, known secrets are cut from everything sent, and
   results and error messages are masked. These checks cannot see into a view or
   function that already exists, so connect the chat with a database login that
   has only the rights it needs.
+- On MongoDB and Redis only known data commands run. MongoDB commands name an
+  ordinary collection outside the `admin`, `local` and `config` databases; on
+  Redis, `ACL`, `CONFIG`, `CLIENT`, `SLOWLOG`, scripts and server commands are
+  refused.
 - The API key is kept in the system keychain; the conversations are saved in the
   settings file in plain text.
 

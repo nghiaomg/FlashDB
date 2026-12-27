@@ -122,7 +122,10 @@ fn tool_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "sql": { "type": "string", "description": "The SQL script to run." },
+            "sql": {
+                "type": "string",
+                "description": "The script to run, written as the instructions say."
+            },
             "purpose": {
                 "type": "string",
                 "description": "A few words, in the user's language, on what it does."
@@ -132,8 +135,8 @@ fn tool_schema() -> Value {
     })
 }
 
-const TOOL_DESCRIPTION: &str = "Run SQL on the connected database. The user sees the script and \
-    the result, and may decline to run it.";
+const TOOL_DESCRIPTION: &str = "Run a script on the connected database. The user sees the \
+    script and the result, and may decline to run it.";
 
 pub fn request(config: &Config, system: &str, messages: &[Message]) -> Request {
     let key = config.api_key.trim().to_string();

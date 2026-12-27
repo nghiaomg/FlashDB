@@ -733,3 +733,60 @@ async fn a_failed_dry_run_offers_a_fix(cx: &mut TestAppContext) {
         assert!(query.error.is_some() && query.fix.is_some());
     });
 }
+
+/// On Redis and MongoDB a change waits for the user even with auto-run on, and
+/// a command that reaches accounts is never offered.
+#[gpui_kit::test]
+async fn chat_commands_for_redis_and_mongodb_are_held_to_their_lists(cx: &mut TestAppContext) {
+    use crate::core::model::conversation::State;
+    let app = TestApp::open(cx).await;
+    for (driver, private, change) in [
+        (Driver::Redis, "ACL LIST", "DEL a"),
+        (
+            Driver::MongoDb,
+            r#"{"operation":"find","database":"admin","collection":"system.users"}"#,
+            r#"{"operation":"deleteMany","database":"shop","collection":"orders"}"#,
+        ),
+    ] {
+        app.update(cx, |view, _, cx| {
+            let id = format!("{driver:?}");
+            view.profiles.push(Profile {
+                config: ConnectionConfig {
+                    id: id.clone(),
+                    driver,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let calls: Vec<serde_json::Value> = [private, change]
+                .iter()
+                .enumerate()
+                .map(|(index, script)| {
+                    let arguments = json!({ "sql": script }).to_string();
+                    json!({ "index": index, "id": format!("{id}-{index}"),
+                        "function": { "arguments": arguments } })
+                })
+                .collect();
+            let event = json!({ "choices": [{ "delta": { "tool_calls": calls } }] });
+            let mut reply = crate::core::llm::Reply::default();
+            reply
+                .line(
+                    crate::core::llm::Provider::OpenAi,
+                    &format!("data: {event}"),
+                )
+                .unwrap();
+            view.chat.auto_run = true;
+            view.chat.current = Default::default();
+            view.chat.current.connection_id = id;
+            view.receive_reply(Ok(reply), cx);
+            let states: Vec<State> = view
+                .chat
+                .current
+                .open_queries()
+                .iter()
+                .map(|query| query.state.clone())
+                .collect();
+            assert_eq!(states, [State::Failed, State::Waiting], "{driver:?}");
+        });
+    }
+}

@@ -381,7 +381,12 @@ impl Conn {
     /// session opened for it alone: see [`crate::core::service::query_read_only`].
     pub async fn run_read_only(&self, sql: &str) -> Result<QueryOutput, String> {
         if !self.driver().is_sql() {
-            return Err("Read-only runs need a SQL connection".to_string());
+            // MongoDB and Redis have no read-only session to ask for, so the
+            // names of the commands are the guard.
+            if !self.only_reads(sql) {
+                return Err(read_only::REFUSED.to_string());
+            }
+            return self.send(sql).await;
         }
         if !read_only::sql_allowed(self.driver(), sql) {
             return Err(read_only::REFUSED.to_string());

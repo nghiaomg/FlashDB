@@ -262,28 +262,58 @@ impl Secrets {
     pub fn rows(&self, rows: &[Map<String, Value>]) -> Vec<Map<String, Value>> {
         rows.iter()
             .map(|row| {
+                // A settings table, or a Redis hash, names its value in a
+                // column of its own.
+                let named = ["field", "key", "member", "name"].iter().any(|column| {
+                    row.get(*column)
+                        .and_then(Value::as_str)
+                        .is_some_and(is_secret_name)
+                });
                 row.iter()
-                    .map(|(name, value)| {
-                        let text = match value {
-                            Value::Null => return (name.clone(), Value::Null),
-                            Value::String(text) => text.clone(),
-                            other => other.to_string(),
+                    .map(|(column, value)| {
+                        let value = match named && column == "value" {
+                            true => Value::from(HIDDEN),
+                            false => self.masked(column, value),
                         };
-                        let value = if is_secret_name(name) || is_password_hash(&text) {
-                            Value::from(HIDDEN)
-                        } else {
-                            let clean = self.redact_database_text(&text);
-                            if clean == text {
-                                value.clone()
-                            } else {
-                                Value::from(clean)
-                            }
-                        };
-                        (name.clone(), value)
+                        (column.clone(), value)
                     })
                     .collect()
             })
             .collect()
+    }
+
+    /// One value, and whatever a document holds under it.
+    fn masked(&self, name: &str, value: &Value) -> Value {
+        if value.is_null() {
+            return Value::Null;
+        }
+        if is_secret_name(name) {
+            return Value::from(HIDDEN);
+        }
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(name, value)| (name.clone(), self.masked(name, value)))
+                    .collect(),
+            ),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.masked(name, item)).collect())
+            }
+            other => {
+                let text = match other {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                if is_password_hash(&text) {
+                    return Value::from(HIDDEN);
+                }
+                let clean = self.redact_database_text(&text);
+                match clean == text {
+                    true => other.clone(),
+                    false => Value::from(clean),
+                }
+            }
+        }
     }
 }
 

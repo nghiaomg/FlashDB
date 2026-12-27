@@ -148,10 +148,15 @@ impl Conn {
 
     /// Stops a script that writes before it reaches a read-only connection.
     fn guard(&self, script: &str) -> Result<(), String> {
-        if !self.read_only {
-            return Ok(());
+        if !self.read_only || self.only_reads(script) {
+            Ok(())
+        } else {
+            Err(read_only::REFUSED.to_string())
         }
-        let allowed = match self.driver() {
+    }
+
+    fn only_reads(&self, script: &str) -> bool {
+        match self.driver() {
             Driver::MongoDb => split_json_statements(script).iter().all(|statement| {
                 serde_json::from_str(statement).is_ok_and(|value| read_only::mongo_allowed(&value))
             }),
@@ -159,11 +164,6 @@ impl Conn {
                 .iter()
                 .all(|command| read_only::redis_allowed(&tokenize(command))),
             driver => read_only::sql_allowed(driver, script),
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(read_only::REFUSED.to_string())
         }
     }
 

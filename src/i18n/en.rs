@@ -26,7 +26,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.autoRun", "Auto-run reads"),
     (
         "chat.autoRunHint",
-        "Read-only scripts run without asking, in a read-only transaction.",
+        "Scripts that only read run without asking. On SQL databases they run in a read-only transaction.",
     ),
     ("chat.shareRows", "AI sees results"),
     (
@@ -45,10 +45,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "chat.needsConnection",
         "Connect to the database of this chat first.",
-    ),
-    (
-        "chat.sqlOnly",
-        "Chat works with SQL databases. Use Classic for MongoDB and Redis.",
     ),
     ("chat.refused", "The model declined to answer this."),
     ("chat.truncated", "The reply reached the length limit."),
@@ -773,6 +769,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("fix.apply", "Put in editor"),
     ("fix.dismiss", "Dismiss"),
+    (
+        "chat.suggestDocuments",
+        "How many documents does each collection have?",
+    ),
+    ("chat.suggestKeys", "What kinds of keys are here?"),
+    ("chat.suggestExpiry", "Which keys never expire?"),
+    (
+        "chat.unchecked",
+        "Not run: the command was not in a form the app can check.",
+    ),
     ("export.busy", "Another export is running."),
     (
         "export.running",

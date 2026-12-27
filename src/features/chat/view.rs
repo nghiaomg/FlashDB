@@ -4,6 +4,7 @@
 use crate::app::{AppView, parse_hex_color};
 use crate::core::export::FileFormat;
 use crate::core::model::conversation::{Item, Query, State};
+use crate::core::model::driver::Driver;
 use crate::features::chat::result::can_run_again;
 use crate::features::query::chart_view::{ChartTarget, ChatCard, render_chart};
 use crate::features::settings::page::Section;
@@ -198,11 +199,27 @@ impl AppView {
     fn render_welcome(&self, cx: &mut Context<Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         let ready = self.chat.config.is_ready();
-        let suggestions = [
-            "chat.suggestTables",
-            "chat.suggestCounts",
-            "chat.suggestSlow",
-        ]
+        let driver = self
+            .chat_connection()
+            .map(|id| self.table_driver(&id))
+            .unwrap_or(Driver::Postgres);
+        let suggestions = match driver {
+            Driver::MongoDb => [
+                "chat.suggestTables",
+                "chat.suggestDocuments",
+                "chat.suggestSlow",
+            ],
+            Driver::Redis => [
+                "chat.suggestTables",
+                "chat.suggestKeys",
+                "chat.suggestExpiry",
+            ],
+            _ => [
+                "chat.suggestTables",
+                "chat.suggestCounts",
+                "chat.suggestSlow",
+            ],
+        }
         .into_iter()
         .map(|key| {
             Button::new(key)
@@ -357,7 +374,12 @@ impl AppView {
                 })
         });
         let title = if query.purpose.is_empty() {
-            "SQL".to_string()
+            match self.table_driver(&self.chat.current.connection_id) {
+                Driver::MongoDb => "MongoDB",
+                Driver::Redis => "Redis",
+                _ => "SQL",
+            }
+            .to_string()
         } else {
             query.purpose.clone()
         };
@@ -421,6 +443,7 @@ impl AppView {
                 let error = match query.columns.first() {
                     Some(error) => error.clone(),
                     None if query.report.starts_with("Blocked") => i18n::t("chat.blocked"),
+                    None if query.report.starts_with("Not run") => i18n::t("chat.unchecked"),
                     None => query.report.clone(),
                 };
                 card.child(

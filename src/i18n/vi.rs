@@ -26,7 +26,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.autoRun", "Tự chạy lệnh đọc"),
     (
         "chat.autoRunHint",
-        "Script chỉ đọc chạy không cần hỏi, trong transaction chỉ đọc.",
+        "Lệnh chỉ đọc được chạy mà không hỏi. Với cơ sở dữ liệu SQL, chúng chạy trong giao dịch chỉ đọc.",
     ),
     ("chat.shareRows", "AI thấy kết quả"),
     (
@@ -45,10 +45,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     (
         "chat.needsConnection",
         "Hãy kết nối tới database của cuộc trò chuyện này trước.",
-    ),
-    (
-        "chat.sqlOnly",
-        "Chat dùng cho database SQL. Với MongoDB và Redis hãy dùng Classic.",
     ),
     ("chat.refused", "Mô hình từ chối trả lời yêu cầu này."),
     ("chat.truncated", "Câu trả lời đã chạm giới hạn độ dài."),
@@ -773,6 +769,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("fix.apply", "Đưa vào editor"),
     ("fix.dismiss", "Bỏ qua"),
+    (
+        "chat.suggestDocuments",
+        "Mỗi collection có bao nhiêu document?",
+    ),
+    ("chat.suggestKeys", "Ở đây có những loại key nào?"),
+    ("chat.suggestExpiry", "Key nào không bao giờ hết hạn?"),
+    (
+        "chat.unchecked",
+        "Không chạy: ứng dụng không kiểm tra được lệnh ở dạng này.",
+    ),
     ("export.busy", "Đang có một lần xuất file khác."),
     ("export.running", "Đang xuất ra {file}: đã ghi {count} dòng"),
     ("export.done", "Đã xuất {count} dòng ra {path}"),

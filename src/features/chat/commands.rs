@@ -1,0 +1,108 @@
+//! The scripts the chat takes for each kind of database: which may run at all,
+//! and which may run without asking.
+
+use crate::core::engine::mongo::split_json_statements;
+use crate::core::engine::redis_driver::{split_redis_commands, tokenize};
+use crate::core::model::driver::Driver;
+use crate::core::security::nosql::{Verdict, mongo_verdict, redis_verdict};
+use crate::core::security::read_only::is_read_only;
+use crate::core::security::secrets::{is_secret_name, reaches_credentials};
+
+/// What the model is told when a script is refused for what it reaches.
+pub const BLOCKED: &str = "Blocked by the app: this script could read accounts, passwords, server \
+    files, server settings or other sessions, which you are never given. Do not try another way.";
+/// What it is told when a command cannot be checked.
+pub const UNCHECKED: &str = "Not run: each MongoDB command is one JSON object with \"operation\", \
+    \"collection\" and \"database\", using an operation named in your instructions; separate \
+    commands with `;`.";
+
+/// The verdict on each command of a MongoDB or Redis script.
+fn verdicts(driver: Driver, script: &str) -> Vec<Verdict> {
+    match driver {
+        Driver::MongoDb => split_json_statements(script)
+            .iter()
+            .map(|statement| {
+                serde_json::from_str(statement)
+                    .map_or(Verdict::Malformed, |command| mongo_verdict(&command))
+            })
+            .collect(),
+        Driver::Redis => split_redis_commands(script)
+            .iter()
+            .map(|command| redis_verdict(&tokenize(command)))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Why the chat must not run `script`, approved or not.
+pub fn refusal(driver: Driver, script: &str) -> Option<&'static str> {
+    if driver.is_sql() {
+        return reaches_credentials(driver, script).then_some(BLOCKED);
+    }
+    let verdicts = verdicts(driver, script);
+    if verdicts.contains(&Verdict::Refused) {
+        Some(BLOCKED)
+    } else if verdicts.is_empty() || verdicts.contains(&Verdict::Malformed) {
+        Some(UNCHECKED)
+    } else {
+        None
+    }
+}
+
+/// Whether `script` may run before the user has seen it.
+pub fn only_reads(driver: Driver, script: &str) -> bool {
+    if driver.is_sql() {
+        return is_read_only(driver, script);
+    }
+    let verdicts = verdicts(driver, script);
+    !verdicts.is_empty() && verdicts.iter().all(|verdict| *verdict == Verdict::Reads)
+}
+
+/// Whether a Redis reply may hold a password without any name to tell by: the
+/// script asked for one, or for the values of a hash without its fields.
+pub fn replies_unnamed_secrets(driver: Driver, script: &str) -> bool {
+    driver == Driver::Redis
+        && split_redis_commands(script).iter().any(|command| {
+            let tokens = tokenize(command);
+            tokens
+                .first()
+                .is_some_and(|name| name.eq_ignore_ascii_case("hvals"))
+                || tokens.iter().skip(1).any(|word| is_secret_name(word))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_of_a_script_is_judged() {
+        let read = r#"{"operation":"find","collection":"a","database":"shop"}"#;
+        let write = r#"{"operation":"deleteOne","collection":"a","database":"shop"}"#;
+        let private = r#"{"operation":"find","collection":"system.users","database":"admin"}"#;
+        assert!(only_reads(Driver::MongoDb, &format!("{read};{read}")));
+        assert!(!only_reads(Driver::MongoDb, &format!("{read};{write}")));
+        assert_eq!(refusal(Driver::MongoDb, &format!("{read};{write}")), None);
+        assert_eq!(
+            refusal(Driver::MongoDb, &format!("{read};{private}")),
+            Some(BLOCKED)
+        );
+        assert_eq!(
+            refusal(Driver::MongoDb, &format!("{read}\n{read}")),
+            Some(UNCHECKED)
+        );
+
+        assert!(only_reads(Driver::Redis, "GET a\nTTL a"));
+        assert!(!only_reads(Driver::Redis, "GET a\nDEL a"));
+        assert_eq!(refusal(Driver::Redis, "GET a\nACL LIST"), Some(BLOCKED));
+        // Quoting does not hide a command from the check that runs it.
+        assert_eq!(refusal(Driver::Redis, "\"AC\"\"L\" LIST"), Some(BLOCKED));
+
+        assert!(replies_unnamed_secrets(
+            Driver::Redis,
+            "HGET user:1 password"
+        ));
+        assert!(replies_unnamed_secrets(Driver::Redis, "HVALS user:1"));
+        assert!(!replies_unnamed_secrets(Driver::Redis, "HGET user:1 name"));
+    }
+}
