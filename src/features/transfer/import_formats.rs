@@ -177,6 +177,8 @@ fn read_xlsx(bytes: &[u8]) -> Result<CsvData, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::export::{rows_to_csv, rows_to_xlsx};
+    use serde_json::{Map, Value, json};
 
     fn strings(rows: &[&[&str]]) -> Vec<Vec<String>> {
         rows.iter()
@@ -206,5 +208,39 @@ mod tests {
         assert_eq!(data.rows, strings(&[&["1", ""], &["", r#"{"k":true}"#]]));
         assert!(read_table("a.json", b"{}").is_err());
         assert!(read_table("a.pdf", b"x").is_err());
+    }
+
+    #[test]
+    fn a_written_workbook_reads_back_without_losing_digits() {
+        let rows = vec![
+            serde_json::from_value(json!({
+                "id": 9_007_199_254_740_993_i64, "n": 1.5, "name": "Ân", "ok": true, "gone": null
+            }))
+            .unwrap(),
+        ];
+        let fields: Vec<String> = ["id", "n", "name", "ok", "gone"]
+            .map(str::to_string)
+            .to_vec();
+        let bytes = rows_to_xlsx(&rows, &fields).unwrap();
+        let data = read_table("out.xlsx", &bytes).unwrap();
+        assert_eq!(data.headers, fields);
+        assert_eq!(data.rows, [["9007199254740993", "1.5", "Ân", "true", ""]]);
+    }
+
+    #[test]
+    fn cells_cannot_run_as_formulas_and_import_unchanged() {
+        let cells = ["=1+1", "@cmd", "-2+3", "'=quoted", "-5", "+1.5e3", "'plain"];
+        let rows: Vec<Map<String, Value>> = cells
+            .iter()
+            .map(|cell| Map::from_iter([("v".to_string(), Value::String(cell.to_string()))]))
+            .collect();
+        let csv = rows_to_csv(&rows, &["v".to_string()]);
+        assert_eq!(
+            csv,
+            "v\r\n'=1+1\r\n'@cmd\r\n'-2+3\r\n''=quoted\r\n-5\r\n+1.5e3\r\n'plain"
+        );
+        let back = parse_delimited(&csv, ',');
+        let back: Vec<&str> = back.rows.iter().map(|row| row[0].as_str()).collect();
+        assert_eq!(back, cells);
     }
 }
