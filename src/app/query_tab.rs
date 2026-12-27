@@ -78,7 +78,12 @@ impl QueryTab {
         self.editor.read(cx).value().to_string()
     }
 
-    pub fn render(&self, id: u64, cx: &mut Context<AppView>) -> impl IntoElement {
+    pub fn render(
+        &self,
+        id: u64,
+        in_transaction: bool,
+        cx: &mut Context<AppView>,
+    ) -> impl IntoElement {
         let running = self.running;
         let is_sql = self.driver.is_sql();
         let has_rows = self.plan.is_none() && !self.grid.read(cx).delegate().fields.is_empty();
@@ -179,6 +184,16 @@ impl QueryTab {
                         "Ctrl + Enter"
                     }),
             )
+            .children((is_sql && !in_transaction).then(|| {
+                Button::new(("begin", id))
+                    .ghost()
+                    .small()
+                    .label(i18n::t("transaction.begin"))
+                    .disabled(running)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_query(id, "BEGIN".to_string(), false, cx);
+                    }))
+            }))
             .child(div().flex_1())
             .children(is_sql.then(|| {
                 Button::new(("multi-env", id))
@@ -285,12 +300,40 @@ impl QueryTab {
             },
         };
 
+        let transaction = in_transaction.then(|| {
+            let end = |label: &'static str, statement: &'static str| {
+                Button::new((label, id))
+                    .small()
+                    .label(i18n::t(label))
+                    .disabled(running)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_query(id, statement.to_string(), false, cx);
+                    }))
+            };
+            let commit = end("transaction.commit", "COMMIT").primary();
+            let rollback = end("transaction.rollback", "ROLLBACK").outline();
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(cx.theme().warning)
+                .text_sm()
+                .child(div().flex_1().child(i18n::t("transaction.open")))
+                .child(commit)
+                .child(rollback)
+        });
+
         v_flex()
             .size_full()
             .p_3()
             .gap_2()
             .child(Editor::new(&self.editor).h(px(190.)))
             .child(toolbar)
+            .children(transaction)
             .child(status)
             .children(stats)
             .child(
@@ -413,6 +456,12 @@ impl AppView {
         reply: Value,
         cx: &mut Context<Self>,
     ) {
+        match reply["inTransaction"].as_bool() {
+            Some(true) => self.transactions.insert(connection_id.clone()),
+            Some(false) => self.transactions.remove(&connection_id),
+            // A canceled run says nothing about the state.
+            None => false,
+        };
         let ok = reply["ok"].as_bool() == Some(true);
         let error = (!ok).then(|| Self::reply_error(&reply));
         let mut summary = String::new();
@@ -455,7 +504,8 @@ impl AppView {
         }
 
         // Failed runs are kept too: they are what one comes back to fix.
-        if !explain {
+        // The transaction buttons' statements are not worth keeping.
+        if !explain && !matches!(sql.as_str(), "BEGIN" | "COMMIT" | "ROLLBACK") {
             let ts = now_millis();
             prefs::push_query_history(
                 &self.backend.store,

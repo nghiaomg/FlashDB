@@ -4,13 +4,17 @@ use crate::backend::redis_driver::{RedisSession, split_redis_commands, tokenize}
 use crate::backend::ssh_tunnel::{self, SshTunnel};
 use crate::backend::types::{SshTunnelSettings, TlsSettings};
 use crate::backend::vault;
+use crate::domain::query_guard::transaction_after;
 use crate::domain::read_only;
 use mysql_async::prelude::Queryable;
 use serde_json::{Map, Value, json};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_postgres::SimpleQueryMessage;
+
+pub const OPEN_TRANSACTION: &str = "Commit or roll back the open transaction first";
 
 /// All driver errors cross IPC; strip URI userinfo/passwords before returning.
 pub(crate) fn driver_error<E: std::fmt::Display + 'static>(error: E) -> String {
@@ -71,6 +75,8 @@ enum ConnKind {
 pub struct Conn {
     inner: ConnKind,
     read_only: bool,
+    /// Whether the script runs left a transaction open.
+    in_transaction: AtomicBool,
     _tunnel: Option<Arc<SshTunnel>>,
 }
 
@@ -79,6 +85,7 @@ impl Conn {
         Conn {
             inner,
             read_only: false,
+            in_transaction: AtomicBool::new(false),
             _tunnel: tunnel,
         }
     }
@@ -128,6 +135,18 @@ impl Conn {
         Ok(Conn::new(inner, tunnel))
     }
 
+    pub fn in_transaction(&self) -> bool {
+        self.in_transaction.load(Ordering::Relaxed)
+    }
+
+    /// A batch of its own would commit the transaction the user has open.
+    fn require_no_transaction(&self) -> Result<(), String> {
+        match self.in_transaction() {
+            true => Err(OPEN_TRANSACTION.to_string()),
+            false => Ok(()),
+        }
+    }
+
     /// Refuses writes from here on, and tells the database to where it can.
     pub async fn make_read_only(&mut self) -> Result<(), String> {
         match &self.inner {
@@ -170,6 +189,16 @@ impl Conn {
 
     pub async fn run_query(&self, sql: &str) -> Result<QueryOutput, String> {
         self.guard(sql)?;
+        let result = self.send(sql).await;
+        if self.driver().is_sql() {
+            let open =
+                transaction_after(self.driver(), sql, self.in_transaction(), result.is_err());
+            self.in_transaction.store(open, Ordering::Relaxed);
+        }
+        result
+    }
+
+    async fn send(&self, sql: &str) -> Result<QueryOutput, String> {
         match &self.inner {
             ConnKind::Postgres(client) => run_pg(client, sql).await,
             ConnKind::MySql(client) => {
@@ -188,6 +217,7 @@ impl Conn {
     /// A PostgreSQL client is shared by every tab, so call this on a session
     /// opened for it alone: see [`crate::backend::service::query_read_only`].
     pub async fn run_read_only(&self, sql: &str) -> Result<QueryOutput, String> {
+        self.require_no_transaction()?;
         match &self.inner {
             ConnKind::Postgres(client) => {
                 client
@@ -232,6 +262,7 @@ impl Conn {
         if self.read_only {
             return Err(read_only::REFUSED.to_string());
         }
+        self.require_no_transaction()?;
         match &self.inner {
             ConnKind::Postgres(client) => pg_transaction(client, statements).await,
             ConnKind::MySql(client) => {

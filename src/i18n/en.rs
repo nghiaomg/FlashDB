@@ -358,6 +358,24 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("impact.kind.index", "Index"),
     ("backup.jsonHint", "A JSON file made by this app."),
     ("messages.readOnlyRefused", "This connection is read-only."),
+    ("guard.affected", "Rows that will be affected: {count}"),
+    ("guard.counting", "Counting the affected rows…"),
+    (
+        "guard.countFailed",
+        "The affected rows could not be counted.",
+    ),
+    ("guard.count", "Count rows"),
+    ("transaction.begin", "Begin transaction"),
+    ("transaction.commit", "Commit"),
+    ("transaction.rollback", "Rollback"),
+    (
+        "transaction.open",
+        "A transaction is open on this connection, for all of its tabs. Nothing is saved until you commit.",
+    ),
+    (
+        "messages.openTransaction",
+        "Commit or roll back the open transaction first.",
+    ),
     ("classic.export", "Export"),
     (
         "classic.runHint",

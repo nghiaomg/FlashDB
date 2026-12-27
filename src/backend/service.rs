@@ -174,10 +174,12 @@ pub async fn query_run(backend: &Backend, connection_id: &str, sql: &str) -> Val
         Err(error) => return error,
     };
     let start = Instant::now();
-    match conn.run_query(sql).await {
+    let mut reply = match conn.run_query(sql).await {
         Ok(out) => ok_query(out, start.elapsed().as_millis()),
         Err(error) => fail(error),
-    }
+    };
+    reply["inTransaction"] = json!(conn.in_transaction());
+    reply
 }
 
 /// [`query_run`] for a script nobody has reviewed: the database refuses writes.
@@ -625,6 +627,39 @@ mod read_only_tests {
             reply["error"].as_str().unwrap().contains("read-only"),
             "{reply}"
         );
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// A script's own `BEGIN` stays open until a later run ends it.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+    async fn an_open_transaction_is_reported_and_protected() {
+        let host = std::env::var("FLASHDB_TEST_PG").expect("FLASHDB_TEST_PG");
+        let path = std::env::temp_dir().join(format!("flashdb-tx-{}.json", std::process::id()));
+        let backend = Backend::new(Store::open(path.clone()).unwrap());
+        let profile = Profile {
+            config: ConnectionConfig {
+                id: "tx".into(),
+                driver: Driver::Postgres,
+                host,
+                port: 5432,
+                database: "shop".into(),
+                user: "postgres".into(),
+                password: "test".into(),
+                ..ConnectionConfig::default()
+            },
+            ..Profile::default()
+        };
+        prefs::set_connections(&backend.store, &[profile]);
+        assert_eq!(connection_connect(&backend, "tx").await["ok"], true);
+
+        let begun = query_run(&backend, "tx", "BEGIN").await;
+        assert_eq!(begun["inTransaction"], true, "{begun}");
+        // A form's own batch would commit what the user has not.
+        let batch = query_transaction(&backend, "tx", &["SELECT 1".to_string()]).await;
+        assert_eq!(batch["error"], crate::backend::drivers::OPEN_TRANSACTION);
+        let ended = query_run(&backend, "tx", "ROLLBACK").await;
+        assert_eq!(ended["inTransaction"], false, "{ended}");
         let _ = std::fs::remove_file(path);
     }
 }

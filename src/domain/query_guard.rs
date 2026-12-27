@@ -1,6 +1,8 @@
 //! Parameter placeholders and destructive-statement detection, ported from
 //! `src/lib/queryGuard.ts`. Comments and string literals are never scanned.
 
+use crate::backend::db::{Driver, split_sql_statements};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Kind {
     Word,
@@ -198,6 +200,109 @@ pub fn risks(sql: &str) -> Vec<&'static str> {
     reasons
 }
 
+/// Whether a transaction is open after `script` ran, `open` being the state
+/// before. `failed` scripts may have run their first statements only, so they
+/// can open a transaction but never close one.
+pub fn transaction_after(driver: Driver, script: &str, open: bool, failed: bool) -> bool {
+    split_sql_statements(driver, script)
+        .iter()
+        .fold(open, |open, statement| {
+            let words = top_words(statement);
+            let word = |index: usize| words.get(index).map(String::as_str).unwrap_or("");
+            match (word(0), word(1)) {
+                ("begin", _) | ("start", "transaction") => true,
+                _ if failed => open,
+                // Back to a savepoint: the transaction goes on.
+                ("rollback", "to") => open,
+                ("rollback" | "commit" | "end" | "abort", _) => false,
+                // MySQL commits before it changes a schema.
+                ("create" | "alter" | "drop" | "truncate" | "rename", _)
+                    if driver == Driver::MySql =>
+                {
+                    false
+                }
+                _ => open,
+            }
+        })
+}
+
+fn top_words(statement: &str) -> Vec<String> {
+    tokenize(statement)
+        .iter()
+        .filter(|(kind, _)| *kind == Kind::Word)
+        .map(|(_, text)| text.to_ascii_lowercase())
+        .collect()
+}
+
+/// A `SELECT count(*)` for the rows one `UPDATE` or `DELETE` would touch. `None`
+/// for anything whose rows a plain `WHERE` does not describe.
+pub fn count_query(driver: Driver, sql: &str) -> Option<String> {
+    let statements = split_sql_statements(driver, sql);
+    let [statement] = statements.as_slice() else {
+        return None;
+    };
+    let tokens = tokenize(statement);
+    // Words outside every parenthesis, with where they stand.
+    let mut depth = 0i32;
+    let mut words = Vec::new();
+    for (index, (kind, text)) in tokens.iter().enumerate() {
+        match (*kind, *text) {
+            (Kind::Punct, "(") => depth += 1,
+            (Kind::Punct, ")") => depth -= 1,
+            (Kind::Word, _) if depth == 0 => words.push((index, text.to_ascii_lowercase())),
+            _ => {}
+        }
+    }
+    let at = |name: &str| words.iter().find(|(_, w)| w == name).map(|(i, _)| *i);
+    let first = words.first()?;
+    if [
+        "using",
+        "from",
+        "join",
+        "order",
+        "limit",
+        "ignore",
+        "low_priority",
+        "quick",
+    ]
+    .iter()
+    .any(|name| {
+        // `DELETE FROM` itself is the one `from` allowed.
+        let skip = usize::from(first.1 == "delete" && *name == "from");
+        words.iter().filter(|(_, w)| w == name).count() > skip
+    }) {
+        return None;
+    }
+    let (start, target_end) = match first.1.as_str() {
+        "delete" if words.get(1)?.1 == "from" => (
+            words[1].0 + 1,
+            at("where")
+                .or_else(|| at("returning"))
+                .unwrap_or(tokens.len()),
+        ),
+        "update" => (first.0 + 1, at("set")?),
+        _ => return None,
+    };
+    let text = |range: std::ops::Range<usize>| -> String {
+        let joined: String = tokens[range]
+            .iter()
+            .filter(|(kind, _)| *kind != Kind::Comment)
+            .map(|(_, text)| *text)
+            .collect();
+        joined.trim().trim_end_matches(';').trim().to_string()
+    };
+    let target = text(start..target_end);
+    if target.is_empty() {
+        return None;
+    }
+    let mut count = format!("SELECT count(*) AS n FROM {target}");
+    if let Some(from) = at("where") {
+        let end = at("returning").unwrap_or(tokens.len());
+        count += &format!(" WHERE {}", text(from + 1..end));
+    }
+    Some(count)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,5 +339,53 @@ mod tests {
             ["updateAll"]
         );
         assert_eq!(risks("truncate t"), ["truncate"]);
+    }
+
+    #[test]
+    fn counts_the_rows_of_simple_updates_and_deletes() {
+        let count = |sql| count_query(Driver::Postgres, sql);
+        assert_eq!(
+            count("delete from users where id in (select user_id from orders);").as_deref(),
+            Some("SELECT count(*) AS n FROM users WHERE id in (select user_id from orders)")
+        );
+        assert_eq!(
+            count("UPDATE public.users u SET a = 1 WHERE u.b = 'x; where' RETURNING *").as_deref(),
+            Some("SELECT count(*) AS n FROM public.users u WHERE u.b = 'x; where'")
+        );
+        assert_eq!(
+            count("delete from users").as_deref(),
+            Some("SELECT count(*) AS n FROM users")
+        );
+        for sql in [
+            "select 1",
+            "delete from a using b where a.id = b.id",
+            "update a set x = b.x from b",
+            "delete from a; delete from b",
+            "with x as (select 1) delete from a",
+        ] {
+            assert_eq!(count(sql), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn follows_the_transaction_state() {
+        let after = |sql, open| transaction_after(Driver::Postgres, sql, open, false);
+        assert!(after("BEGIN", false));
+        assert!(after("start transaction; select 1", false));
+        assert!(after("rollback to savepoint a", true));
+        assert!(!after("select 1; commit", true));
+        assert!(!after("begin; delete from a; rollback", false));
+        assert!(transaction_after(
+            Driver::Postgres,
+            "begin; boom; commit",
+            false,
+            true
+        ));
+        assert!(!transaction_after(
+            Driver::MySql,
+            "create table a (id int)",
+            true,
+            false
+        ));
     }
 }

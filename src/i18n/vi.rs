@@ -361,6 +361,21 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "messages.keychainUnreadable",
         "Không đọc được mật khẩu từ kho khóa của hệ điều hành.",
     ),
+    ("guard.affected", "Số dòng sẽ bị ảnh hưởng: {count}"),
+    ("guard.counting", "Đang đếm số dòng bị ảnh hưởng…"),
+    ("guard.countFailed", "Không đếm được số dòng bị ảnh hưởng."),
+    ("guard.count", "Đếm số dòng"),
+    ("transaction.begin", "Bắt đầu transaction"),
+    ("transaction.commit", "Commit"),
+    ("transaction.rollback", "Rollback"),
+    (
+        "transaction.open",
+        "Kết nối này đang có transaction mở, áp dụng cho mọi tab của nó. Chưa có gì được lưu cho đến khi bạn commit.",
+    ),
+    (
+        "messages.openTransaction",
+        "Hãy commit hoặc rollback transaction đang mở trước.",
+    ),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

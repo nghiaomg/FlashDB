@@ -1,9 +1,10 @@
 //! The step between "Run" and the database: asks for placeholder values, and
 //! asks for confirmation before a destructive script.
 
-use super::AppView;
+use super::{AppView, run_backend};
 use crate::backend::db::Driver;
-use crate::domain::query_guard::{bind_params, extract_params, risks};
+use crate::backend::service;
+use crate::domain::query_guard::{bind_params, count_query, extract_params, risks};
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -18,6 +19,9 @@ struct GuardForm {
     explain: bool,
     reasons: Vec<&'static str>,
     params: Vec<(String, Entity<InputState>)>,
+    countable: bool,
+    /// What an `UPDATE` or `DELETE` would touch, once counted.
+    affected: Option<SharedString>,
 }
 
 impl GuardForm {
@@ -28,6 +32,38 @@ impl GuardForm {
             .map(|(name, input)| (name.clone(), input.read(cx).value().to_string()))
             .collect();
         bind_params(&self.sql, &values, self.driver == Driver::MySql)
+    }
+
+    /// Counts the rows with the values typed so far.
+    fn count(&mut self, cx: &mut Context<Self>) {
+        let Some(count) = count_query(self.driver, &self.bound_sql(cx)) else {
+            return;
+        };
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Some(connection) = app.read(cx).tab_connection(self.tab_id) else {
+            return;
+        };
+        let backend = app.read(cx).backend.clone();
+        self.affected = Some(i18n::t("guard.counting").into());
+        run_backend(
+            cx,
+            backend,
+            move |backend| async move { service::query_run(&backend, &connection, &count).await },
+            |this, reply, cx| {
+                let value = &reply["rows"][0]["n"];
+                let rows = value
+                    .as_u64()
+                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()));
+                this.affected = Some(match rows {
+                    Some(rows) => i18n::tv("guard.affected", &[("count", rows.to_string())]).into(),
+                    None => i18n::t("guard.countFailed").into(),
+                });
+                cx.notify();
+            },
+        );
+        cx.notify();
     }
 
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -63,10 +99,19 @@ impl Render for GuardForm {
             .p_1()
             .children(warnings)
             .children(fields)
+            .children(self.affected.clone().map(|text| div().child(text)))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
+                    .children(
+                        (!self.explain && !self.params.is_empty() && self.countable).then(|| {
+                            Button::new("guard-count")
+                                .ghost()
+                                .label(i18n::t("guard.count"))
+                                .on_click(cx.listener(|this, _, _, cx| this.count(cx)))
+                        }),
+                    )
                     .child(
                         Button::new("guard-cancel")
                             .outline()
@@ -106,7 +151,8 @@ impl AppView {
             // Key names and documents are not SQL: only Redis's flush commands count.
             reasons.retain(|reason| *reason == "flush");
         }
-        if names.is_empty() && reasons.is_empty() {
+        let countable = !explain && driver.is_sql() && count_query(driver, &sql).is_some();
+        if names.is_empty() && reasons.is_empty() && !countable {
             self.run_query(tab_id, sql, explain, cx);
             return;
         }
@@ -122,6 +168,13 @@ impl AppView {
                 .into_iter()
                 .map(|name| (name, cx.new(|cx| InputState::new(window, cx))))
                 .collect(),
+            countable,
+            affected: None,
+        });
+        form.update(cx, |form, cx| {
+            if form.params.is_empty() && form.countable {
+                form.count(cx);
+            }
         });
         window.open_dialog(cx, move |dialog, _, _| {
             dialog

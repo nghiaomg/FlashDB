@@ -181,6 +181,8 @@ pub struct AppView {
     pub backend: Arc<Backend>,
     pub profiles: Vec<Profile>,
     pub connected: BTreeSet<String>,
+    /// Connections with a transaction left open.
+    pub transactions: BTreeSet<String>,
     pub active_connection: Option<String>,
     pub scheme: ColorScheme,
     pub language: Language,
@@ -264,6 +266,7 @@ impl AppView {
             backend,
             profiles,
             connected: BTreeSet::new(),
+            transactions: BTreeSet::new(),
             active_connection: None,
             scheme,
             language,
@@ -403,6 +406,7 @@ impl AppView {
             move |backend| async move { service::connection_disconnect(&backend, &target).await },
             move |this, _, cx| {
                 this.connected.remove(&id);
+                this.transactions.remove(&id);
                 if this.active_connection.as_deref() == Some(id.as_str()) {
                     this.active_connection = None;
                     this.explorer = Explorer::default();
@@ -750,7 +754,9 @@ impl AppView {
             Some(index) => {
                 let id = self.tabs[index].id;
                 match &self.tabs[index].body {
-                    TabBody::Query(query) => query.render(id, cx).into_any_element(),
+                    TabBody::Query(query) => query
+                        .render(id, self.transactions.contains(&query.connection_id), cx)
+                        .into_any_element(),
                     TabBody::Table(table) => table.render(id, cx).into_any_element(),
                     TabBody::Diagnostics(diag) => {
                         let is_postgres = diag.connection_id.as_deref().is_some_and(|connection| {
