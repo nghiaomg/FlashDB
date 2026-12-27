@@ -1,10 +1,10 @@
 //! The open tabs and the active connection, saved as they change and put back
 //! the next time the app starts.
 
-use super::{AppView, Mode, TabBody};
-use crate::backend::prefs;
-use crate::domain::activity::holds_password;
-use crate::domain::session::{SavedSession, SavedTab};
+use crate::app::{AppView, Mode, TabBody};
+use crate::core::model::activity::holds_password;
+use crate::core::model::session::{SavedSession, SavedTab};
+use crate::core::storage::prefs;
 use gpui_kit::*;
 use std::time::Duration;
 

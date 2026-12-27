@@ -1,0 +1,296 @@
+//! DuckDB: opening the file and running on a blocking thread.
+
+use super::{ConnKind, driver_error};
+use crate::core::model::driver::{ConnectionConfig, Driver};
+use crate::core::model::query::{Field, QueryOutput};
+use serde_json::{Map, Value};
+use std::sync::{Arc, Mutex as StdMutex};
+
+pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String> {
+    let connection = match crate::core::engine::duckdb::duckdb_target(&config.database)? {
+        crate::core::engine::duckdb::DuckDbTarget::Memory => duckdb::Connection::open_in_memory(),
+        crate::core::engine::duckdb::DuckDbTarget::File(path) => {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent).map_err(driver_error)?;
+                }
+            }
+            duckdb::Connection::open(&path)
+        }
+    }
+    .map_err(driver_error)?;
+    Ok(ConnKind::DuckDb(Arc::new(StdMutex::new(connection))))
+}
+
+pub(super) async fn run_duckdb_async(
+    connection: Arc<StdMutex<duckdb::Connection>>,
+    sql: String,
+) -> Result<QueryOutput, String> {
+    tokio::task::spawn_blocking(move || {
+        let guard = connection.lock().map_err(|e| driver_error(e.to_string()))?;
+        run_duckdb(&guard, &sql)
+    })
+    .await
+    .map_err(driver_error)?
+}
+
+pub(super) async fn duckdb_transaction(
+    connection: Arc<StdMutex<duckdb::Connection>>,
+    statements: Vec<String>,
+) -> Result<Vec<u64>, String> {
+    tokio::task::spawn_blocking(move || {
+        let guard = connection.lock().map_err(|e| driver_error(e.to_string()))?;
+        guard
+            .execute_batch("BEGIN TRANSACTION")
+            .map_err(driver_error)?;
+        let mut counts = Vec::new();
+        for statement in &statements {
+            match run_duckdb_statement(&guard, statement) {
+                Ok(out) => counts.push(out.affected),
+                Err(err) => {
+                    let _ = guard.execute_batch("ROLLBACK");
+                    return Err(err);
+                }
+            }
+        }
+        if let Err(err) = guard.execute_batch("COMMIT") {
+            let _ = guard.execute_batch("ROLLBACK");
+            return Err(err.to_string());
+        }
+        Ok(counts)
+    })
+    .await
+    .map_err(driver_error)?
+}
+
+pub(super) fn run_duckdb(conn: &duckdb::Connection, sql: &str) -> Result<QueryOutput, String> {
+    let statements = crate::core::sql::split::split_sql_statements(Driver::DuckDb, sql);
+    let outputs = run_duckdb_all(conn, &statements)?;
+    Ok(QueryOutput::last_row_output(outputs))
+}
+
+pub(super) fn run_duckdb_all(
+    conn: &duckdb::Connection,
+    statements: &[String],
+) -> Result<Vec<QueryOutput>, String> {
+    statements
+        .iter()
+        .map(|statement| run_duckdb_statement(conn, statement))
+        .collect()
+}
+
+pub(super) fn run_duckdb_statement(
+    conn: &duckdb::Connection,
+    statement: &str,
+) -> Result<QueryOutput, String> {
+    let keyword = crate::core::sql::split::leading_keyword(statement).unwrap_or_default();
+    let row_returning = matches!(
+        keyword.as_str(),
+        "SELECT"
+            | "WITH"
+            | "SHOW"
+            | "PRAGMA"
+            | "EXPLAIN"
+            | "DESCRIBE"
+            | "VALUES"
+            | "TABLE"
+            | "SUMMARIZE"
+    );
+    if row_returning {
+        let mut prepared = conn.prepare(statement).map_err(driver_error)?;
+        let mut rows = prepared.query([]).map_err(driver_error)?;
+        let columns: Vec<String> = rows
+            .as_ref()
+            .map(|stmt| stmt.column_names())
+            .unwrap_or_default();
+        let mut out_rows = Vec::new();
+        while let Some(row) = rows.next().map_err(driver_error)? {
+            let mut map = Map::new();
+            for (index, name) in columns.iter().enumerate() {
+                let value = row.get_ref(index).map_err(driver_error)?;
+                map.insert(name.clone(), decode_duckdb_value(&value));
+            }
+            out_rows.push(map);
+        }
+        let fields = columns
+            .into_iter()
+            .map(|name| Field {
+                name,
+                data_type_id: 0,
+            })
+            .collect();
+        Ok(QueryOutput {
+            fields,
+            rows: out_rows,
+            affected: 0,
+            command: keyword,
+        })
+    } else {
+        let mut prepared = conn.prepare(statement).map_err(driver_error)?;
+        let affected = prepared.execute([]).map_err(driver_error)? as u64;
+        Ok(QueryOutput {
+            fields: Vec::new(),
+            rows: Vec::new(),
+            affected,
+            command: keyword,
+        })
+    }
+}
+
+fn decode_duckdb_value(value: &duckdb::types::ValueRef<'_>) -> Value {
+    use duckdb::types::ValueRef;
+    match value {
+        ValueRef::Null => Value::Null,
+        ValueRef::Boolean(v) => Value::Bool(*v),
+        ValueRef::TinyInt(v) => Value::from(*v as i64),
+        ValueRef::SmallInt(v) => Value::from(*v as i64),
+        ValueRef::Int(v) => Value::from(*v as i64),
+        ValueRef::UTinyInt(v) => Value::from(*v as u64),
+        ValueRef::USmallInt(v) => Value::from(*v as u64),
+        ValueRef::UInt(v) => Value::from(*v as u64),
+        ValueRef::BigInt(v) => Value::String(v.to_string()),
+        ValueRef::HugeInt(v) => Value::String(v.to_string()),
+        ValueRef::UBigInt(v) => Value::String(v.to_string()),
+        ValueRef::UHugeInt(v) => Value::String(v.to_string()),
+        ValueRef::Float(v) => serde_json::Number::from_f64(*v as f64)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        ValueRef::Double(v) => serde_json::Number::from_f64(*v)
+            .map(Value::Number)
+            .unwrap_or(Value::Null),
+        ValueRef::Decimal(v) => Value::String(v.to_string()),
+        ValueRef::Timestamp(unit, v) => Value::String(
+            crate::core::pg_values::format_timestamp_micros(unit_micros(*unit, *v)),
+        ),
+        ValueRef::Time64(unit, v) => Value::String(crate::core::pg_values::format_time_micros(
+            unit_micros(*unit, *v),
+        )),
+        ValueRef::Date32(v) => Value::String(crate::core::pg_values::format_date_days(*v)),
+        ValueRef::Interval {
+            months,
+            days,
+            nanos,
+        } => crate::core::pg_values::interval_json(*months as i64, *days as i64, *nanos / 1000),
+        ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).to_string()),
+        ValueRef::Blob(bytes) => Value::String(crate::core::pg_values::hex_bytes(bytes)),
+        ValueRef::Geometry(bytes) => Value::String(crate::core::pg_values::hex_bytes(bytes)),
+        other => Value::String(format!("{other:?}")),
+    }
+}
+
+fn unit_micros(unit: duckdb::types::TimeUnit, value: i64) -> i64 {
+    match unit {
+        duckdb::types::TimeUnit::Second => value.saturating_mul(1_000_000),
+        duckdb::types::TimeUnit::Millisecond => value.saturating_mul(1_000),
+        duckdb::types::TimeUnit::Microsecond => value,
+        duckdb::types::TimeUnit::Nanosecond => value / 1_000,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::engine::drivers::Conn;
+    use serde_json::json;
+
+    #[test]
+    fn intervals_are_locale_neutral_on_the_wire() {
+        let value = decode_duckdb_value(&duckdb::types::ValueRef::Interval {
+            months: 14,
+            days: 3,
+            nanos: 14_706_789_000_000,
+        });
+        assert_eq!(
+            value,
+            json!({"__interval": {"months": 14, "days": 3, "micros": 14_706_789_000i64}})
+        );
+        assert_eq!(
+            decode_duckdb_value(&duckdb::types::ValueRef::Interval {
+                months: -1,
+                days: 0,
+                nanos: -3_600_000_000_000,
+            }),
+            json!({"__interval": {"months": -1, "days": 0, "micros": -3_600_000_000i64}})
+        );
+    }
+
+    #[tokio::test]
+    async fn duckdb_session_end_to_end() {
+        let config = ConnectionConfig {
+            id: "test".to_string(),
+            name: "test".to_string(),
+            driver: Driver::DuckDb,
+            database: ":memory:".to_string(),
+            ..Default::default()
+        };
+        let conn = Conn::open(&config).await.unwrap();
+
+        conn.run_query("CREATE TABLE items (id INTEGER PRIMARY KEY, name VARCHAR, span INTERVAL)")
+            .await
+            .unwrap();
+        let insert = conn
+            .run_query(
+                "INSERT INTO items VALUES (1, 'alpha', INTERVAL 1 YEAR), (2, 'beta', INTERVAL 2 DAY)",
+            )
+            .await
+            .unwrap();
+        assert_eq!(insert.affected, 2);
+
+        let out = conn
+            .run_query("SELECT id, name, span FROM items ORDER BY id")
+            .await
+            .unwrap();
+        assert_eq!(out.rows.len(), 2);
+        assert_eq!(out.rows[0]["id"], json!(1));
+        assert_eq!(out.rows[0]["name"], json!("alpha"));
+        assert_eq!(
+            out.rows[0]["span"],
+            json!({"__interval": {"months": 12, "days": 0, "micros": 0}})
+        );
+        assert_eq!(
+            out.rows[1]["span"],
+            json!({"__interval": {"months": 0, "days": 2, "micros": 0}})
+        );
+
+        let schemas = conn.schemas().await.unwrap();
+        assert!(schemas.iter().any(|schema| schema == "main"));
+        let tables = conn.tables("main").await.unwrap();
+        assert!(
+            tables
+                .iter()
+                .any(|table| table["table_name"] == json!("items"))
+        );
+        let columns = conn.columns("main", "items").await.unwrap();
+        assert_eq!(columns.len(), 3);
+        assert_eq!(conn.count("main", "items", None, None).await.unwrap(), 2);
+
+        let preview = conn
+            .preview("main", "items", 1, 1, Some("id"), "ASC", None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(preview.rows.len(), 1);
+        assert_eq!(preview.rows[0]["name"], json!("beta"));
+
+        let rollback = conn
+            .transaction(&[
+                "INSERT INTO items VALUES (3, 'gamma', NULL)".to_string(),
+                "SELECT * FROM missing_table".to_string(),
+            ])
+            .await;
+        assert!(rollback.is_err());
+        assert_eq!(conn.count("main", "items", None, None).await.unwrap(), 2);
+
+        let counts = conn
+            .transaction(&[
+                "INSERT INTO items VALUES (3, 'gamma', NULL)".to_string(),
+                "UPDATE items SET name = 'beta2' WHERE id = 2".to_string(),
+            ])
+            .await
+            .unwrap();
+        assert_eq!(counts, vec![1, 1]);
+        assert_eq!(conn.count("main", "items", None, None).await.unwrap(), 3);
+
+        let plan = conn.explain("SELECT * FROM items").await.unwrap();
+        assert!(plan[0]["Plan"]["Node Type"].is_string());
+    }
+}

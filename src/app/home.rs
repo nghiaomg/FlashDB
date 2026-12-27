@@ -1,11 +1,12 @@
 //! What the classic view shows while no tab is open: the tools, tables and
 //! recent queries of the active connection, or the saved connections.
 
-use super::{AppView, parse_hex_color, ui};
-use crate::backend::db::Driver;
-use crate::backend::prefs;
-use crate::domain::dialect::driver_label;
+use crate::app::{AppView, parse_hex_color};
+use crate::core::model::driver::Driver;
+use crate::core::sql::dialect::driver_label;
+use crate::core::storage::prefs;
 use crate::i18n;
+use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};

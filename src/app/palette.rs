@@ -1,8 +1,8 @@
 //! Command palette (Ctrl/Cmd+K): commands, connections and the tables of the
 //! active connection. Port of `CommandPalette.svelte`.
 
-use super::AppView;
-use crate::domain::palette::search;
+use crate::app::AppView;
+use crate::app::palette_rank::search;
 use crate::i18n;
 use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, h_flex};

@@ -1,0 +1,342 @@
+//! Typed access to the persisted settings file. Port of `src/lib/store.ts`:
+//! the same dotted keys (`connections`, `preferences.queryHistory`, …) are
+//! read and written through the JSON [`Store`].
+
+use crate::core::llm::Config;
+use crate::core::model::activity::{self, Entry};
+use crate::core::model::conversation::Conversation;
+use crate::core::model::driver::ConnectionConfig;
+use crate::core::model::profile::Profile;
+use crate::core::model::session::SavedSession;
+use crate::core::model::workspace::{
+    ColorScheme, DeleteHistoryEntry, HISTORY_LIMIT, QueryHistoryEntry, RenameHistoryEntry, Snippet,
+    cap, language_code, language_from_code, now_millis, record_run,
+};
+use crate::core::storage::store::Store;
+use crate::core::storage::vault::MARK;
+use crate::i18n::Language;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use std::sync::Mutex;
+
+fn load<T: DeserializeOwned>(store: &Store, key: &str) -> Option<T> {
+    serde_json::from_value(store.get(key)).ok()
+}
+
+fn load_or_default<T: DeserializeOwned + Default>(store: &Store, key: &str) -> T {
+    load(store, key).unwrap_or_default()
+}
+
+fn save<T: Serialize>(store: &Store, key: &str, value: &T) {
+    if let Ok(json) = serde_json::to_value(value) {
+        if let Err(error) = store.set(key, json) {
+            eprintln!("failed to save {key}: {error}");
+        }
+    }
+}
+
+/// The fields of a connection that are secrets, by their name in the vault.
+fn secret_fields(config: &mut ConnectionConfig) -> [(&'static str, &mut String); 3] {
+    [
+        ("password", &mut config.password),
+        ("sshPassword", &mut config.ssh_password),
+        ("sshPassphrase", &mut config.ssh_passphrase),
+    ]
+}
+
+const LLM_KEY: &str = "llm/apiKey";
+
+fn secret_key(id: &str, field: &str) -> String {
+    format!("conn/{id}/{field}")
+}
+
+pub fn connections(store: &Store) -> Vec<Profile> {
+    let mut profiles: Vec<Profile> = load_or_default(store, "connections");
+    if let Some(vault) = store.vault() {
+        for profile in &mut profiles {
+            let id = profile.config.id.clone();
+            for (field, value) in secret_fields(&mut profile.config) {
+                vault.reveal(&secret_key(&id, field), value);
+            }
+        }
+    }
+    profiles
+}
+
+pub fn set_connections(store: &Store, profiles: &[Profile]) {
+    let mut profiles = profiles.to_vec();
+    if let Some(vault) = store.vault() {
+        let mut stored: Vec<Profile> = load_or_default(store, "connections");
+        for profile in &mut profiles {
+            let id = profile.config.id.clone();
+            let mut before = stored
+                .iter()
+                .find(|item| item.config.id == id)
+                .map(|item| item.config.clone())
+                .unwrap_or_default();
+            let before = secret_fields(&mut before).map(|(_, value)| value.clone());
+            for ((field, value), before) in
+                secret_fields(&mut profile.config).into_iter().zip(before)
+            {
+                vault.conceal(&secret_key(&id, field), value, &before);
+            }
+        }
+        // Deleted connections take their secrets with them.
+        stored.retain(|item| profiles.iter().all(|p| p.config.id != item.config.id));
+        for mut gone in stored {
+            let id = gone.config.id.clone();
+            for (field, value) in secret_fields(&mut gone.config) {
+                if value == MARK {
+                    vault.forget(&secret_key(&id, field));
+                }
+            }
+        }
+    }
+    save(store, "connections", &profiles);
+}
+
+/// Moves the secrets an earlier version left in the file into the vault.
+pub fn migrate_secrets(store: &Store) {
+    if store.vault().is_some() {
+        set_connections(store, &connections(store));
+        set_llm(store, &llm(store));
+    }
+}
+
+pub fn query_history(store: &Store) -> Vec<QueryHistoryEntry> {
+    load_or_default(store, "preferences.queryHistory")
+}
+
+/// Newest first, one entry per SQL text, at most [`HISTORY_LIMIT`] entries.
+/// A statement that spells out a password is not kept.
+pub fn push_query_history(store: &Store, entry: QueryHistoryEntry) {
+    if activity::holds_password(&entry.sql) {
+        return;
+    }
+    let mut history = query_history(store);
+    record_run(&mut history, entry, HISTORY_LIMIT);
+    save(store, "preferences.queryHistory", &history);
+}
+
+pub fn toggle_history_pin(store: &Store, id: &str) {
+    let mut history = query_history(store);
+    if let Some(entry) = history.iter_mut().find(|entry| entry.id == id) {
+        entry.pinned = !entry.pinned;
+        save(store, "preferences.queryHistory", &history);
+    }
+}
+
+/// Removes every entry that is not pinned.
+pub fn clear_query_history(store: &Store) {
+    let mut history = query_history(store);
+    history.retain(|entry| entry.pinned);
+    save(store, "preferences.queryHistory", &history);
+}
+
+pub fn delete_query_history(store: &Store, id: &str) {
+    let mut history = query_history(store);
+    history.retain(|entry| entry.id != id);
+    save(store, "preferences.queryHistory", &history);
+}
+
+/// What was run, newest first.
+pub fn activity(store: &Store) -> Vec<Entry> {
+    load_or_default(store, "preferences.activityLog")
+}
+
+pub fn push_activity(store: &Store, entry: Entry) {
+    // Queries finish on several threads; the list is read and written whole.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _guard = WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut log = activity(store);
+    log.insert(0, entry);
+    log.truncate(activity::LIMIT);
+    save(store, "preferences.activityLog", &log);
+}
+
+pub fn clear_activity(store: &Store) {
+    save(store, "preferences.activityLog", &Vec::<Entry>::new());
+}
+
+pub fn snippets(store: &Store) -> Vec<Snippet> {
+    load_or_default(store, "snippets")
+}
+
+/// Inserts a new snippet at the top, or replaces the one with the same id.
+/// Stamps `updated_at` and returns the full list.
+pub fn upsert_snippet(store: &Store, mut snippet: Snippet) -> Vec<Snippet> {
+    snippet.updated_at = now_millis();
+    let mut list = snippets(store);
+    match list.iter().position(|existing| existing.id == snippet.id) {
+        Some(index) => list[index] = snippet,
+        None => list.insert(0, snippet),
+    }
+    save(store, "snippets", &list);
+    list
+}
+
+pub fn delete_snippet(store: &Store, id: &str) -> Vec<Snippet> {
+    let mut list = snippets(store);
+    list.retain(|snippet| snippet.id != id);
+    save(store, "snippets", &list);
+    list
+}
+
+pub fn theme(store: &Store) -> ColorScheme {
+    load_or_default(store, "preferences.theme")
+}
+
+pub fn set_theme(store: &Store, theme: ColorScheme) {
+    save(store, "preferences.theme", &theme);
+}
+
+pub fn language(store: &Store) -> Language {
+    match store.get("preferences.language") {
+        Value::String(code) => language_from_code(&code),
+        _ => language_from_code("en"),
+    }
+}
+
+pub fn set_language(store: &Store, language: Language) {
+    save(store, "preferences.language", &language_code(language));
+}
+
+pub fn delete_history(store: &Store) -> Vec<DeleteHistoryEntry> {
+    load_or_default(store, "preferences.deleteHistory")
+}
+
+pub fn push_delete_history(store: &Store, entry: DeleteHistoryEntry) {
+    let mut history = delete_history(store);
+    history.insert(0, entry);
+    save(
+        store,
+        "preferences.deleteHistory",
+        &cap(history, HISTORY_LIMIT),
+    );
+}
+
+pub fn delete_delete_history(store: &Store, id: &str) {
+    let mut history = delete_history(store);
+    history.retain(|entry| entry.id != id);
+    save(store, "preferences.deleteHistory", &history);
+}
+
+pub fn delete_rename_history(store: &Store, id: &str) {
+    let mut history = rename_history(store);
+    history.retain(|entry| entry.id != id);
+    save(store, "preferences.renameHistory", &history);
+}
+
+pub fn rename_history(store: &Store) -> Vec<RenameHistoryEntry> {
+    load_or_default(store, "preferences.renameHistory")
+}
+
+pub fn push_rename_history(store: &Store, entry: RenameHistoryEntry) {
+    let mut history = rename_history(store);
+    history.insert(0, entry);
+    save(
+        store,
+        "preferences.renameHistory",
+        &cap(history, HISTORY_LIMIT),
+    );
+}
+
+pub fn llm(store: &Store) -> Config {
+    let mut config: Config = load_or_default(store, "preferences.llm");
+    if let Some(vault) = store.vault() {
+        vault.reveal(LLM_KEY, &mut config.api_key);
+    }
+    config
+}
+
+pub fn set_llm(store: &Store, config: &Config) {
+    let mut config = config.clone();
+    if let Some(vault) = store.vault() {
+        let stored: Config = load_or_default(store, "preferences.llm");
+        vault.conceal(LLM_KEY, &mut config.api_key, &stored.api_key);
+    }
+    save(store, "preferences.llm", &config);
+}
+
+pub fn chats(store: &Store) -> Vec<Conversation> {
+    load_or_default(store, "chats")
+}
+
+pub fn set_chats(store: &Store, chats: &[Conversation]) {
+    save(store, "chats", &chats);
+}
+
+pub fn session(store: &Store) -> SavedSession {
+    load_or_default(store, "preferences.session")
+}
+
+pub fn set_session(store: &Store, session: &SavedSession) {
+    save(store, "preferences.session", session);
+}
+
+pub fn flag(store: &Store, key: &str) -> bool {
+    load_or_default(store, key)
+}
+
+pub fn set_flag(store: &Store, key: &str, on: bool) {
+    save(store, key, &on);
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::*;
+    use crate::core::storage::vault::tests::MemoryVault;
+    use std::sync::atomic::Ordering;
+
+    fn profile(id: &str, password: &str) -> Profile {
+        let mut profile = Profile::default();
+        profile.config.id = id.into();
+        profile.config.password = password.into();
+        profile
+    }
+
+    #[test]
+    fn secrets_live_in_the_vault_not_in_the_file() {
+        let path = std::env::temp_dir().join(format!("flashdb-vault-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // A file written by an earlier version.
+        set_connections(
+            &Store::open(path.clone()).unwrap(),
+            &[profile("a", "hunter2")],
+        );
+        let vault = MemoryVault::default();
+        let open = || {
+            Store::open(path.clone())
+                .unwrap()
+                .with_vault(Box::new(vault.clone()))
+        };
+        let file = || std::fs::read_to_string(&path).unwrap();
+
+        migrate_secrets(&open());
+        assert!(!file().contains("hunter2"), "{}", file());
+        assert_eq!(connections(&open())[0].config.password, "hunter2");
+
+        let mut key = llm(&open());
+        key.api_key = "sk-test-123".into();
+        set_llm(&open(), &key);
+        assert!(!file().contains("sk-test-123"));
+        assert_eq!(llm(&open()).api_key, "sk-test-123");
+
+        // A locked keychain must not cost the saved password.
+        vault.broken.store(true, Ordering::Relaxed);
+        let store = open();
+        let loaded = connections(&store);
+        assert_eq!(loaded[0].config.password, MARK);
+        set_connections(&store, &loaded);
+        vault.broken.store(false, Ordering::Relaxed);
+        assert_eq!(connections(&open())[0].config.password, "hunter2");
+
+        // Deleting the connection deletes its secret.
+        set_connections(&open(), &[]);
+        assert_eq!(vault.entries.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_file(path);
+    }
+}

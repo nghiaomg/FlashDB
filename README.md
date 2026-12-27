@@ -47,15 +47,36 @@ Ask in plain words, or write the query yourself. Pure Rust, GPU-rendered, no web
 
 ## Install
 
-Download the archive for your system from the
-[latest release](https://github.com/nghiaomg/FlashDB/releases/latest), unpack it
-and run `flashdb`.
+Get the file for your system from the
+[latest release](https://github.com/nghiaomg/FlashDB/releases/latest).
 
-| System | File | Notes |
-| ------ | ---- | ----- |
-| Windows x64 | `flashdb-windows-x64.zip` | The build is not signed, so SmartScreen may ask: *More info › Run anyway*. |
-| Linux x64 | `flashdb-linux-x64.tar.gz` | Built on Ubuntu 22.04. Needs a Vulkan driver and the usual X11 or Wayland libraries. |
-| macOS (Apple silicon) | `flashdb-macos-arm64.tar.gz` | A plain executable, not signed or notarised. Run `xattr -d com.apple.quarantine flashdb` once, then `./flashdb`. |
+| System | Installer | Portable | Notes |
+| ------ | --------- | -------- | ----- |
+| Windows x64 | `flashdb-windows-x64-setup.exe` | `flashdb-windows-x64.zip` | Installs for the current user, no administrator needed. |
+| Linux x64 | `flashdb-linux-x64.AppImage` or `flashdb-linux-x64.deb` | `flashdb-linux-x64.tar.gz` | Built on Ubuntu 22.04. Needs a Vulkan driver and the usual X11 or Wayland libraries. `chmod +x` the AppImage, which needs FUSE. |
+| macOS (Apple silicon) | `flashdb-macos-arm64.dmg` | `flashdb-macos-arm64.tar.gz` | Drag FlashDB to Applications. |
+
+Releases up to 0.1.7 have the portable archives only.
+
+The builds carry no code-signing certificate. On Windows, SmartScreen may ask:
+*More info › Run anyway*. On macOS, the first start is refused: allow it under
+*System Settings › Privacy & Security › Open Anyway*.
+
+## Updates
+
+At start, FlashDB asks GitHub whether a newer release has been published, and
+says so in a bar under the title bar. Nothing about your databases is sent. You
+can turn the check off under *Settings › About*, where you can also check by
+hand.
+
+| Installed with | What *Update* does |
+| -------------- | ------------------ |
+| Windows setup, the macOS app, AppImage | Downloads the new version, installs it and restarts FlashDB. |
+| `.deb`, `.zip`, `.tar.gz` | Opens the download page. |
+
+A download is installed only if it matches the release's `SHA256SUMS`. The
+update waits while a transaction is open, table edits are staged or a query is
+running.
 
 ## Features
 
@@ -99,8 +120,8 @@ Chat is the default mode, for SQL connections. Set it up under
 | Redis             | `redis` 1.x (tokio, connection manager)  | Key browsing via the schema explorer. |
 
 Every engine is reached through one `Conn` enum in
-`src/backend/drivers.rs`, so the UI never branches on driver specifics beyond
-the dialect helpers in `src/domain/dialect.rs`.
+`src/core/engine/drivers/`, so the UI never branches on driver specifics beyond
+the dialect helpers in `src/core/sql/dialect.rs`.
 
 ## Under the hood
 
@@ -110,24 +131,30 @@ the dialect helpers in `src/domain/dialect.rs`.
 ```
 src/
   main.rs              GPUI entry point
-  app/                 GPUI views: window shell, sidebar, query and table tabs,
-                       connection dialog, snippets, grid delegate
-  backend/             Database access (async, tokio runtime)
-    db.rs              Shared types, identifier quoting, value decoding
-    drivers.rs         Per-engine connection enum
-    service.rs         Command layer returning JSON-shaped replies
-    store.rs           JSON settings store with dotted keys
-    prefs.rs           Typed accessors over the store
-    mongo.rs, redis_driver.rs
-  domain/              Pure logic, unit tested
-    connection_url.rs  URL parsing and formatting
-    profile.rs         Connection profiles and environments
-    sql_builders.rs    UPDATE/INSERT/DELETE and filter SQL
-    sql_format.rs      SQL formatting (sqlformat crate)
-    pg_types.rs        PostgreSQL OID type families
-    format.rs          Display formatting (intervals, dates, numbers)
-    export.rs          CSV and JSON export
-    workspace.rs       Snippets, history, theme, and layout records
+  app/                 Window shell: sidebar, home, command palette, tabs,
+                       session restore
+  core/                What features share and that draws nothing
+    model/             Drivers, profiles, snapshots and other saved types
+    engine/            PostgreSQL, MySQL, DuckDB, MongoDB, Redis, SSH tunnel
+      drivers/         One connection type over the five engines
+    sql/               Lexer, statement splitting, quoting, builders, dry run
+    security/          Read-only rules and secret masking
+    storage/           Settings file and system keychain
+    llm/               Wire format and client of the model APIs
+    service/           The calls the views make, answering in JSON
+  ui/                  Data grid, cell view, value masking, shared widgets
+  features/            One folder per feature, views and logic together
+    connections/       Connection form, URL parsing, connection check
+    query/             Editor, history, snippets, builder, charts, plans
+    table/             Browse, filter, edit, add and rename
+    chat/              Chat mode
+    schema/            ER diagram, checks, comparison, impact
+    admin/             PostgreSQL administration, server monitor
+    mongo/             MongoDB tools
+    transfer/          CSV import, backup and restore
+    analyze/           Data profile, latency, many environments
+    activity/          Activity log
+    settings/          Settings page
   i18n/                en.rs and vi.rs catalogs; t / tv / tp lookups
 build.rs               Static C++ runtime for Windows GNU cross-builds
 assets/icons/          Application icons
@@ -222,7 +249,7 @@ Settings are stored as one pretty-printed JSON file:
 It holds `connections`, `activeConnectionId`, `snippets`, the chat
 conversations, and the `preferences` group (`theme`, `language`, `classicMode`,
 `llm`, `chatAutoRun`, `chatShareRows`, `queryHistory`, `deleteHistory`,
-`renameHistory`, `activityLog`, `session`). This is the same location the Tauri build used,
+`renameHistory`, `activityLog`, `session`, `noUpdateCheck`). This is the same location the Tauri build used,
 so existing profiles are read unchanged.
 
 Database, SSH and key passwords and the API key are stored in the system
@@ -241,17 +268,38 @@ that. See [docs/i18n.md](docs/i18n.md).
 
 ## Releases
 
-`.github/workflows/release.yml` builds a release binary for Windows, Linux and
-macOS on a `v*` tag and attaches the archives to a draft GitHub release with the
-notes in [docs/release-notes.md](docs/release-notes.md). Run by hand
-(*workflow_dispatch*), it only builds and keeps the archives as workflow
-artifacts.
+`.github/workflows/release.yml` runs on a `v*` tag. It builds FlashDB for
+Windows, Linux and macOS, packages the installers and portable archives (see
+[packaging/](packaging/)), writes `SHA256SUMS` and attaches everything to a
+draft GitHub release with the notes in
+[docs/release-notes.md](docs/release-notes.md). The tag must match the version
+in `Cargo.toml`. Installed copies hear of a release only once you publish the
+draft. Run by hand (*workflow_dispatch*), the workflow only builds and keeps the
+files as workflow artifacts.
+
+### Signing updates
+
+`SHA256SUMS` catches a damaged download, not a release replaced by somebody who
+got into the GitHub account. To guard against that, make a key once, on your own
+computer:
+
+```bash
+packaging/new-update-key.sh
+```
+
+Follow what it prints: the private half becomes the repository secret
+`UPDATE_SIGNING_KEY`, the public half is committed as
+`packaging/update-key.pub`. Releases are then signed, and builds from that
+commit on install nothing without a valid signature. Keep the private key: if it
+is lost, those copies cannot update themselves and have to be installed again by
+hand.
 
 ## Good to know
 
 - Long reads in the editor load 1000 rows at a time. Export and charts use the
   loaded rows, and paging without `ORDER BY` can repeat or skip rows.
-- Release builds are not signed, and there are no installers yet.
+- Release builds carry no code-signing certificate, so Windows and macOS warn
+  on the first start.
 - Some features of the earlier Tauri app are not ported yet, among them JSON
   backups of SQL databases and copying tables between two kinds of database.
 

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=FlashDB
+Comment=Database client for PostgreSQL, MySQL, DuckDB, MongoDB and Redis
+Exec=flashdb
+Icon=flashdb
+Categories=Development;Database;
+Terminal=false

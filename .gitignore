@@ -2,3 +2,6 @@ target/
 dist/
 *.log
 .DS_Store
+
+# The private release signing key never goes into the repository.
+update-key.pem

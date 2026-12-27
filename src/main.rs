@@ -5,9 +5,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
-mod backend;
-mod domain;
+mod core;
+mod features;
 mod i18n;
+mod ui;
 
 use gpui_kit::*;
 

@@ -124,7 +124,7 @@ pub fn tp(key: &str, count: f64, vars: &[(&str, String)]) -> String {
     };
     let full = format!("{key}.{branch}");
     let mut all: Vec<(&str, String)> = vars.to_vec();
-    all.push(("count", crate::domain::format::js_number(count)));
+    all.push(("count", crate::core::number::js_number(count)));
     tv(&full, &all)
 }
 

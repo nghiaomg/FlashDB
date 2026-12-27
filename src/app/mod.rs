@@ -1,56 +1,35 @@
 //! Application shell: the root view that owns the backend, the saved
 //! connections, the open tabs and the status line, and lays out the window.
-//! Each feature lives in its own submodule as an `impl AppView` block.
+//! The features it shows live in `crate::features`, each adding its own
+//! `impl AppView` block.
 
-mod activity_log;
-mod add_row;
-mod backup_dialog;
-mod builder;
-mod cell_view;
-mod chart_view;
-mod chat;
-mod chat_view;
-mod completion;
-mod connection_form;
-mod csv_import;
-mod designer;
-mod diagnostics;
-mod diff_dialog;
+pub mod palette_rank;
+
 mod explorer;
-mod filter_builder;
-mod grid;
-mod history;
 mod home;
-mod impact_form;
-mod mongo_tools;
-mod multi_env;
 mod palette;
-mod pg_forms;
-mod plan_view;
-mod profile_dialog;
-mod query_guard;
-mod query_tab;
-mod rename;
-mod schema_tools;
-mod server_monitor;
 mod session;
-mod settings;
 mod sidebar;
-mod snippets;
-mod table_tab;
 #[cfg(test)]
 mod tests;
-mod ui;
 
-use crate::backend::db::Driver;
-use crate::backend::prefs;
-use crate::backend::service::{self, Backend};
-use crate::backend::store::Store;
-use crate::backend::vault::SystemVault;
-use crate::domain::profile::Profile;
-use crate::domain::workspace::{ColorScheme, Snippet};
+use crate::core::model::driver::Driver;
+use crate::core::model::profile::Profile;
+use crate::core::model::workspace::{ColorScheme, Snippet};
+use crate::core::service::{self, Backend};
+use crate::core::storage::prefs;
+use crate::core::storage::store::Store;
+use crate::core::storage::vault::SystemVault;
+use crate::features::admin::diagnostics::DiagnosticsTab;
+use crate::features::chat::session as chat;
+use crate::features::query::completion;
+use crate::features::query::query_tab::QueryTab;
+use crate::features::settings::page;
+use crate::features::settings::page::Section;
+use crate::features::table::table_tab::TableTab;
+use crate::features::update::view::UpdateState;
 use crate::i18n::{self, Language};
-use diagnostics::DiagnosticsTab;
+use crate::ui;
 use explorer::Explorer;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
@@ -60,21 +39,18 @@ use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use query_tab::QueryTab;
 use serde_json::Value;
-use settings::Section;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
-use table_tab::TableTab;
 
 actions!(
     flashdb,
     [NewQuery, RunQuery, CloseTab, OpenPalette, OpenSettings]
 );
 
-pub use ui::load_fonts;
+pub use crate::ui::load_fonts;
 
 /// Key bindings for the window-level actions.
 pub fn bind_keys(cx: &mut App) {
@@ -177,7 +153,8 @@ pub struct Tab {
 pub struct AppView {
     pub mode: Mode,
     /// The settings page, while it covers the window.
-    pub settings: Option<settings::SettingsPage>,
+    pub settings: Option<page::SettingsPage>,
+    pub update: UpdateState,
     pub chat: chat::ChatState,
     pub backend: Arc<Backend>,
     pub profiles: Vec<Profile>,
@@ -185,7 +162,7 @@ pub struct AppView {
     /// Connections with a transaction left open.
     pub transactions: BTreeSet<String>,
     /// The session as the file has it, and whether a save is on its way.
-    saved_session: crate::domain::session::SavedSession,
+    saved_session: crate::core::model::session::SavedSession,
     session_pending: bool,
     /// The connection of the last run, while it is being opened again.
     reconnecting: Option<String>,
@@ -200,13 +177,13 @@ pub struct AppView {
     pub next_tab_id: u64,
     pub status: SharedString,
     /// Table and column names per connection, for editor completion.
-    schemas: std::collections::HashMap<String, completion::SharedSchema>,
+    pub(crate) schemas: std::collections::HashMap<String, completion::SharedSchema>,
     filter: Entity<InputState>,
-    snippet_search: Entity<InputState>,
+    pub(crate) snippet_search: Entity<InputState>,
     /// Snippet folders the user has collapsed.
-    closed_folders: std::collections::HashSet<String>,
+    pub(crate) closed_folders: std::collections::HashSet<String>,
     /// Held while no input has focus, so that shortcuts still reach the window.
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -219,7 +196,12 @@ impl AppView {
             None => store,
         };
         prefs::migrate_secrets(&store);
-        Self::with_store(store, window, cx)
+        let mut view = Self::with_store(store, window, cx);
+        // Not in `with_store`, which the tests use: they stay off the network.
+        if view.checks_for_updates() {
+            view.check_for_updates(false, cx);
+        }
+        view
     }
 
     /// Builds the window over a given settings file.
@@ -274,6 +256,7 @@ impl AppView {
         let mut view = Self {
             mode,
             settings: None,
+            update: UpdateState::new(),
             chat,
             backend,
             profiles,
@@ -319,6 +302,36 @@ impl AppView {
             Mode::Classic => window.focus(&self.focus, cx),
         }
         cx.notify();
+    }
+
+    pub(crate) fn table_driver(&self, connection_id: &str) -> Driver {
+        self.profile(connection_id)
+            .map(|profile| profile.config.driver)
+            .unwrap_or(Driver::Postgres)
+    }
+
+    /// Connection that a tab (query or table) runs against.
+    pub fn tab_connection(&self, tab_id: u64) -> Option<String> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &tab.body {
+                TabBody::Query(query) => Some(query.connection_id.clone()),
+                TabBody::Table(table) => Some(table.connection_id.clone()),
+                TabBody::Diagnostics(diag) => diag.connection_id.clone(),
+            })
+    }
+
+    pub fn tab_sql(&self, tab_id: u64, cx: &App) -> String {
+        match self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        {
+            Some(TabBody::Query(query)) => query.editor_text(cx),
+            _ => String::new(),
+        }
     }
 
     pub fn set_status(&mut self, text: impl Into<SharedString>) {
@@ -467,7 +480,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn next_id(&mut self) -> u64 {
+    pub(crate) fn next_id(&mut self) -> u64 {
         let id = self.next_tab_id;
         self.next_tab_id += 1;
         id
@@ -904,6 +917,7 @@ impl Render for AppView {
                 }
             }))
             .child(self.render_toolbar(cx))
+            .children(self.render_update_banner(cx))
             .map(|window| match self.mode {
                 _ if self.settings.is_some() => window.children(
                     self.settings
