@@ -517,6 +517,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("connectionDialog.sshKey", "Khóa riêng"),
     ("connectionDialog.sshKeyPath", "Đường dẫn khóa riêng"),
     ("connectionDialog.sshPassphrase", "Cụm mật khẩu"),
+    ("connectionDialog.sshHostKey", "Khóa máy chủ đã lưu: {key}"),
+    ("connectionDialog.sshForgetKey", "Quên khóa đã lưu"),
     ("connectionDialog.sslVerifyCa", "Xác minh CA"),
     ("connectionDialog.sslVerifyFull", "Xác minh đầy đủ"),
     ("connectionDialog.caCert", "Đường dẫn chứng chỉ CA"),

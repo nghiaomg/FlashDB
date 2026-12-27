@@ -3,25 +3,161 @@
 //! pure Rust (russh) so it remains compatible with static cross-builds.
 
 use crate::core::engine::types::SshTunnelSettings;
+use russh::Preferred;
 use russh::client::{self, AuthResult, Config, Handler};
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::known_hosts::{known_host_keys_path, learn_known_hosts_path};
+use russh::keys::{
+    Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
+};
+use std::borrow::Cow;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-/// Accept the bastion host key. The key-exchange signature is still verified by
-/// russh; pinning/known_hosts support is a follow-up enhancement.
-struct AcceptBastionKey;
+/// Which keys the SSH servers are known by. A server's first key is saved, and
+/// any other key is refused from then on.
+pub struct KnownHosts {
+    /// The app's own file, in the format of OpenSSH.
+    own: PathBuf,
+    /// The user's `~/.ssh/known_hosts`, which is only read.
+    user: Option<PathBuf>,
+}
 
-impl Handler for AcceptBastionKey {
-    type Error = russh::Error;
+impl KnownHosts {
+    pub fn standard() -> KnownHosts {
+        let root = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+        KnownHosts {
+            own: root.join("dev.flashdb.app").join("known_hosts"),
+            user: dirs::home_dir().map(|home| home.join(".ssh").join("known_hosts")),
+        }
+    }
+
+    /// The fingerprint of the key the app saved for a server.
+    pub fn saved(&self, host: &str, port: u16) -> Option<String> {
+        let keys = known_host_keys_path(host, port, &self.own).ok()?;
+        keys.first().map(|(_, key)| fingerprint(key))
+    }
+
+    /// Drops what the app saved for a server, so that the key it shows next
+    /// is trusted.
+    pub fn forget(&self, host: &str, port: u16) -> Result<(), String> {
+        let name = match port {
+            22 => host.to_string(),
+            _ => format!("[{host}]:{port}"),
+        };
+        let text = std::fs::read_to_string(&self.own)
+            .map_err(|error| format!("could not read the saved SSH keys: {error}"))?;
+        let kept: String = text
+            .lines()
+            .filter(|line| !line.is_empty() && line.split(' ').next() != Some(&name))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        std::fs::write(&self.own, kept)
+            .map_err(|error| format!("could not save the SSH keys: {error}"))
+    }
+
+    /// The keys on record for a server, and where they are: the app's own
+    /// record first, then the user's.
+    fn recorded(&self, host: &str, port: u16) -> Result<(Vec<PublicKey>, &'static str), String> {
+        let keys = |found: Vec<(usize, PublicKey)>| found.into_iter().map(|(_, key)| key).collect();
+        let own = known_host_keys_path(host, port, &self.own)
+            .map_err(|error| format!("could not read the saved SSH keys: {error}"))?;
+        if !own.is_empty() {
+            return Ok((keys(own), "the one FlashDB saved"));
+        }
+        let user = self
+            .user
+            .as_ref()
+            .and_then(|path| known_host_keys_path(host, port, path).ok())
+            .unwrap_or_default();
+        Ok((keys(user), "the one in ~/.ssh/known_hosts"))
+    }
+
+    /// Accepts the key a server shows, saving it when the server is new.
+    fn check(&self, host: &str, port: u16, shown: &PublicKey) -> Result<(), String> {
+        let (recorded, place) = self.recorded(host, port)?;
+        if recorded.is_empty() {
+            return learn_known_hosts_path(host, port, shown, &self.own)
+                .map_err(|error| format!("could not save the SSH server's key: {error}"));
+        }
+        if recorded
+            .iter()
+            .any(|key| key.key_data() == shown.key_data())
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "The key of the SSH server {host}:{port} is not {place}. It shows {}. Someone may \
+             be in between. Only if the server's key was really changed, remove the old one \
+             (\"Forget saved key\" in the connection's SSH settings, or ssh-keygen -R) and \
+             connect again.",
+            fingerprint(shown)
+        ))
+    }
+}
+
+fn fingerprint(key: &PublicKey) -> String {
+    key.fingerprint(HashAlg::Sha256).to_string()
+}
+
+/// The host key algorithms to offer, those on record first: a server with
+/// several keys then shows the one already trusted, as with OpenSSH.
+fn preferred_keys(recorded: &[PublicKey]) -> Vec<Algorithm> {
+    let mut algorithms = Preferred::DEFAULT.key.to_vec();
+    algorithms.sort_by_key(|offered| {
+        !recorded.iter().any(|key| match (offered, key.algorithm()) {
+            (Algorithm::Rsa { .. }, Algorithm::Rsa { .. }) => true,
+            (offered, recorded) => *offered == recorded,
+        })
+    });
+    algorithms
+}
+
+/// Why the SSH connection was given up.
+enum Refused {
+    Ssh(russh::Error),
+    HostKey(String),
+}
+
+impl std::fmt::Debug for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Ssh(error) => error.fmt(f),
+            Refused::HostKey(why) => why.fmt(f),
+        }
+    }
+}
+
+impl From<russh::Error> for Refused {
+    fn from(error: russh::Error) -> Self {
+        Refused::Ssh(error)
+    }
+}
+
+/// Checks the bastion's key; russh verifies the key-exchange signature.
+struct BastionKey {
+    host: String,
+    port: u16,
+    known: KnownHosts,
+}
+
+impl Handler for BastionKey {
+    type Error = Refused;
 
     async fn check_server_key(
         &mut self,
-        _server_public_key: &PublicKeyOrCertificate,
+        server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
+        // No certificate algorithm is offered, so none should arrive.
+        let PublicKeyOrCertificate::PublicKey { key, .. } = server_public_key else {
+            return Ok(false);
+        };
+        self.known
+            .check(&self.host, self.port, key)
+            .map_err(Refused::HostKey)?;
         Ok(true)
     }
 }
@@ -60,19 +196,39 @@ pub async fn start_tunnel(
     target_host: &str,
     target_port: u16,
 ) -> Result<SshTunnel, String> {
+    start_tunnel_with(settings, target_host, target_port, KnownHosts::standard()).await
+}
+
+async fn start_tunnel_with(
+    settings: &SshTunnelSettings,
+    target_host: &str,
+    target_port: u16,
+    known: KnownHosts,
+) -> Result<SshTunnel, String> {
     settings.validate()?;
     if target_host.trim().is_empty() || target_port == 0 {
         return Err("tunnel target host and port are required".to_string());
     }
 
-    let config = Arc::new(Config::default());
-    let mut handle = client::connect(
-        config,
-        (settings.host.as_str(), settings.port),
-        AcceptBastionKey,
-    )
-    .await
-    .map_err(|error| format!("SSH bastion connection failed: {error}"))?;
+    let (recorded, _) = known.recorded(&settings.host, settings.port)?;
+    let config = Arc::new(Config {
+        preferred: Preferred {
+            key: Cow::Owned(preferred_keys(&recorded)),
+            ..Preferred::DEFAULT
+        },
+        ..Config::default()
+    });
+    let bastion = BastionKey {
+        host: settings.host.clone(),
+        port: settings.port,
+        known,
+    };
+    let mut handle = client::connect(config, (settings.host.as_str(), settings.port), bastion)
+        .await
+        .map_err(|error| match error {
+            Refused::HostKey(why) => why,
+            Refused::Ssh(error) => format!("SSH bastion connection failed: {error}"),
+        })?;
 
     let authenticated = if settings.uses_private_key() {
         let mut key = PrivateKey::read_openssh_file(&settings.private_key_path)
@@ -142,7 +298,7 @@ pub async fn start_tunnel(
 }
 
 async fn forward_one(
-    handle: Arc<client::Handle<AcceptBastionKey>>,
+    handle: Arc<client::Handle<BastionKey>>,
     local: TcpStream,
     target: Arc<(String, u16)>,
 ) -> Result<(), String> {
@@ -164,6 +320,8 @@ async fn forward_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use russh::server::{self, Auth};
+    use std::sync::Mutex;
 
     #[test]
     fn debug_and_validation_do_not_expose_credentials() {
@@ -205,5 +363,91 @@ mod tests {
         let settings = SshTunnelSettings::default();
         let error = start_tunnel(&settings, "", 0).await.unwrap_err();
         assert!(error.contains("target host and port"));
+    }
+    /// An SSH server that lets anyone in and shows the key `key` holds.
+    async fn bastion(key: Arc<Mutex<PrivateKey>>) -> u16 {
+        struct Anyone;
+        impl server::Handler for Anyone {
+            type Error = russh::Error;
+
+            async fn auth_password(&mut self, _: &str, _: &str) -> Result<Auth, Self::Error> {
+                Ok(Auth::Accept)
+            }
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let config = Arc::new(server::Config {
+                    keys: vec![key.lock().unwrap().clone()],
+                    ..server::Config::default()
+                });
+                tokio::spawn(async move {
+                    if let Ok(session) = server::run_stream(config, stream, Anyone).await {
+                        let _ = session.await;
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    fn new_key() -> PrivateKey {
+        PrivateKey::random(&mut russh::keys::key::safe_rng(), Algorithm::Ed25519).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_bastion_that_shows_another_key_is_refused() {
+        let dir = std::env::temp_dir().join(format!("flashdb-ssh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let own = dir.join("app/known_hosts");
+        let user = dir.join("user_known_hosts");
+        let known = || KnownHosts {
+            own: own.clone(),
+            user: Some(user.clone()),
+        };
+        let first = new_key();
+        let shown = Arc::new(Mutex::new(first.clone()));
+        let port = bastion(shown.clone()).await;
+        let settings = SshTunnelSettings {
+            enabled: true,
+            host: "127.0.0.1".into(),
+            port,
+            user: "alice".into(),
+            auth_method: "password".into(),
+            password: "secret".into(),
+            ..Default::default()
+        };
+        let open = async || start_tunnel_with(&settings, "db.internal", 5432, known()).await;
+
+        // A new server is trusted, and its key is saved.
+        assert!(known().saved("127.0.0.1", port).is_none());
+        open().await.unwrap();
+        let saved = fingerprint(first.public_key());
+        assert_eq!(known().saved("127.0.0.1", port), Some(saved.clone()));
+        open().await.unwrap();
+
+        // Another key on the same address is not.
+        let second = new_key();
+        *shown.lock().unwrap() = second.clone();
+        let error = open().await.unwrap_err();
+        assert!(error.contains("is not the one FlashDB saved"), "{error}");
+        assert!(error.contains(&fingerprint(second.public_key())), "{error}");
+        assert!(!error.contains("secret"));
+        assert_eq!(known().saved("127.0.0.1", port), Some(saved));
+
+        // Until the user forgets the old one.
+        known().forget("127.0.0.1", port).unwrap();
+        open().await.unwrap();
+
+        // What the user's own SSH trusts counts too.
+        known().forget("127.0.0.1", port).unwrap();
+        learn_known_hosts_path("127.0.0.1", port, first.public_key(), &user).unwrap();
+        let error = open().await.unwrap_err();
+        assert!(error.contains("~/.ssh/known_hosts"), "{error}");
+        assert!(known().saved("127.0.0.1", port).is_none());
+        *shown.lock().unwrap() = first;
+        open().await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

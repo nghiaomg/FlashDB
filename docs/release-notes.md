@@ -30,6 +30,10 @@ result rows are not unless you turn on *AI sees results*.
   accounts and password hashes. The message of a failing statement, and the
   column names of a DuckDB `PIVOT`, could carry values from rows while *AI sees
   results* was off. 0.1.3 to 0.1.8 have this: update.
+- **An SSH tunnel accepted any server key**, so someone in between could read the
+  SSH password and the traffic. The first key is now saved and a different one is
+  refused; *Forget saved key* in the connection's SSH settings is for a server
+  whose key was really changed.
 - **MariaDB and MySQL errors did not reach the model**, so neither the chat nor
   *Explain and fix* could tell what was wrong with a statement.
 - **The app closed on accented text**, such as a chat question in Vietnamese,

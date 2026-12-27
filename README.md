@@ -277,6 +277,12 @@ Where there is no keychain, for example a Linux session without a Secret
 Service, they stay in the file in plain text, and *Settings* says so. A version
 older than 0.1.7 cannot read passwords that have been moved.
 
+The key of an SSH server is saved the first time (`known_hosts`, next to the
+settings file), and a server that later shows another one is refused. A key in
+your own `~/.ssh/known_hosts` counts too. After a server's key was really
+changed, *Forget saved key* in the connection's SSH settings lets the new one be
+saved.
+
 ## Localisation
 
 The language is a persisted preference (`preferences.language`) and can be

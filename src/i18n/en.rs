@@ -517,6 +517,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("connectionDialog.sshKey", "Private key"),
     ("connectionDialog.sshKeyPath", "Private key path"),
     ("connectionDialog.sshPassphrase", "Passphrase"),
+    ("connectionDialog.sshHostKey", "Saved server key: {key}"),
+    ("connectionDialog.sshForgetKey", "Forget saved key"),
     ("connectionDialog.sslVerifyCa", "Verify CA"),
     ("connectionDialog.sslVerifyFull", "Verify full"),
     ("connectionDialog.caCert", "CA certificate path"),
