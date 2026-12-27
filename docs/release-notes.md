@@ -25,10 +25,14 @@ result rows are not unless you turn on *AI sees results*.
 
 ## Fixed
 
+- **The app closed on accented text**, such as a chat question in Vietnamese,
+  or *Explain* on a column with such a name. 0.1.3 to 0.1.8 have this: update.
 - *Load more* on a statement that changes data, such as
   `WITH x AS (DELETE … RETURNING *) SELECT …`, ran it again. Only reads are
   paged now. If you use 0.1.7 or 0.1.8, update.
 - The Windows executable has its icon.
+- Long names under a chart no longer run into each other, and an error of
+  several lines stays inside the status bar.
 
 ## Installing and updating
 

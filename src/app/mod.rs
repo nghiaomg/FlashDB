@@ -886,9 +886,12 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(self.status.clone()),
+                    .text_ellipsis()
+                    // A server error runs over several lines; the bar has one.
+                    .child(SharedString::from(self.status.replace('\n', " "))),
             )
             .child(div().whitespace_nowrap().child(connection))
     }
