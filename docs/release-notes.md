@@ -36,6 +36,11 @@ result rows are not unless you turn on *AI sees results*.
   whose key was really changed.
 - **A link in an AI answer opened whatever it named**, a program or a file
   included. A link now shows its address first, and only web addresses open.
+- **The chat could learn the names of other accounts** on PostgreSQL, from the
+  views of grants and the permissions of a table. Those views are refused, and
+  the server's account names are hidden in the rows the model sees. So are
+  functions that run SQL handed to them as a string, such as `ts_stat` and
+  `crosstab`, which could read password hashes.
 - **MariaDB and MySQL errors did not reach the model**, so neither the chat nor
   *Explain and fix* could tell what was wrong with a statement.
 - **The app closed on accented text**, such as a chat question in Vietnamese,

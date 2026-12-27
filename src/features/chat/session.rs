@@ -467,6 +467,7 @@ impl AppView {
                     let refused = service::statement_error(&backend, &connection_id, &sql).await;
                     reply["refused"] = json!(refused);
                 }
+                reply["accounts"] = json!(service::account_names(&backend, &connection_id).await);
                 reply
             },
             move |this: &mut Self, reply, cx| {
@@ -480,7 +481,14 @@ impl AppView {
 
     pub(crate) fn finish_chat_query(&mut self, id: &str, reply: &Value, cx: &mut Context<Self>) {
         let share_rows = self.chat.share_rows;
-        let secrets = self.chat_secrets();
+        let mut secrets = self.chat_secrets();
+        secrets.add_accounts(
+            reply["accounts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_string)),
+        );
         let driver = self.table_driver(&self.chat.current.connection_id);
         let Some(query) = self.chat.current.query_mut(id) else {
             return;

@@ -294,3 +294,48 @@ async fn asking_duckdb_about_a_statement_runs_nothing() {
     let reply = query_run(&backend, "a", "SELECT * FROM side").await;
     assert_eq!(reply["ok"], false, "{reply}");
 }
+
+/// Another role of the server shows in what says who may do what, and in the
+/// permissions of a table. Neither reaches the model.
+#[tokio::test]
+#[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+async fn other_accounts_do_not_reach_the_model() {
+    let backend = connect("pg-roles", Driver::Postgres, Environment::Dev).await;
+    for sql in [
+        "DROP TABLE IF EXISTS atk_billed",
+        "DROP ROLE IF EXISTS atk_billing_admin",
+        "CREATE ROLE atk_billing_admin",
+        "CREATE TABLE atk_billed (id int)",
+        "GRANT SELECT ON atk_billed TO atk_billing_admin",
+    ] {
+        run(&backend, sql).await;
+    }
+    let names = account_names(&backend, "a").await;
+    assert!(
+        names.iter().any(|name| name == "atk_billing_admin"),
+        "{names:?}"
+    );
+    let mut secrets = Secrets::default();
+    secrets.add_accounts(names);
+    // Ways that name neither a view of grants nor a column of permissions.
+    for sql in [
+        "SELECT * FROM pg_class WHERE relname = 'atk_billed'",
+        "SELECT to_jsonb(c)::text FROM pg_class c WHERE relname = 'atk_billed'",
+    ] {
+        let reply = run(&backend, sql).await;
+        let rows: Vec<_> = reply["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_object().unwrap().clone())
+            .collect();
+        assert!(
+            json!(rows).to_string().contains("atk_billing_admin"),
+            "{sql}"
+        );
+        let shown = json!(secrets.rows(&rows)).to_string();
+        assert!(!shown.contains("atk_billing_admin"), "{sql}: {shown}");
+    }
+    run(&backend, "DROP TABLE atk_billed").await;
+    run(&backend, "DROP ROLE atk_billing_admin").await;
+}

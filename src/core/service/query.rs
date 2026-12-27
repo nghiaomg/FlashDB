@@ -167,6 +167,14 @@ pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) 
     }
 }
 
+/// The server's account names; see [`Conn::account_names`].
+pub async fn account_names(backend: &Backend, connection_id: &str) -> Vec<String> {
+    match active_connection(backend, connection_id).await {
+        Ok(conn) => conn.account_names().await,
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Whether running `sql` again could repeat a change; see [`Conn::may_write`].
 pub async fn query_may_write(backend: &Backend, connection_id: &str, sql: &str) -> bool {
     let Ok(conn) = active_connection(backend, connection_id).await else {

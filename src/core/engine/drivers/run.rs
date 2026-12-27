@@ -123,6 +123,33 @@ impl Conn {
         !self.read_only && matches!(self.driver(), Driver::Postgres | Driver::MySql)
     }
 
+    /// The names of the server's accounts and roles, so that they can be kept
+    /// from the chat's model; never to be shown to it. Empty where there are
+    /// none or the login may not list them.
+    pub async fn account_names(&self) -> Vec<String> {
+        let lists: &[&str] = match self.driver() {
+            // The built-in `pg_…` roles are nobody's account.
+            Driver::Postgres => &["SELECT rolname AS name FROM pg_roles WHERE rolname !~ '^pg_'"],
+            Driver::MySql => &[
+                "SELECT DISTINCT User AS name FROM mysql.user",
+                "SELECT DISTINCT SUBSTRING_INDEX(GRANTEE, '@', 1) AS name \
+                 FROM information_schema.USER_PRIVILEGES",
+            ],
+            _ => &[],
+        };
+        for list in lists {
+            if let Ok(output) = self.run_query(list).await {
+                return output
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.get("name")?.as_str())
+                    .map(|name| name.trim_matches('\'').to_string())
+                    .collect();
+            }
+        }
+        Vec::new()
+    }
+
     /// Whether running `statement` may change data through a function of the
     /// database's own. Such a read is run once, whole: a page of it would cut
     /// what it does, and the next page repeat it. Not knowing counts as yes.

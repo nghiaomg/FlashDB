@@ -111,7 +111,7 @@ Chat is the default mode. Set it up under
 - Database accounts and passwords are not given to the model. Scripts that
   reach for credential catalogs, server files, other sessions or account
   statements are refused, known secrets are cut from everything sent, and
-  results are masked. On DuckDB the model takes rows only from tables,
+  results are masked, the server's account names included. On DuckDB the model takes rows only from tables,
   subqueries and a few listing functions. These checks cannot see into a view or
   function that already exists, so connect the chat with a database login that
   has only the rights it needs.

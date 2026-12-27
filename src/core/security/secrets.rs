@@ -51,6 +51,25 @@ const NAMES: &[&str] = &[
     "user_attributes",
     "applicable_roles",
     "enabled_roles",
+    "administrable_role_authorizations",
+    "role_table_grants",
+    "role_column_grants",
+    "role_routine_grants",
+    "role_udt_grants",
+    "role_usage_grants",
+    "table_privileges",
+    "column_privileges",
+    "routine_privileges",
+    "udt_privileges",
+    "usage_privileges",
+    "schema_privileges",
+    "pg_policies",
+    "pg_default_acl",
+    "pg_init_privs",
+    "regrole",
+    "aclexplode",
+    "acldefault",
+    "makeaclitem",
     "performance_schema",
     "current_user",
     "session_user",
@@ -68,20 +87,54 @@ const NAMES: &[&str] = &[
     "lo_export",
     "load_file",
     "load_extension",
-    "dblink",
-    "query_to_xml",
-    "query_to_xmlschema",
-    "query_to_xml_and_xmlschema",
-    "table_to_xml",
-    "cursor_to_xml",
-    "schema_to_xml",
-    "database_to_xml",
+    // These run SQL handed to them as a string.
+    "ts_stat",
+    "ts_rewrite",
+    "connectby",
+    "xpath_table",
     "duckdb_secrets",
     "duckdb_settings",
     "which_secret",
     "getenv",
     "glob",
     "sniff_csv",
+];
+
+/// The same, for families of names.
+const PREFIXES: &[&str] = &[
+    "dblink",
+    "crosstab",
+    "query_to_xml",
+    "table_to_xml",
+    "cursor_to_xml",
+    "schema_to_xml",
+    "database_to_xml",
+];
+
+/// Columns of a catalog that hold account names: who owns, and who may.
+const ACCOUNT_COLUMNS: &[&str] = &[
+    "relacl",
+    "nspacl",
+    "proacl",
+    "datacl",
+    "typacl",
+    "lanacl",
+    "attacl",
+    "fdwacl",
+    "srvacl",
+    "spcacl",
+    "paracl",
+    "lomacl",
+    "defaclacl",
+    "initprivs",
+    "rolname",
+    "usename",
+    "tableowner",
+    "viewowner",
+    "matviewowner",
+    "sequenceowner",
+    "schema_owner",
+    "definer",
 ];
 
 /// Files DuckDB opens when their name stands where a table would.
@@ -122,7 +175,10 @@ pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
         || lower.contains("u&'")
         || lower.contains("/*!")
         || lower.contains("/*m!");
-    let named = all.iter().any(|word| NAMES.contains(word))
+    let named = all
+        .iter()
+        .any(|word| NAMES.contains(word) || PREFIXES.iter().any(|start| word.starts_with(start)))
+        || all.iter().any(|word| ACCOUNT_COLUMNS.contains(word))
         || lower.contains("flashdb.json")
         || ["mysql.", "`mysql`", "\"mysql\"", "sys.", "`sys`"]
             .iter()
@@ -217,12 +273,19 @@ impl Secrets {
                 .extend([config.user.clone(), config.ssh_user.clone()]);
         }
         secrets.passwords.retain(|s| s.len() >= 3);
-        secrets.accounts.retain(|s| s.len() >= 3);
         // Longest first, so that one secret inside another goes whole.
         secrets
             .passwords
             .sort_by_key(|s| std::cmp::Reverse(s.len()));
+        secrets.add_accounts(Vec::new());
         secrets
+    }
+
+    /// Account names the database itself knows, to be cut like the app's own.
+    pub fn add_accounts(&mut self, names: impl IntoIterator<Item = String>) {
+        self.accounts.extend(names);
+        self.accounts.retain(|s| s.len() >= 3);
+        self.accounts.sort_by_key(|s| std::cmp::Reverse(s.len()));
     }
 
     /// Cuts passwords and credentials in addresses out of anything sent.
@@ -290,7 +353,7 @@ impl Secrets {
         if value.is_null() {
             return Value::Null;
         }
-        if is_secret_name(name) {
+        if is_secret_name(name) || ACCOUNT_COLUMNS.contains(&name.to_ascii_lowercase().as_str()) {
             return Value::from(HIDDEN);
         }
         match value {
@@ -496,6 +559,53 @@ mod tests {
             (Driver::MySql, "select password from mysql\n.\tglobal_priv"),
             (Driver::MySql, "table mysql . user"),
             (Driver::MySql, "show full columns from sys . version"),
+            // Who may do what names the accounts.
+            (
+                Driver::Postgres,
+                "select grantee from information_schema.role_table_grants",
+            ),
+            (
+                Driver::Postgres,
+                "select * from information_schema.table_privileges",
+            ),
+            (Driver::Postgres, "select relacl::text from pg_class"),
+            (Driver::Postgres, "select relowner::regrole from pg_class"),
+            (Driver::Postgres, "select tableowner from pg_tables"),
+            (
+                Driver::Postgres,
+                "select (aclexplode(nspacl)).* from pg_namespace",
+            ),
+            (Driver::Postgres, "select * from pg_policies"),
+            (
+                Driver::MySql,
+                "select definer from information_schema.views",
+            ),
+            // Run SQL they are handed as a string.
+            (
+                Driver::Postgres,
+                "SELECT word FROM ts_stat('SELECT to_tsvector(passwd) FROM pg_' || 'shadow')",
+            ),
+            (
+                Driver::Postgres,
+                "select ts_rewrite('a'::tsquery, 'select t, s from x')",
+            ),
+            (
+                Driver::Postgres,
+                "select * from crosstab3('select 1') as t(a text)",
+            ),
+            (
+                Driver::Postgres,
+                "select * from connectby('pg_' || 'authid', 'a', 'b', '1', 0) as t(a text)",
+            ),
+            (
+                Driver::Postgres,
+                "select * from xpath_table('a', 'b', 'c', 'd', 'e') as t(a text)",
+            ),
+            (
+                Driver::Postgres,
+                "select table_to_xml_and_xmlschema('t', true, true, '')",
+            ),
+            (Driver::Postgres, "select dblink_exec('x', 'y')"),
         ] {
             assert!(reaches_credentials(driver, sql), "{sql}");
         }
@@ -508,9 +618,31 @@ mod tests {
             (Driver::Postgres, "create table t (id int)"),
             (Driver::MySql, "show tables"),
             (Driver::DuckDb, "select 1.5, '2026-01-02' from orders"),
+            (Driver::Postgres, "select grantee, amount from grants"),
+            (Driver::Postgres, "select owner from projects"),
         ] {
             assert!(!reaches_credentials(driver, sql), "{sql}");
         }
+    }
+
+    #[test]
+    fn the_names_the_server_knows_are_cut_from_rows() {
+        let mut secrets = secrets();
+        secrets.add_accounts(["billing".to_string(), "billing_admin".to_string()]);
+        let rows = [json!({
+            "a": "{billing_admin=r/billing}",
+            "b": "billings are due",
+            "relacl": "{x=r/y}",
+            "DEFINER": "who@%",
+        })
+        .as_object()
+        .unwrap()
+        .clone()];
+        let shown = &secrets.rows(&rows)[0];
+        assert_eq!(shown["a"], "{[hidden]=r/[hidden]}");
+        assert_eq!(shown["b"], "billings are due");
+        assert_eq!(shown["relacl"], HIDDEN);
+        assert_eq!(shown["DEFINER"], HIDDEN);
     }
 
     #[test]
