@@ -152,12 +152,15 @@ pub(super) fn run_duckdb_statement(
 fn duckdb_row(row: &duckdb::Row<'_>, columns: &[String]) -> Result<Map<String, Value>, String> {
     let mut map = Map::new();
     for (index, name) in columns.iter().enumerate() {
-        // duckdb-rs panics on a type it cannot read, TIME_NS for one. A panic
-        // that got out would leave the connection's lock poisoned.
-        let value = catch_unwind(AssertUnwindSafe(|| row.get_ref(index)))
-            .map_err(|_| unreadable(name, &row.as_ref().column_type(index)))?
-            .map_err(driver_error)?;
-        map.insert(name.clone(), decode_duckdb_value(&value));
+        // duckdb-rs panics on a type it cannot read, TIME_NS for one, also
+        // inside a list or a struct. A panic that got out would leave the
+        // connection's lock poisoned.
+        let value = catch_unwind(AssertUnwindSafe(|| {
+            row.get_ref(index).map(|value| decode_duckdb_value(&value))
+        }))
+        .map_err(|_| unreadable(name, &row.as_ref().column_type(index)))?
+        .map_err(driver_error)?;
+        map.insert(name.clone(), value);
     }
     Ok(map)
 }
@@ -228,7 +231,46 @@ fn decode_duckdb_value(value: &duckdb::types::ValueRef<'_>) -> Value {
         ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).to_string()),
         ValueRef::Blob(bytes) => Value::String(crate::core::pg_values::hex_bytes(bytes)),
         ValueRef::Geometry(bytes) => Value::String(crate::core::pg_values::hex_bytes(bytes)),
+        ValueRef::List(..)
+        | ValueRef::Array(..)
+        | ValueRef::Struct(..)
+        | ValueRef::Map(..)
+        | ValueRef::Union(..)
+        | ValueRef::Enum(..) => decode_duckdb_owned(value.to_owned()),
         other => Value::String(format!("{other:?}")),
+    }
+}
+
+/// A value and whatever it holds, as JSON. A union is its member's value.
+fn decode_duckdb_owned(value: duckdb::types::Value) -> Value {
+    use duckdb::types::{Value as Duck, ValueRef};
+    match value {
+        Duck::List(items) | Duck::Array(items) => {
+            Value::Array(items.into_iter().map(decode_duckdb_owned).collect())
+        }
+        Duck::Struct(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(name, value)| (name.clone(), decode_duckdb_owned(value.clone())))
+                .collect(),
+        ),
+        // A JSON name is text, whatever the type of the map's keys.
+        Duck::Map(entries) => Value::Object(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    let key = match decode_duckdb_owned(key.clone()) {
+                        Value::String(text) => text,
+                        other => other.to_string(),
+                    };
+                    (key, decode_duckdb_owned(value.clone()))
+                })
+                .collect(),
+        ),
+        Duck::Union(member) => decode_duckdb_owned(*member),
+        Duck::Enum(name) => Value::String(name),
+        // What is left holds no other value.
+        scalar => decode_duckdb_value(&ValueRef::from(&scalar)),
     }
 }
 
@@ -245,6 +287,9 @@ fn unit_micros(unit: duckdb::types::TimeUnit, value: i64) -> i64 {
 mod tests {
     use super::*;
     use crate::core::engine::drivers::Conn;
+    use crate::core::sql::sql_builders::{
+        FieldRef, PendingCellEdit, build_delete_sql, build_row_updates,
+    };
     use serde_json::json;
 
     #[test]
@@ -416,5 +461,133 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(text.rows[0]["t"], json!("12:34:56.123456789"));
+    }
+
+    #[tokio::test]
+    async fn nested_values_are_json() {
+        let config = ConnectionConfig {
+            id: "test".to_string(),
+            driver: Driver::DuckDb,
+            database: ":memory:".to_string(),
+            ..Default::default()
+        };
+        let conn = Conn::open(&config).await.unwrap();
+        conn.run_query("CREATE TYPE mood AS ENUM ('sad', 'happy')")
+            .await
+            .unwrap();
+        let out = conn
+            .run_query(
+                "SELECT [1, NULL, 3] AS list, \
+                        [1.5, 2]::DECIMAL(4,2)[2] AS fixed, \
+                        {'b': 'x', 'a': [DATE '2024-01-02']} AS record, \
+                        MAP {2: {'n': 9223372036854775807}} AS map, \
+                        union_value(word := 'x') AS either, \
+                        'happy'::mood AS mood, \
+                        ['sad'::mood, NULL] AS moods, \
+                        []::INTEGER[] AS empty, \
+                        NULL::INTEGER[] AS nothing",
+            )
+            .await
+            .unwrap();
+        let row = Value::Object(out.rows[0].clone());
+        assert_eq!(
+            row,
+            json!({
+                "list": [1, null, 3],
+                "fixed": ["1.50", "2.00"],
+                "record": {"b": "x", "a": ["2024-01-02"]},
+                "map": {"2": {"n": "9223372036854775807"}},
+                "either": "x",
+                "mood": "happy",
+                "moods": ["sad", null],
+                "empty": [],
+                "nothing": null,
+            })
+        );
+        // The fields of a struct keep their order.
+        assert!(row["record"].to_string().starts_with("{\"b\""));
+
+        // A type that cannot be read is just as unreadable inside another.
+        let time = "'12:34:56.123456789'::TIME_NS";
+        for nested in [format!("[{time}]"), format!("{{'at': [{time}]}}")] {
+            let error = conn
+                .run_query(&format!("SELECT {nested} AS v"))
+                .await
+                .unwrap_err();
+            assert!(error.starts_with("Unsupported Type Error:"), "{error}");
+        }
+        assert!(conn.run_query("SELECT 1").await.is_ok());
+    }
+
+    /// What the grid sends back for a row, to delete it or to copy it into
+    /// another, when the table has columns that hold other values.
+    #[tokio::test]
+    async fn a_row_of_nested_values_can_be_written_back() {
+        let config = ConnectionConfig {
+            id: "test".to_string(),
+            driver: Driver::DuckDb,
+            database: ":memory:".to_string(),
+            ..Default::default()
+        };
+        let conn = Conn::open(&config).await.unwrap();
+        for sql in [
+            "CREATE TYPE mood AS ENUM ('sad', 'happy')",
+            "CREATE TABLE t (
+                texts VARCHAR[], big BIGINT[], pair INTEGER[2], days DATE[],
+                record STRUCT(a INTEGER, b VARCHAR, c DECIMAL(4,2)),
+                words MAP(VARCHAR, INTEGER), numbers MAP(INTEGER, VARCHAR),
+                either UNION(num INTEGER, word VARCHAR), moods mood[], nested STRUCT(x INTEGER[])[],
+                span INTERVAL, spans INTERVAL[], times TIMESTAMP[], n INTEGER)",
+            "INSERT INTO t VALUES
+                (['it''s', 'a\"b', NULL], [9223372036854775807], [1, 2], [DATE '2024-01-02'],
+                 {'a': 1, 'b': NULL, 'c': 1.5}, MAP {'k': 1}, MAP {2: 'x'},
+                 union_value(word := 'w'), ['sad'], [{'x': [1]}],
+                 INTERVAL '-1 month 2 days', [INTERVAL '3 seconds'],
+                 ['2024-01-02 03:04:05.5'], 1),
+                ([], [], [3, 4], [], {'a': 2, 'b': '{}', 'c': NULL}, MAP {}, MAP {},
+                 union_value(num := 7), [], [], INTERVAL '-1 hour', [], [], 2)",
+        ] {
+            conn.run_query(sql).await.unwrap();
+        }
+        let read = "SELECT * FROM t ORDER BY n";
+        let before = conn.run_query(read).await.unwrap();
+        let columns: Vec<String> = before.fields.iter().map(|f| f.name.clone()).collect();
+        let fields: Vec<FieldRef> = columns
+            .iter()
+            .map(|name| FieldRef {
+                name,
+                data_type_id: 0,
+            })
+            .collect();
+
+        // With no primary key, every column has to match, and only the one row.
+        for (ix, row) in before.rows.iter().enumerate() {
+            let sql = build_delete_sql(Driver::DuckDb, "main", "t", row, &[], &fields);
+            let done = conn.run_query(&sql).await.expect(&sql);
+            assert_eq!(done.affected, 1, "{sql}");
+            let left = conn.run_query(read).await.unwrap();
+            assert_eq!(left.rows.len(), before.rows.len() - ix - 1, "{sql}");
+        }
+
+        // And each value writes back as it was read.
+        conn.run_query("INSERT INTO t (n) VALUES (1), (2)")
+            .await
+            .unwrap();
+        for row in &before.rows {
+            let edits: Vec<PendingCellEdit> = columns
+                .iter()
+                .filter(|column| *column != "n")
+                .map(|column| PendingCellEdit {
+                    pk_values: [("n".to_string(), row["n"].clone())].into_iter().collect(),
+                    column: column.clone(),
+                    new_value: row[column].clone(),
+                    data_type_id: 0,
+                })
+                .collect();
+            for sql in build_row_updates(Driver::DuckDb, "main", "t", &edits, &["n".to_string()]) {
+                conn.run_query(&sql).await.expect(&sql);
+            }
+        }
+        assert_eq!(conn.run_query(read).await.unwrap().rows, before.rows);
     }
 }

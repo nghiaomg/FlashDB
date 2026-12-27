@@ -3,7 +3,7 @@
 //! literal, and every identifier through the dialect's quoting. Port of the
 //! former `src/lib/sqlBuilders.ts`.
 
-use crate::core::format::{interval_to_iso, is_interval};
+use crate::core::format::{IntervalParts, interval_parts, interval_to_iso, is_interval};
 use crate::core::model::driver::Driver;
 use crate::core::number::js_number;
 use crate::core::pg_values::pg_array_element_oid;
@@ -39,8 +39,40 @@ pub fn value_to_sql_literal(driver: Driver, value: &Value, oid: Option<i32>) -> 
             _ => "NULL".to_string(),
         },
         Value::Bool(flag) => if *flag { "TRUE" } else { "FALSE" }.to_string(),
+        // DuckDB does not read the ISO form of a duration.
+        Value::Object(_) if driver == Driver::DuckDb && is_interval(value) => {
+            let IntervalParts {
+                months,
+                days,
+                micros,
+            } = interval_parts(value);
+            format!("'{months} months {days} days {micros} microseconds'")
+        }
         Value::Object(_) if is_interval(value) => {
             dialect::string_literal(driver, &interval_to_iso(value))
+        }
+        // Lists, structs and maps. DuckDB's JSON cast needs an extension the
+        // app does not carry, so these are written as DuckDB's own literals.
+        Value::Array(items) if driver == Driver::DuckDb => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| value_to_sql_literal(driver, item, None))
+                .collect();
+            format!("[{}]", items.join(", "))
+        }
+        // `{}` alone is not a value.
+        Value::Object(fields) if driver == Driver::DuckDb && fields.is_empty() => {
+            "MAP {}".to_string()
+        }
+        Value::Object(fields) if driver == Driver::DuckDb => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(name, value)| {
+                    let name = dialect::string_literal(driver, name);
+                    format!("{name}: {}", value_to_sql_literal(driver, value, None))
+                })
+                .collect();
+            format!("{{{}}}", fields.join(", "))
         }
         Value::Object(_) | Value::Array(_) => {
             let literal = dialect::string_literal(driver, &value.to_string());
@@ -114,14 +146,22 @@ pub struct PendingCellEdit {
     pub data_type_id: i32,
 }
 
-fn pk_predicate(driver: Driver, pk: &str, value: Option<&Value>) -> String {
+/// The condition that `column` still holds `value`, as it was read.
+fn holds(driver: Driver, column: &str, value: Option<&Value>, oid: Option<i32>) -> String {
+    let ident = dialect::quote_ident(driver, column);
     match value {
-        None | Some(Value::Null) => format!("{} IS NULL", dialect::quote_ident(driver, pk)),
-        Some(value) => format!(
-            "{} = {}",
-            dialect::quote_ident(driver, pk),
-            value_to_sql_literal(driver, value, None)
-        ),
+        None | Some(Value::Null) => format!("{ident} IS NULL"),
+        Some(value) => {
+            let literal = value_to_sql_literal(driver, value, oid);
+            // DuckDB compares a list or a struct that holds text as text,
+            // which is not how it writes a time or a duration.
+            match value {
+                Value::Object(_) | Value::Array(_) if driver == Driver::DuckDb => {
+                    format!("{ident} = cast_to_type({literal}, {ident})")
+                }
+                _ => format!("{ident} = {literal}"),
+            }
+        }
     }
 }
 
@@ -176,7 +216,7 @@ pub fn build_row_updates(
             .join(", ");
         let where_clause = primary_keys
             .iter()
-            .map(|pk| pk_predicate(driver, pk, pk_values.get(pk)))
+            .map(|pk| holds(driver, pk, pk_values.get(pk), None))
             .collect::<Vec<_>>()
             .join(" AND ");
         statements.push(format!(
@@ -206,20 +246,8 @@ pub fn build_delete_sql(
         primary_keys
             .iter()
             .map(|pk| {
-                let value = row.get(pk);
-                match value {
-                    None | Some(Value::Null) => {
-                        format!("{} IS NULL", dialect::quote_ident(driver, pk))
-                    }
-                    Some(value) => {
-                        let oid = fields.iter().find(|f| f.name == pk).map(|f| f.data_type_id);
-                        format!(
-                            "{} = {}",
-                            dialect::quote_ident(driver, pk),
-                            value_to_sql_literal(driver, value, oid)
-                        )
-                    }
-                }
+                let oid = fields.iter().find(|f| f.name == pk).map(|f| f.data_type_id);
+                holds(driver, pk, row.get(pk), oid)
             })
             .collect::<Vec<_>>()
             .join(" AND ")
@@ -228,16 +256,7 @@ pub fn build_delete_sql(
             .iter()
             .map(|field| {
                 let value = row.get(field.name);
-                match value {
-                    None | Some(Value::Null) => {
-                        format!("{} IS NULL", dialect::quote_ident(driver, field.name))
-                    }
-                    Some(value) => format!(
-                        "{} = {}",
-                        dialect::quote_ident(driver, field.name),
-                        value_to_sql_literal(driver, value, Some(field.data_type_id))
-                    ),
-                }
+                holds(driver, field.name, value, Some(field.data_type_id))
             })
             .collect::<Vec<_>>()
             .join(" AND ")
