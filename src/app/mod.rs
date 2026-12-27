@@ -593,7 +593,7 @@ impl AppView {
     }
 
     /// A tab for a table, with nothing loaded into it yet.
-    fn add_table_tab(
+    pub(super) fn add_table_tab(
         &mut self,
         connection_id: String,
         schema: String,

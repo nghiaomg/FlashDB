@@ -3,6 +3,7 @@
 
 use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
+use crate::domain::dialect::string_literal;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -80,6 +81,41 @@ pub fn first_index_column(definition: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
+/// The foreign keys of one table; none for engines that are not asked.
+pub async fn foreign_keys(
+    backend: &Backend,
+    connection_id: &str,
+    driver: Driver,
+    schema: &str,
+    table: &str,
+) -> Vec<ForeignKey> {
+    let (keys, quote) = match driver {
+        Driver::Postgres => (POSTGRES_KEYS, '"'),
+        Driver::MySql => (MYSQL_KEYS, '`'),
+        _ => return Vec::new(),
+    };
+    let sql = format!(
+        "SELECT * FROM ({keys}) k WHERE {quote}schema{quote} = {} AND {quote}table{quote} = {}",
+        string_literal(driver, schema),
+        string_literal(driver, table),
+    );
+    let reply = service::query_run(backend, connection_id, &sql).await;
+    rows(reply)
+        .unwrap_or_default()
+        .iter()
+        .map(foreign_key)
+        .collect()
+}
+
+fn foreign_key(row: &Value) -> ForeignKey {
+    ForeignKey {
+        column: text(row, "column"),
+        ref_schema: text(row, "ref_schema"),
+        ref_table: text(row, "ref_table"),
+        ref_column: text(row, "ref_column"),
+    }
+}
+
 /// Loads at most `limit` base tables; views are left out.
 pub async fn load(
     backend: &Backend,
@@ -143,16 +179,7 @@ pub async fn load(
             row["schema"].as_str() == Some(table.schema.as_str())
                 && row["table"].as_str() == Some(table.name.as_str())
         };
-        table.foreign_keys = keys
-            .iter()
-            .filter(mine)
-            .map(|row| ForeignKey {
-                column: text(row, "column"),
-                ref_schema: text(row, "ref_schema"),
-                ref_table: text(row, "ref_table"),
-                ref_column: text(row, "ref_column"),
-            })
-            .collect();
+        table.foreign_keys = keys.iter().filter(mine).map(foreign_key).collect();
         table.rows = estimates
             .iter()
             .find(mine)
@@ -218,6 +245,12 @@ mod tests {
         let snapshot = load(&backend, "snap", Driver::Postgres, 100)
             .await
             .expect("snapshot");
+        let keys = foreign_keys(&backend, "snap", Driver::Postgres, "snap", "orders").await;
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert_eq!(
+            (keys[0].ref_table.as_str(), keys[0].ref_column.as_str()),
+            ("users", "id")
+        );
         let table = |name: &str| {
             snapshot
                 .tables

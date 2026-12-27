@@ -9,6 +9,7 @@ use super::history::HistoryTab;
 use super::{AppView, TabBody};
 use crate::backend::db::{ConnectionConfig, Driver};
 use crate::backend::prefs;
+use crate::backend::snapshot::ForeignKey;
 use crate::backend::store::Store;
 use crate::domain::profile::Profile;
 use crate::domain::session::SavedTab;
@@ -535,5 +536,46 @@ async fn a_restart_brings_the_tabs_back(cx: &mut TestAppContext) {
         assert_eq!(view.tab_sql(view.tabs[0].id, cx), "select 1");
         assert_eq!(view.active_tab, Some(view.tabs[0].id));
         assert!(matches!(&view.tabs[1].body, TabBody::Table(table) if table.table == "users"));
+    });
+}
+
+/// The arrow of a foreign-key cell opens the referenced table on that row, on
+/// the source tab's connection rather than the active one.
+#[gpui_kit::test]
+async fn a_foreign_key_cell_opens_the_referenced_row(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let tab_id = app.staging_table_behind_production(cx);
+    app.update(cx, |view, window, cx| {
+        let Some(TabBody::Table(table)) = view
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            panic!("no table tab");
+        };
+        table.grid.clone().update(cx, |grid, _| {
+            let key = ForeignKey {
+                column: "id".into(),
+                ref_schema: "shop".into(),
+                ref_table: "accounts".into(),
+                ref_column: "account_id".into(),
+            };
+            grid.delegate_mut().references.insert("id".into(), key);
+        });
+        view.follow_reference(tab_id, 0, 0, window, cx);
+    });
+    app.update(cx, |view, _, _| {
+        let Some(TabBody::Table(table)) = view
+            .tabs
+            .iter()
+            .find(|tab| Some(tab.id) == view.active_tab)
+            .map(|tab| &tab.body)
+        else {
+            panic!("no table tab");
+        };
+        assert_eq!(table.table, "accounts");
+        assert_eq!(table.connection_id, STAGING);
+        assert_eq!(table.filter_groups[0].rules[0].column, "account_id");
     });
 }

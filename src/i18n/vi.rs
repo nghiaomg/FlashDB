@@ -382,6 +382,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Đang hiện {count} dòng đầu. Xuất file và biểu đồ chỉ dùng phần đã tải.",
     ),
     ("result.loadMore", "Tải thêm"),
+    ("data.openReference", "Mở dòng được tham chiếu"),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

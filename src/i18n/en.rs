@@ -382,6 +382,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Showing the first {count} rows. Export and charts use only what is loaded.",
     ),
     ("result.loadMore", "Load more"),
+    ("data.openReference", "Open the referenced row"),
     ("classic.export", "Export"),
     (
         "classic.runHint",

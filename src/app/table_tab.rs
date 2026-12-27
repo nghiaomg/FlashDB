@@ -10,11 +10,13 @@ use crate::backend::db::{
 };
 use crate::backend::prefs;
 use crate::backend::service::{self, PreviewRequest};
+use crate::backend::snapshot;
 use crate::domain::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
+use crate::domain::format::display_text;
 use crate::domain::seed::insert_script;
 use crate::domain::sql_builders::{
-    ColumnInfo, FieldRef, FilterGroup, JoinConfig, build_delete_sql, build_filter_groups_sql,
-    build_joins_clause, build_row_updates,
+    ColumnInfo, FieldRef, FilterGroup, FilterRule, JoinConfig, build_delete_sql,
+    build_filter_groups_sql, build_joins_clause, build_row_updates,
 };
 use crate::domain::workspace::{DeleteHistoryEntry, now_millis};
 use crate::i18n;
@@ -743,9 +745,16 @@ impl AppView {
                     join_clause.as_deref(),
                 )
                 .await;
-                (preview, count, keys, main_columns, joined, joins_active)
+                let references = match joins_active {
+                    true => Vec::new(),
+                    false => {
+                        snapshot::foreign_keys(&backend, &target, driver, &schema, &table).await
+                    }
+                };
+                (preview, count, keys, main_columns, joined, references)
             },
-            move |this, (preview, count, keys, columns, joined, joins_active), cx| {
+            move |this, (preview, count, keys, columns, joined, references), cx| {
+                let joins_active = !joined.is_empty();
                 let ok = preview["ok"].as_bool() == Some(true);
                 let total = count["total"].as_i64();
                 let error = if ok {
@@ -772,6 +781,10 @@ impl AppView {
                             let delegate = grid.delegate_mut();
                             delegate.fields = fields;
                             delegate.rows = rows;
+                            delegate.references = references
+                                .into_iter()
+                                .map(|key| (key.column.clone(), key))
+                                .collect();
                             delegate.primary_keys = if joins_active {
                                 Vec::new()
                             } else {
@@ -810,6 +823,88 @@ impl AppView {
             cx.notify();
         }
         pending > 0
+    }
+
+    /// Opens the row a foreign-key cell points to, in the referenced table
+    /// filtered down to it.
+    pub fn follow_reference(
+        &mut self,
+        tab_id: u64,
+        row: usize,
+        column: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let found = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| {
+                let TabBody::Table(view) = &tab.body else {
+                    return None;
+                };
+                let delegate = view.grid.read(cx).delegate();
+                let name = &delegate.fields.get(column)?.name;
+                let key = delegate.references.get(name)?.clone();
+                let value = delegate.rows.get(row)?.get(name)?;
+                (!value.is_null()).then(|| (view.connection_id.clone(), key, display_text(value)))
+            });
+        let Some((connection_id, key, value)) = found else {
+            return;
+        };
+        let existing = self.tabs.iter().find_map(|tab| match &tab.body {
+            TabBody::Table(view)
+                if view.connection_id == connection_id
+                    && view.schema == key.ref_schema
+                    && view.table == key.ref_table =>
+            {
+                Some(tab.id)
+            }
+            _ => None,
+        });
+        let target = match existing {
+            Some(id) if self.block_on_pending_edits(id, cx) => return,
+            Some(id) => {
+                self.active_tab = Some(id);
+                id
+            }
+            None => {
+                self.add_table_tab(
+                    connection_id,
+                    key.ref_schema.clone(),
+                    key.ref_table.clone(),
+                    window,
+                    cx,
+                );
+                let Some(id) = self.active_tab else {
+                    return;
+                };
+                id
+            }
+        };
+        if let Some(TabBody::Table(view)) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == target)
+            .map(|tab| &mut tab.body)
+        {
+            view.page = 0;
+            view.filter_groups = vec![FilterGroup {
+                id: "reference".to_string(),
+                conjunction: "AND".to_string(),
+                rules: vec![FilterRule {
+                    id: "reference".to_string(),
+                    column: key.ref_column,
+                    operator: "=".to_string(),
+                    value,
+                }],
+            }];
+            view.filter_outer = "AND".to_string();
+            view.filter
+                .update(cx, |filter, cx| filter.set_value("", window, cx));
+        }
+        self.load_table(target, cx);
+        cx.notify();
     }
 
     pub fn apply_table_filter(&mut self, tab_id: u64, cx: &mut Context<Self>) {
