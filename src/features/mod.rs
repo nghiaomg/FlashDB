@@ -1,5 +1,6 @@
 //! One folder per feature, holding its views and its logic. What two or more
 //! features need lives in `core` or `ui`.
 
+pub mod activity;
 pub mod mongo;
 pub mod settings;

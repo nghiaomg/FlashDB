@@ -2,7 +2,6 @@
 //! connections, the open tabs and the status line, and lays out the window.
 //! Each feature lives in its own submodule as an `impl AppView` block.
 
-mod activity_log;
 mod add_row;
 mod backup_dialog;
 mod builder;
