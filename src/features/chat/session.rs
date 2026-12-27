@@ -12,16 +12,19 @@ use crate::core::service;
 use crate::core::snapshot;
 use crate::core::storage::prefs;
 use crate::features::chat::prompt::{report, system_prompt};
+use crate::features::query::chart_view::{ChartChoice, ChatCard};
 use crate::i18n;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 use serde_json::Value;
+use std::collections::HashMap;
 use tokio::sync::{mpsc, oneshot};
 
 /// Replies with scripts that may follow one question without the user.
 const MAX_STEPS: usize = 12;
 const KEPT_CHATS: usize = 50;
-const KEPT_ROWS: usize = 200;
+/// Rows of a result kept for its card: what the preview and the chart draw.
+const KEPT_ROWS: usize = 1000;
 const SCHEMA_TABLES: usize = 500;
 const RUN_KEY: &str = "chat";
 
@@ -41,6 +44,8 @@ pub struct ChatState {
     /// Bumped on stop, so that late results are dropped.
     turn: u64,
     pub(crate) steps: usize,
+    /// The result cards showing a chart.
+    pub charts: HashMap<ChatCard, ChartChoice>,
 }
 
 impl ChatState {
@@ -73,6 +78,7 @@ impl ChatState {
             stop: None,
             turn: 0,
             steps: 0,
+            charts: HashMap::new(),
         };
         (state, events)
     }

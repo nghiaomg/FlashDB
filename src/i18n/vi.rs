@@ -69,6 +69,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.decline", "Từ chối"),
     ("chat.openClassic", "Mở trong Classic"),
     ("chat.rows", "{count} dòng"),
+    (
+        "chat.chartPartial",
+        "Biểu đồ và bảng xem trước dùng {count} dòng đầu.",
+    ),
+    ("chat.exportPartial", "Chỉ lưu được {count} dòng đầu."),
     ("chat.moreColumns", " · thêm {count} cột"),
     ("chat.openAiCompatible", "Tương thích OpenAI"),
     ("chat.apiKey", "API key"),
@@ -401,7 +406,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.set", "Kết quả {n}"),
     (
         "result.partial",
-        "Đang hiện {count} dòng đầu. Xuất file và biểu đồ chỉ dùng phần đã tải.",
+        "Đang hiện {count} dòng đầu. Biểu đồ chỉ vẽ phần này; xuất file ghi đủ tất cả.",
     ),
     ("result.loadMore", "Tải thêm"),
     (

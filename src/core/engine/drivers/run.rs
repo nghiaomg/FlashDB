@@ -197,8 +197,12 @@ impl Conn {
             return Err("Read-only runs need a SQL connection".to_string());
         }
         // It runs again, outside what was reviewed on screen: one read only.
-        let single = crate::core::sql::split::split_sql_statements(driver, statement).len() == 1;
-        if !single || !read_only::is_read_only(driver, statement) {
+        let statements = crate::core::sql::split::split_sql_statements(driver, statement);
+        let [statement] = statements.as_slice() else {
+            return Err(read_only::REFUSED.to_string());
+        };
+        let statement = statement.as_str();
+        if !read_only::is_read_only(driver, statement) {
             return Err(read_only::REFUSED.to_string());
         }
         let read_only = self.read_only;

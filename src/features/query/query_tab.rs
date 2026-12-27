@@ -7,7 +7,7 @@ use crate::core::model::driver::Driver;
 use crate::core::model::workspace::{QueryHistoryEntry, now_millis};
 use crate::core::service;
 use crate::core::storage::prefs;
-use crate::features::query::chart_view::{ChartChoice, render_chart};
+use crate::features::query::chart_view::{ChartChoice, ChartTarget, render_chart};
 use crate::features::query::history::HistoryPanel;
 use crate::features::query::plan_view::render_plan;
 use crate::features::query::result_stats::{ColumnStats, column_stats, to_markdown};
@@ -356,7 +356,8 @@ impl QueryTab {
                     let columns: Vec<String> =
                         delegate.fields.iter().map(|f| f.name.clone()).collect();
                     let rows = delegate.visible_rows();
-                    render_chart(id, choice, &columns, &rows, cx).into_any_element()
+                    render_chart(ChartTarget::Tab(id), choice, &columns, &rows, cx)
+                        .into_any_element()
                 }
                 None => div()
                     .size_full()

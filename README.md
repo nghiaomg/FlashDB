@@ -98,6 +98,8 @@ Chat is the default mode, for SQL connections. Set it up under
 
 - Table and column names are sent to the model. Result rows are not, unless you
   turn on *AI sees results*.
+- A result card draws charts and exports to CSV, JSON or XLSX, without going
+  through the model.
 - *Auto-run reads* is off by default. When on, read-only scripts run without
   asking, inside a read-only transaction that the database enforces.
 - Database accounts and passwords are not given to the model. Scripts that

@@ -1,6 +1,6 @@
 //! The chart of a query result, in place of its table.
 
-use crate::app::{AppView, TabBody};
+use crate::app::AppView;
 use crate::features::query::chart::{Aggregation, ChartKind, Point, aggregate, infer_axes, to_svg};
 use crate::i18n;
 use crate::ui;
@@ -53,6 +53,27 @@ const AGGREGATIONS: [(Aggregation, &str); 5] = [
     (Aggregation::Max, "chart.max"),
 ];
 
+/// The chat card a chart belongs to: conversation, reply and script.
+pub type ChatCard = (String, usize, usize);
+
+/// Which chart a pick changes.
+#[derive(Clone)]
+pub enum ChartTarget {
+    Tab(u64),
+    Chat(ChatCard),
+}
+
+impl ChartTarget {
+    /// Tells the buttons of one chart from another's.
+    fn element(&self) -> u64 {
+        match self {
+            ChartTarget::Tab(id) => *id,
+            // Past every tab id.
+            ChartTarget::Chat((_, item, query)) => (1 << 40) + (*item * 100 + *query) as u64,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Pick {
     X(usize),
@@ -62,7 +83,7 @@ enum Pick {
 }
 
 pub fn render_chart(
-    id: u64,
+    target: ChartTarget,
     choice: ChartChoice,
     columns: &[String],
     rows: &[Map<String, Value>],
@@ -71,30 +92,33 @@ pub fn render_chart(
     let x = columns.get(choice.x).cloned().unwrap_or_default();
     let y = columns.get(choice.y).cloned().unwrap_or_default();
     let points = aggregate(rows, &x, &y, choice.aggregation);
+    let id = target.element();
 
     let kinds = h_flex().gap_1().children(KINDS.map(|(kind, key, label)| {
+        let target = target.clone();
         Button::new((key, id))
             .ghost()
             .small()
             .selected(choice.kind == kind)
             .label(i18n::t(label))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.pick_chart(id, Pick::Kind(kind), cx);
+                this.pick_chart(&target, Pick::Kind(kind), cx);
             }))
     }));
     let column_picker = |key: &'static str, title: String, pick: fn(usize) -> Pick| {
         let app = cx.entity();
         let columns = columns.to_vec();
+        let target = target.clone();
         Button::new((key, id))
             .outline()
             .small()
             .label(title)
             .dropdown_menu(move |mut menu, _, _| {
                 for (index, column) in columns.iter().enumerate() {
-                    let app = app.clone();
+                    let (app, target) = (app.clone(), target.clone());
                     menu = menu.item(PopupMenuItem::new(column.clone()).on_click(
                         move |_, _, cx| {
-                            app.update(cx, |this, cx| this.pick_chart(id, pick(index), cx));
+                            app.update(cx, |this, cx| this.pick_chart(&target, pick(index), cx));
                         },
                     ));
                 }
@@ -109,14 +133,16 @@ pub fn render_chart(
         .map(|(_, key)| i18n::t(key))
         .unwrap_or_default();
     let app = cx.entity();
+    let aggregated = target.clone();
     let aggregation = Button::new(("chart-aggregation", id))
         .outline()
         .small()
         .label(aggregation_label)
         .dropdown_menu(move |mut menu, _, _| {
             for (aggregation, key) in AGGREGATIONS {
+                let target = aggregated.clone();
                 menu = menu.item(ui::menu_item(&app, i18n::t(key), move |this, _, cx| {
-                    this.pick_chart(id, Pick::Aggregate(aggregation), cx);
+                    this.pick_chart(&target, Pick::Aggregate(aggregation), cx);
                 }));
             }
             menu
@@ -204,16 +230,14 @@ impl AppView {
         cx.notify();
     }
 
-    fn pick_chart(&mut self, tab_id: u64, pick: Pick, cx: &mut Context<Self>) {
-        let Some(TabBody::Query(query)) = self
-            .tabs
-            .iter_mut()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| &mut tab.body)
-        else {
-            return;
+    fn pick_chart(&mut self, target: &ChartTarget, pick: Pick, cx: &mut Context<Self>) {
+        let chart = match target {
+            ChartTarget::Tab(tab_id) => self
+                .query_tab_mut(*tab_id)
+                .and_then(|query| query.chart.as_mut()),
+            ChartTarget::Chat(card) => self.chat.charts.get_mut(card),
         };
-        if let Some(chart) = &mut query.chart {
+        if let Some(chart) = chart {
             match pick {
                 Pick::X(x) => chart.x = x,
                 Pick::Y(y) => chart.y = y,

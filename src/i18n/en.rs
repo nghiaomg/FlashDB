@@ -69,6 +69,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.decline", "Decline"),
     ("chat.openClassic", "Open in Classic"),
     ("chat.rows", "{count} rows"),
+    (
+        "chat.chartPartial",
+        "Chart and preview use the first {count} rows.",
+    ),
+    (
+        "chat.exportPartial",
+        "Only the first {count} rows can be saved.",
+    ),
     ("chat.moreColumns", " · {count} more columns"),
     ("chat.openAiCompatible", "OpenAI-compatible"),
     ("chat.apiKey", "API key"),
@@ -398,7 +406,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.set", "Result {n}"),
     (
         "result.partial",
-        "Showing the first {count} rows. Export and charts use only what is loaded.",
+        "Showing the first {count} rows. Charts draw only these; export writes them all.",
     ),
     ("result.loadMore", "Load more"),
     (

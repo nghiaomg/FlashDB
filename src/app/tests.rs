@@ -4,7 +4,9 @@
 //! "staging" is MySQL and "production" is PostgreSQL, so SQL built for the
 //! wrong connection also shows up as the wrong identifier quoting.
 
-use super::{AppView, TabBody};
+use super::{AppView, Mode, TabBody};
+use crate::core::export::FileFormat;
+use crate::core::model::conversation::{Item, Query, State};
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::profile::Profile;
 use crate::core::model::session::SavedTab;
@@ -104,6 +106,28 @@ impl TestApp {
             .expect("the test window is open");
         cx.run_until_parked();
         result
+    }
+
+    /// Adds a DuckDB connection kept in memory, open, under the id `duck`.
+    fn connect_duck(&self, cx: &mut TestAppContext) {
+        let duck = Profile {
+            config: ConnectionConfig {
+                id: "duck".into(),
+                driver: Driver::DuckDb,
+                database: ":memory:".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let backend = self.update(cx, |view, _, _| {
+            view.profiles.push(duck.clone());
+            view.connected.insert("duck".to_string());
+            view.backend.clone()
+        });
+        prefs::set_connections(&backend.store, &[duck]);
+        let connected =
+            super::backend_runtime().block_on(service::connection_connect(&backend, "duck"));
+        assert_eq!(connected["ok"], true, "{connected}");
     }
 
     /// Opens `shop.users` on staging with one loaded row, then makes
@@ -601,25 +625,7 @@ async fn a_delete_is_counted_before_it_runs(cx: &mut TestAppContext) {
 async fn exporting_a_long_result_writes_every_row(cx: &mut TestAppContext) {
     let app = TestApp::open(cx).await;
     let path = app.directory.join("all.csv");
-    let duck = Profile {
-        config: ConnectionConfig {
-            id: "duck".into(),
-            driver: Driver::DuckDb,
-            database: ":memory:".into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let backend = app.update(cx, |view, _, _| {
-        view.profiles.push(duck.clone());
-        view.connected.insert("duck".to_string());
-        view.backend.clone()
-    });
-    prefs::set_connections(&backend.store, &[duck]);
-    let connected =
-        super::backend_runtime().block_on(service::connection_connect(&backend, "duck"));
-    assert_eq!(connected["ok"], true, "{connected}");
-
+    app.connect_duck(cx);
     let tab = app.update(cx, |view, window, cx| {
         view.new_query_tab_on("duck".to_string(), None, window, cx);
         let tab = view.active_tab.expect("a query tab");
@@ -638,4 +644,42 @@ async fn exporting_a_long_result_writes_every_row(cx: &mut TestAppContext) {
         let job = view.export.as_ref().expect("the export's note");
         assert!(matches!(&job.outcome, Some(Ok(text)) if text.contains("1500")));
     });
+}
+
+/// A chat result can be charted, and saved whole past the rows its card holds.
+#[gpui_kit::test]
+async fn a_chat_result_is_charted_and_saved_whole(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let path = app.directory.join("chat.csv");
+    app.connect_duck(cx);
+    app.update(cx, |view, window, cx| {
+        view.set_mode(Mode::Chat, window, cx);
+        view.chat.current.connection_id = "duck".to_string();
+        let row = |n: u32| json!({ "n": n }).as_object().unwrap().clone();
+        view.chat.current.items.push(Item::Assistant {
+            text: String::new(),
+            queries: vec![Query {
+                id: "a".into(),
+                sql: "SELECT * FROM generate_series(1, 1500) t(n)".into(),
+                state: State::Done,
+                row_count: 1500,
+                columns: vec!["n".into()],
+                rows: (1..=1000).map(row).collect(),
+                ..Query::default()
+            }],
+            blocks: Vec::new(),
+        });
+        cx.notify();
+    });
+    app.in_window(cx, |window, cx| window.click(("chat-chart", 0usize), cx));
+    app.update(cx, |view, _, cx| {
+        assert_eq!(view.chat.charts.len(), 1);
+        let card = (view.chat.current.id.clone(), 0, 0);
+        view.export_chat_result(card, FileFormat::Csv, cx);
+    });
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+
+    let text = std::fs::read_to_string(&path).expect("the exported file");
+    assert_eq!(text.split("\r\n").count(), 1501);
 }
