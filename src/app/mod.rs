@@ -27,6 +27,7 @@ use crate::features::query::query_tab::QueryTab;
 use crate::features::settings::page;
 use crate::features::settings::page::Section;
 use crate::features::table::table_tab::TableTab;
+use crate::features::update::view::UpdateState;
 use crate::i18n::{self, Language};
 use crate::ui;
 use explorer::Explorer;
@@ -153,6 +154,7 @@ pub struct AppView {
     pub mode: Mode,
     /// The settings page, while it covers the window.
     pub settings: Option<page::SettingsPage>,
+    pub update: UpdateState,
     pub chat: chat::ChatState,
     pub backend: Arc<Backend>,
     pub profiles: Vec<Profile>,
@@ -194,7 +196,12 @@ impl AppView {
             None => store,
         };
         prefs::migrate_secrets(&store);
-        Self::with_store(store, window, cx)
+        let mut view = Self::with_store(store, window, cx);
+        // Not in `with_store`, which the tests use: they stay off the network.
+        if view.checks_for_updates() {
+            view.check_for_updates(false, cx);
+        }
+        view
     }
 
     /// Builds the window over a given settings file.
@@ -249,6 +256,7 @@ impl AppView {
         let mut view = Self {
             mode,
             settings: None,
+            update: UpdateState::new(),
             chat,
             backend,
             profiles,
@@ -909,6 +917,7 @@ impl Render for AppView {
                 }
             }))
             .child(self.render_toolbar(cx))
+            .children(self.render_update_banner(cx))
             .map(|window| match self.mode {
                 _ if self.settings.is_some() => window.children(
                     self.settings

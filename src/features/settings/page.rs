@@ -6,6 +6,7 @@ use crate::core::llm::llm_client;
 use crate::core::llm::{Config, Message, Provider};
 use crate::core::model::workspace::ColorScheme;
 use crate::core::storage::prefs;
+use crate::features::update::view::Stage;
 use crate::i18n::{self, Language};
 use crate::ui;
 use gpui_kit::assets::IconName;
@@ -766,7 +767,45 @@ impl AppView {
             ]
             .map(|name| div().child(name)),
         );
-        columns(about, databases)
+        columns(
+            v_flex().gap_4().child(about).child(self.render_updates(cx)),
+            databases,
+        )
+    }
+
+    fn render_updates(&self, cx: &mut Context<Self>) -> Div {
+        let summary = self.update.summary().map(|(text, failed)| {
+            div()
+                .text_xs()
+                .when(failed, |text| text.text_color(cx.theme().danger))
+                .child(text)
+        });
+        let automatic = Switch::new("settings-update-check")
+            .checked(self.checks_for_updates())
+            .on_click(cx.listener(|this, on: &bool, _, cx| this.set_update_check(*on, cx)));
+        card("settings.updates", IconName::Download, cx)
+            .child(row("update.auto", Some("update.autoHint"), automatic, cx))
+            .children(summary)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("settings-check-updates")
+                            .outline()
+                            .label(i18n::t("update.check"))
+                            .disabled(matches!(self.update.stage, Stage::Checking))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.check_for_updates(true, cx)),
+                            ),
+                    )
+                    .children(self.update.available.is_some().then(|| {
+                        Button::new("settings-update-now")
+                            .primary()
+                            .label(self.update_action_label())
+                            .on_click(cx.listener(|this, _, _, cx| this.start_update(cx)))
+                    })),
+            )
     }
 }
 

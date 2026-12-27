@@ -40,6 +40,8 @@ russh = { version = "0.65", default-features = false, features = ["ring", "rsa",
 # The chat mode's calls to a language model API.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
+# Checksums and signatures of downloaded updates.
+ring = "0.17"
 
 [dev-dependencies]
 # Headless windows with simulated clicks and typing, for the tests in src/app.

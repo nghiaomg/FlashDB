@@ -2786,6 +2786,7 @@ dependencies = [
  "postgres-native-tls",
  "redis",
  "reqwest",
+ "ring",
  "russh",
  "rust_xlsxwriter",
  "serde",
