@@ -9,6 +9,7 @@ use crate::domain::activity::{self, Entry};
 use crate::domain::chat::Conversation;
 use crate::domain::llm::Config;
 use crate::domain::profile::Profile;
+use crate::domain::session::SavedSession;
 use crate::domain::workspace::{
     ColorScheme, DeleteHistoryEntry, HISTORY_LIMIT, QueryHistoryEntry, RenameHistoryEntry, Snippet,
     cap, language_code, language_from_code, now_millis, record_run,
@@ -266,6 +267,14 @@ pub fn chats(store: &Store) -> Vec<Conversation> {
 
 pub fn set_chats(store: &Store, chats: &[Conversation]) {
     save(store, "chats", &chats);
+}
+
+pub fn session(store: &Store) -> SavedSession {
+    load_or_default(store, "preferences.session")
+}
+
+pub fn set_session(store: &Store, session: &SavedSession) {
+    save(store, "preferences.session", session);
 }
 
 pub fn flag(store: &Store, key: &str) -> bool {

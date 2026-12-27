@@ -11,6 +11,7 @@ use crate::backend::db::{ConnectionConfig, Driver};
 use crate::backend::prefs;
 use crate::backend::store::Store;
 use crate::domain::profile::Profile;
+use crate::domain::session::SavedTab;
 use crate::domain::sql_builders::ColumnInfo;
 use crate::domain::workspace::{RenameHistoryEntry, RenameKind};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -488,5 +489,51 @@ async fn settings_cover_the_window_and_save_the_model(cx: &mut TestAppContext) {
             view.settings.is_none(),
             "switching mode leaves the settings"
         );
+    });
+}
+
+/// Tabs, the SQL typed in them and the active one come back after a restart.
+#[gpui_kit::test]
+async fn a_restart_brings_the_tabs_back(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let store_path = app.directory.join("flashdb.json");
+    app.update(cx, |view, window, cx| {
+        prefs::set_connections(&view.backend.store, &view.profiles);
+        view.new_query_tab_on(STAGING.to_string(), Some("select 1".into()), window, cx);
+        view.active_connection = Some(PRODUCTION.to_string());
+        view.open_table("shop".into(), "users".into(), window, cx);
+        view.new_query_tab_on(
+            STAGING.to_string(),
+            Some("alter user a password 'x'".into()),
+            window,
+            cx,
+        );
+        view.active_tab = Some(view.tabs[0].id);
+        view.save_session(cx);
+    });
+
+    let store = Store::open(store_path).expect("the saved store");
+    let session = prefs::session(&store);
+    assert_eq!(session.tabs.len(), 3);
+    assert_eq!(session.active, Some(0));
+    assert_eq!(
+        session.tabs[2],
+        SavedTab::Query {
+            connection: STAGING.to_string(),
+            sql: String::new(),
+        }
+    );
+    let opened = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            cx.new(|cx| AppView::with_store(store, window, cx))
+        })
+    });
+    let (_, view) = opened.await.expect("open a second window");
+    cx.read(|cx| {
+        let view = view.read(cx);
+        assert_eq!(view.tabs.len(), 3);
+        assert_eq!(view.tab_sql(view.tabs[0].id, cx), "select 1");
+        assert_eq!(view.active_tab, Some(view.tabs[0].id));
+        assert!(matches!(&view.tabs[1].body, TabBody::Table(table) if table.table == "users"));
     });
 }

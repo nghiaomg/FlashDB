@@ -34,6 +34,7 @@ pub mod schema_lint;
 pub mod secrets;
 pub mod seed;
 pub mod server_monitor;
+pub mod session;
 pub mod sql_autocomplete;
 pub mod sql_builders;
 pub mod sql_format;

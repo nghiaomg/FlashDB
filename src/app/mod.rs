@@ -33,6 +33,7 @@ mod query_tab;
 mod rename;
 mod schema_tools;
 mod server_monitor;
+mod session;
 mod settings;
 mod sidebar;
 mod snippets;
@@ -183,6 +184,11 @@ pub struct AppView {
     pub connected: BTreeSet<String>,
     /// Connections with a transaction left open.
     pub transactions: BTreeSet<String>,
+    /// The session as the file has it, and whether a save is on its way.
+    saved_session: crate::domain::session::SavedSession,
+    session_pending: bool,
+    /// The connection of the last run, while it is being opened again.
+    reconnecting: Option<String>,
     pub active_connection: Option<String>,
     pub scheme: ColorScheme,
     pub language: Language,
@@ -259,7 +265,13 @@ impl AppView {
             window.focus(&this.focus, cx);
         });
 
-        Self {
+        // What changed since the last timed save.
+        let quit = cx.on_app_quit(|this, cx| {
+            this.save_session(cx);
+            async {}
+        });
+
+        let mut view = Self {
             mode,
             settings: None,
             chat,
@@ -267,6 +279,9 @@ impl AppView {
             profiles,
             connected: BTreeSet::new(),
             transactions: BTreeSet::new(),
+            saved_session: Default::default(),
+            session_pending: false,
+            reconnecting: None,
             active_connection: None,
             scheme,
             language,
@@ -282,8 +297,10 @@ impl AppView {
             snippet_search,
             closed_folders: Default::default(),
             focus,
-            _subscriptions: vec![filter_events, search_events, focus_lost, chat_events],
-        }
+            _subscriptions: vec![filter_events, search_events, focus_lost, chat_events, quit],
+        };
+        view.restore_session(window, cx);
+        view
     }
 
     pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -374,8 +391,12 @@ impl AppView {
             self.backend.clone(),
             move |backend| async move { service::connection_connect(&backend, &target).await },
             move |this, reply, cx| {
+                if this.reconnecting.as_ref() == Some(&id) {
+                    this.reconnecting = None;
+                }
                 if reply["ok"].as_bool() == Some(true) {
                     this.connected.insert(id.clone());
+                    this.load_tables_of(&id, cx);
                     this.active_connection = Some(id.clone());
                     this.follow_active_connection(cx);
                     // Without the build notes some servers append.
@@ -522,6 +543,12 @@ impl AppView {
             editor.set_selected_range(end..end, cx);
             editor.focus(window, cx);
         });
+        cx.subscribe(&body.editor, |this, _, event, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.touch_session(cx);
+            }
+        })
+        .detach();
         self.tabs.push(Tab {
             id,
             title: title.into(),
@@ -558,6 +585,22 @@ impl AppView {
             cx.notify();
             return;
         }
+        self.add_table_tab(connection_id, schema, table, window, cx);
+        if let Some(id) = self.active_tab {
+            self.load_table(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// A tab for a table, with nothing loaded into it yet.
+    fn add_table_tab(
+        &mut self,
+        connection_id: String,
+        schema: String,
+        table: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let id = self.next_id();
         let driver = self.table_driver(&connection_id);
         let body = TableTab::new(id, connection_id, schema, table.clone(), driver, window, cx);
@@ -567,8 +610,6 @@ impl AppView {
             body: TabBody::Table(body),
         });
         self.active_tab = Some(id);
-        self.load_table(id, cx);
-        cx.notify();
     }
 
     /// Writes text to a file the user picks in the native save dialog.
@@ -826,6 +867,8 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Opening, closing and picking a tab all redraw the window.
+        self.touch_session(cx);
         v_flex()
             .key_context("FlashDB")
             .track_focus(&self.focus)
