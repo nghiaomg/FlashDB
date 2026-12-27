@@ -96,6 +96,41 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("settings.back", "Quay lại"),
     ("settings.general", "Chung"),
     ("settings.agent", "AI Agent"),
+    ("settings.mcp", "MCP"),
+    (
+        "mcp.sharedCount",
+        "Đang chia sẻ {count} database cho app AI",
+    ),
+    ("mcp.databases", "Database mà app AI được đọc"),
+    (
+        "mcp.databasesHint",
+        "Claude, Cursor và các app MCP khác đọc được những database bạn bật ở đây, và không sửa được gì. Chúng không bao giờ nhận mật khẩu hay tên tài khoản. Chúng có nhận tên kết nối, tên bảng và tên cột.",
+    ),
+    ("mcp.shareRows", "Gửi giá trị của các dòng"),
+    (
+        "mcp.shareRowsHint",
+        "Tắt: chỉ gửi tên cột và số dòng. Bật: chính dữ liệu được gửi cho app đó và công ty đứng sau nó.",
+    ),
+    ("mcp.setup", "Thêm FlashDB vào app AI của bạn"),
+    (
+        "mcp.steps",
+        "Bật một database, thêm FlashDB vào app bằng một trong hai cách dưới, rồi mở lại app đó. Không cần mở FlashDB.",
+    ),
+    (
+        "mcp.forDesktop",
+        "Claude Desktop hoặc Cursor: dán vào file cấu hình MCP",
+    ),
+    ("mcp.forCode", "Claude Code: chạy trong terminal"),
+    (
+        "mcp.where",
+        "Claude Desktop: Settings › Developer › Edit Config. Cursor: ~/.cursor/mcp.json. Nếu file đã có server khác, chỉ thêm mục \"flashdb\".",
+    ),
+    ("mcp.copy", "Sao chép"),
+    ("mcp.copied", "Đã sao chép"),
+    (
+        "mcp.logged",
+        "Những gì chúng chạy được ghi trong nhật ký hoạt động, có nhãn MCP.",
+    ),
     ("settings.connections", "Kết nối"),
     ("settings.data", "Dữ liệu và lịch sử"),
     ("settings.shortcuts", "Phím tắt"),

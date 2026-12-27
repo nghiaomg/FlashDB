@@ -6,6 +6,7 @@ use crate::core::llm::Config;
 use crate::core::model::activity::{self, Entry};
 use crate::core::model::conversation::Conversation;
 use crate::core::model::driver::ConnectionConfig;
+use crate::core::model::mcp::McpAccess;
 use crate::core::model::profile::Profile;
 use crate::core::model::session::SavedSession;
 use crate::core::model::workspace::{
@@ -242,6 +243,14 @@ pub fn push_rename_history(store: &Store, entry: RenameHistoryEntry) {
         "preferences.renameHistory",
         &cap(history, HISTORY_LIMIT),
     );
+}
+
+pub fn mcp(store: &Store) -> McpAccess {
+    load_or_default(store, "preferences.mcp")
+}
+
+pub fn set_mcp(store: &Store, access: &McpAccess) {
+    save(store, "preferences.mcp", access);
 }
 
 pub fn llm(store: &Store) -> Config {

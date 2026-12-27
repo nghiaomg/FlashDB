@@ -99,6 +99,38 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("settings.back", "Back"),
     ("settings.general", "General"),
     ("settings.agent", "AI Agent"),
+    ("settings.mcp", "MCP"),
+    ("mcp.sharedCount", "{count} databases shared with AI apps"),
+    ("mcp.databases", "Databases AI apps may read"),
+    (
+        "mcp.databasesHint",
+        "Claude, Cursor and other MCP apps can read the databases you turn on here, and change nothing. They never get passwords or account names. They do get the names of connections, tables and columns.",
+    ),
+    ("mcp.shareRows", "Send the values of rows"),
+    (
+        "mcp.shareRowsHint",
+        "Off: they get column names and row counts only. On: the data itself goes to the app and the company behind it.",
+    ),
+    ("mcp.setup", "Add FlashDB to your AI app"),
+    (
+        "mcp.steps",
+        "Turn a database on, add FlashDB to the app with one of these, then restart the app. FlashDB does not have to be open.",
+    ),
+    (
+        "mcp.forDesktop",
+        "Claude Desktop or Cursor: paste into its MCP settings file",
+    ),
+    ("mcp.forCode", "Claude Code: run in a terminal"),
+    (
+        "mcp.where",
+        "Claude Desktop: Settings › Developer › Edit Config. Cursor: ~/.cursor/mcp.json. If the file lists other servers already, add only the \"flashdb\" entry.",
+    ),
+    ("mcp.copy", "Copy"),
+    ("mcp.copied", "Copied"),
+    (
+        "mcp.logged",
+        "What they run is listed in the activity log, marked MCP.",
+    ),
     ("settings.connections", "Connections"),
     ("settings.data", "Data and history"),
     ("settings.shortcuts", "Shortcuts"),

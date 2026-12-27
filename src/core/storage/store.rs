@@ -41,6 +41,8 @@ pub struct Store {
     path: PathBuf,
     data: Mutex<Value>,
     vault: Option<Cached>,
+    /// A copy read from a file another process writes: see [`Store::view`].
+    view: bool,
 }
 
 impl Store {
@@ -66,6 +68,28 @@ impl Store {
             path,
             data: Mutex::new(data),
             vault: None,
+            view: false,
+        })
+    }
+
+    /// The settings as they are now, for a process other than the app: nothing
+    /// is ever written, and what is set stays in memory. A file that cannot be
+    /// read is an error and is left as it is.
+    pub fn view(path: PathBuf) -> Result<Store, String> {
+        let mut data = match fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str::<Value>(&text)
+                .ok()
+                .filter(Value::is_object)
+                .ok_or("the settings file cannot be read")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => default_root(),
+            Err(error) => return Err(format!("the settings file cannot be read: {error}")),
+        };
+        merge_defaults(&mut data, default_root());
+        Ok(Store {
+            path,
+            data: Mutex::new(data),
+            vault: None,
+            view: true,
         })
     }
 
@@ -92,7 +116,9 @@ impl Store {
         let mut data = self.data.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = data.clone();
         set_path(&mut next, key, value);
-        self.persist(&next)?;
+        if !self.view {
+            self.persist(&next)?;
+        }
         *data = next;
         Ok(())
     }
@@ -230,6 +256,22 @@ mod tests {
         for backup in backups_for(path) {
             let _ = fs::remove_file(backup);
         }
+    }
+
+    #[test]
+    fn a_view_never_writes_the_file() {
+        let path = temp_path("view");
+        cleanup(&path);
+        let missing = Store::view(path.clone()).unwrap();
+        missing.set("preferences.theme", json!("dark")).unwrap();
+        assert_eq!(missing.get("preferences.theme"), json!("dark"));
+        assert!(!path.exists());
+
+        fs::write(&path, "{ half").unwrap();
+        assert!(Store::view(path.clone()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ half");
+        assert!(backups_for(&path).is_empty());
+        cleanup(&path);
     }
 
     #[test]

@@ -112,9 +112,15 @@ pub fn run_backend<E, T, Fut, Make, Apply>(
 }
 
 /// Where the settings file lives: the same folder the Tauri build used.
-fn settings_path() -> PathBuf {
+pub(crate) fn settings_file() -> PathBuf {
     let root = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    let path = root.join("dev.flashdb.app").join("flashdb.json");
+    root.join("dev.flashdb.app").join("flashdb.json")
+}
+
+/// [`settings_file`], with what an earlier version left brought over.
+fn settings_path() -> PathBuf {
+    let path = settings_file();
+    let root = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     adopt_old_settings(&root.join("dev.flashpostgre.app/flashpostgre.json"), &path);
     path
 }

@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod conversation;
 pub mod driver;
+pub mod mcp;
 pub mod profile;
 pub mod query;
 pub mod session;

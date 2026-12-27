@@ -30,6 +30,14 @@ fn page_of(driver: Driver, statement: &str, limit: usize, offset: usize) -> Opti
         .flatten()
 }
 
+/// `script` cut to its first `limit` rows, when it is one read that can be.
+pub fn first_rows(driver: Driver, script: &str, limit: usize) -> Option<String> {
+    match crate::core::sql::split::split_sql_statements(driver, script).as_slice() {
+        [statement] if driver.is_sql() => page_of(driver, statement, limit, 0),
+        _ => None,
+    }
+}
+
 /// What one statement of a script gave back.
 pub struct StatementResult {
     pub output: QueryOutput,

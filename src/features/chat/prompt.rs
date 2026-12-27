@@ -1,13 +1,47 @@
 //! A conversation of the chat mode, what of it is sent to the model, and the
 //! instructions the model gets.
 
+use crate::core::model::driver::Driver;
 use crate::core::model::snapshot::Snapshot;
+use crate::core::security::secrets::Secrets;
+use crate::features::chat::commands::{columns_from_rows, replies_unnamed_secrets};
 use serde_json::{Map, Value};
 
 /// Result rows shown to the model when the user allows it.
 pub const SHARED_ROWS: usize = 50;
 const SHARED_CELL: usize = 200;
 const SCHEMA_CHARS: usize = 24_000;
+
+/// What of a result may go to a model, the chat's or an MCP app's.
+pub struct Shown {
+    /// The column names, or how many there were when the names are values.
+    pub columns: Vec<String>,
+    /// The rows with secrets masked, whether or not their values may go.
+    pub rows: Vec<Map<String, Value>>,
+    pub share: bool,
+}
+
+pub fn shown_to_model(
+    driver: Driver,
+    sql: &str,
+    columns: &[String],
+    rows: &[Map<String, Value>],
+    secrets: &Secrets,
+    share_rows: bool,
+) -> Shown {
+    let pivoted = columns_from_rows(driver, sql);
+    Shown {
+        columns: match pivoted && !columns.is_empty() {
+            true => vec![format!(
+                "{}, named after values of rows, so not told to you",
+                columns.len()
+            )],
+            false => columns.to_vec(),
+        },
+        rows: secrets.rows(rows),
+        share: share_rows && !pivoted && !replies_unnamed_secrets(driver, sql),
+    }
+}
 
 /// What the model learns about a result. Rows are included only on request.
 pub fn report(

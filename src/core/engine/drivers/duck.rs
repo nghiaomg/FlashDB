@@ -29,6 +29,37 @@ pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<(ConnKind, Cancel
     ))
 }
 
+/// [`open_duckdb`] for a reader other than the user: the file has to be there
+/// and is opened read-only, and SQL reaches no other file or host.
+pub(super) fn open_duckdb_for_reading(
+    config: &ConnectionConfig,
+) -> Result<(ConnKind, Canceller), String> {
+    let settings = duckdb::Config::default()
+        .enable_external_access(false)
+        .and_then(|settings| settings.enable_autoload_extension(false))
+        .map_err(driver_error)?;
+    let connection = match crate::core::engine::duckdb::duckdb_target(&config.database)? {
+        crate::core::engine::duckdb::DuckDbTarget::Memory => {
+            duckdb::Connection::open_in_memory_with_flags(settings)
+        }
+        crate::core::engine::duckdb::DuckDbTarget::File(path) => {
+            if !path.is_file() {
+                return Err("The DuckDB file is not there".to_string());
+            }
+            let settings = settings
+                .access_mode(duckdb::AccessMode::ReadOnly)
+                .map_err(driver_error)?;
+            duckdb::Connection::open_with_flags(&path, settings)
+        }
+    }
+    .map_err(driver_error)?;
+    let canceller = Canceller::DuckDb(connection.interrupt_handle());
+    Ok((
+        ConnKind::DuckDb(Arc::new(StdMutex::new(connection))),
+        canceller,
+    ))
+}
+
 pub(super) async fn run_duckdb_async(
     connection: Arc<StdMutex<duckdb::Connection>>,
     canceller: &Canceller,
