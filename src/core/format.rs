@@ -19,7 +19,7 @@ pub struct IntervalParts {
     pub micros: i64,
 }
 
-fn interval_parts(value: &Value) -> IntervalParts {
+pub fn interval_parts(value: &Value) -> IntervalParts {
     let raw = value.get("__interval");
     let read = |key: &str| {
         raw.and_then(|r| r.get(key))

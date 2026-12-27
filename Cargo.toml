@@ -28,6 +28,8 @@ duckdb = { version = "1", features = ["bundled"] }
 mongodb = "3.9.1"
 redis = { version = "1.7.1", features = ["tokio-comp", "tokio-rustls-comp", "connection-manager"] }
 dirs = "6"
+# The computer's language, for a first run.
+sys-locale = "0.3"
 sqlformat = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 url = "2"

@@ -11,12 +11,10 @@ use crate::core::security::secrets::Secrets;
 use crate::core::service::{self, Backend};
 use crate::core::snapshot;
 use crate::core::storage::prefs;
-use crate::features::chat::commands::{
-    columns_from_rows, only_reads, refusal, replies_unnamed_secrets,
-};
+use crate::features::chat::commands::{only_reads, refusal};
 use crate::features::chat::outline;
 use crate::features::chat::prompt::{
-    change_report, mongo_prompt, redis_prompt, report, system_prompt,
+    change_report, mongo_prompt, redis_prompt, report, shown_to_model, system_prompt,
 };
 use crate::features::query::chart_view::{ChartChoice, ChatCard};
 use crate::i18n;
@@ -508,20 +506,18 @@ impl AppView {
                 .collect();
             query.row_count = reply["rowCount"].as_u64().unwrap_or(0);
             // The user sees the rows as they are; the model a masked copy.
-            let shown = secrets.rows(&rows);
-            let pivoted = columns_from_rows(driver, &query.sql);
-            let share = share_rows && !pivoted && !replies_unnamed_secrets(driver, &query.sql);
-            let named = match pivoted && !query.columns.is_empty() {
-                true => vec![format!(
-                    "{}, named after values of rows, so not told to you",
-                    query.columns.len()
-                )],
-                false => query.columns.clone(),
-            };
-            query.report = if !driver.is_sql() && !share && !only_reads(driver, &query.sql) {
-                change_report(&shown)
+            let shown = shown_to_model(
+                driver,
+                &query.sql,
+                &query.columns,
+                &rows,
+                &secrets,
+                share_rows,
+            );
+            query.report = if !driver.is_sql() && !shown.share && !only_reads(driver, &query.sql) {
+                change_report(&shown.rows)
             } else {
-                report(&named, &shown, query.row_count, share)
+                report(&shown.columns, &shown.rows, query.row_count, shown.share)
             };
             query.had_rows = !rows.is_empty();
             query.rows = rows.into_iter().take(KEPT_ROWS).collect();

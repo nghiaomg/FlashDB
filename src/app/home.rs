@@ -7,10 +7,10 @@ use crate::core::sql::dialect::driver_label;
 use crate::core::storage::prefs;
 use crate::i18n;
 use crate::ui;
+use crate::ui::logo::driver_logo;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 /// How many tables and queries the page lists.
@@ -61,8 +61,16 @@ impl AppView {
                 if !profile.config.host.is_empty() {
                     subtitle.push_str(&format!(" · {}", profile.config.host));
                 }
-                if !profile.config.database.is_empty() {
-                    subtitle.push_str(&format!(" · {}", profile.config.database));
+                // A file by its name: the whole path is in the edit dialog.
+                let database = match driver {
+                    Driver::DuckDb => std::path::Path::new(&profile.config.database)
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                    _ => profile.config.database.clone(),
+                };
+                if !database.is_empty() {
+                    subtitle.push_str(&format!(" · {database}"));
                 }
                 let new_query = Button::new("empty-action")
                     .primary()
@@ -76,7 +84,16 @@ impl AppView {
                         .justify_between()
                         .items_center()
                         .gap_4()
-                        .child(heading(profile.config.name.clone(), subtitle, cx))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .gap_3()
+                                .items_center()
+                                .child(driver_logo(driver, px(40.), cx))
+                                .child(heading(profile.config.name.clone(), subtitle, cx)),
+                        )
                         .child(
                             h_flex()
                                 .gap_2()
@@ -103,6 +120,10 @@ impl AppView {
                         .child(self.render_home_tables(&id, cx))
                         .child(self.render_recent_queries(&id, cx)),
                 )
+            }
+            // Chats are left from connections that are gone.
+            None if self.profiles.is_empty() => {
+                return div().id("home").size_full().child(self.render_start(cx));
             }
             None => page
                 .child(heading(
@@ -237,6 +258,7 @@ impl AppView {
                             .rounded_full()
                             .bg(accent),
                     )
+                    .child(driver_logo(profile.config.driver, px(28.), cx))
                     .child(
                         v_flex()
                             .min_w_0()
@@ -263,7 +285,6 @@ impl AppView {
                         this.open_connection_dialog(None, window, cx)
                     })),
             )
-            .when(self.profiles.is_empty(), |row| row.justify_center())
     }
 }
 

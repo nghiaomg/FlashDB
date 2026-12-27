@@ -144,6 +144,19 @@ pub(super) async fn open_read_only(config: &ConnectionConfig) -> Result<Conn, St
     Ok(conn)
 }
 
+/// Opens a read-only session for a stored profile and makes it the one the
+/// id names, for a process other than the app: nothing of it is saved.
+pub async fn attach_read_only(backend: &Backend, id: &str) -> Result<Arc<Conn>, String> {
+    let config = stored_config(backend, id).ok_or("Connection profile not found")?;
+    let conn = Arc::new(Conn::open_for_reading(&config).await?);
+    backend
+        .conns
+        .lock()
+        .await
+        .insert(id.to_string(), conn.clone());
+    Ok(conn)
+}
+
 /// [`query_run`] for a script nobody has reviewed: the database refuses writes.
 pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) -> Value {
     let mut conn = match active_connection(backend, connection_id).await {

@@ -3,7 +3,7 @@
 //! literal, and every identifier through the dialect's quoting. Port of the
 //! former `src/lib/sqlBuilders.ts`.
 
-use crate::core::format::{interval_to_iso, is_interval};
+use crate::core::format::{IntervalParts, interval_parts, interval_to_iso, is_interval};
 use crate::core::model::driver::Driver;
 use crate::core::number::js_number;
 use crate::core::pg_values::pg_array_element_oid;
@@ -39,8 +39,40 @@ pub fn value_to_sql_literal(driver: Driver, value: &Value, oid: Option<i32>) -> 
             _ => "NULL".to_string(),
         },
         Value::Bool(flag) => if *flag { "TRUE" } else { "FALSE" }.to_string(),
+        // DuckDB does not read the ISO form of a duration.
+        Value::Object(_) if driver == Driver::DuckDb && is_interval(value) => {
+            let IntervalParts {
+                months,
+                days,
+                micros,
+            } = interval_parts(value);
+            format!("'{months} months {days} days {micros} microseconds'")
+        }
         Value::Object(_) if is_interval(value) => {
             dialect::string_literal(driver, &interval_to_iso(value))
+        }
+        // Lists, structs and maps. DuckDB's JSON cast needs an extension the
+        // app does not carry, so these are written as DuckDB's own literals.
+        Value::Array(items) if driver == Driver::DuckDb => {
+            let items: Vec<String> = items
+                .iter()
+                .map(|item| value_to_sql_literal(driver, item, None))
+                .collect();
+            format!("[{}]", items.join(", "))
+        }
+        // `{}` alone is not a value.
+        Value::Object(fields) if driver == Driver::DuckDb && fields.is_empty() => {
+            "MAP {}".to_string()
+        }
+        Value::Object(fields) if driver == Driver::DuckDb => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(name, value)| {
+                    let name = dialect::string_literal(driver, name);
+                    format!("{name}: {}", value_to_sql_literal(driver, value, None))
+                })
+                .collect();
+            format!("{{{}}}", fields.join(", "))
         }
         Value::Object(_) | Value::Array(_) => {
             let literal = dialect::string_literal(driver, &value.to_string());
@@ -114,14 +146,22 @@ pub struct PendingCellEdit {
     pub data_type_id: i32,
 }
 
-fn pk_predicate(driver: Driver, pk: &str, value: Option<&Value>) -> String {
+/// The condition that `column` still holds `value`, as it was read.
+fn holds(driver: Driver, column: &str, value: Option<&Value>, oid: Option<i32>) -> String {
+    let ident = dialect::quote_ident(driver, column);
     match value {
-        None | Some(Value::Null) => format!("{} IS NULL", dialect::quote_ident(driver, pk)),
-        Some(value) => format!(
-            "{} = {}",
-            dialect::quote_ident(driver, pk),
-            value_to_sql_literal(driver, value, None)
-        ),
+        None | Some(Value::Null) => format!("{ident} IS NULL"),
+        Some(value) => {
+            let literal = value_to_sql_literal(driver, value, oid);
+            // DuckDB compares a list or a struct that holds text as text,
+            // which is not how it writes a time or a duration.
+            match value {
+                Value::Object(_) | Value::Array(_) if driver == Driver::DuckDb => {
+                    format!("{ident} = cast_to_type({literal}, {ident})")
+                }
+                _ => format!("{ident} = {literal}"),
+            }
+        }
     }
 }
 
@@ -176,7 +216,7 @@ pub fn build_row_updates(
             .join(", ");
         let where_clause = primary_keys
             .iter()
-            .map(|pk| pk_predicate(driver, pk, pk_values.get(pk)))
+            .map(|pk| holds(driver, pk, pk_values.get(pk), None))
             .collect::<Vec<_>>()
             .join(" AND ");
         statements.push(format!(
@@ -206,20 +246,8 @@ pub fn build_delete_sql(
         primary_keys
             .iter()
             .map(|pk| {
-                let value = row.get(pk);
-                match value {
-                    None | Some(Value::Null) => {
-                        format!("{} IS NULL", dialect::quote_ident(driver, pk))
-                    }
-                    Some(value) => {
-                        let oid = fields.iter().find(|f| f.name == pk).map(|f| f.data_type_id);
-                        format!(
-                            "{} = {}",
-                            dialect::quote_ident(driver, pk),
-                            value_to_sql_literal(driver, value, oid)
-                        )
-                    }
-                }
+                let oid = fields.iter().find(|f| f.name == pk).map(|f| f.data_type_id);
+                holds(driver, pk, row.get(pk), oid)
             })
             .collect::<Vec<_>>()
             .join(" AND ")
@@ -228,16 +256,7 @@ pub fn build_delete_sql(
             .iter()
             .map(|field| {
                 let value = row.get(field.name);
-                match value {
-                    None | Some(Value::Null) => {
-                        format!("{} IS NULL", dialect::quote_ident(driver, field.name))
-                    }
-                    Some(value) => format!(
-                        "{} = {}",
-                        dialect::quote_ident(driver, field.name),
-                        value_to_sql_literal(driver, value, Some(field.data_type_id))
-                    ),
-                }
+                holds(driver, field.name, value, Some(field.data_type_id))
             })
             .collect::<Vec<_>>()
             .join(" AND ")
@@ -284,7 +303,7 @@ fn js_number_from_text(text: &str) -> Option<f64> {
 /// search for a different number without any error.
 fn numeric_literal(text: &str) -> Option<String> {
     let trimmed = text.trim();
-    let n = js_number_from_text(trimmed)?;
+    let n = js_number_from_text(trimmed).filter(|n| n.is_finite())?;
     let unsigned = trimmed.strip_prefix('-').unwrap_or(trimmed);
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
     let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
@@ -531,7 +550,62 @@ pub fn is_auto_uuid_column(column: &ColumnInfo) -> bool {
         || kind.contains("string")
 }
 
-/// SQL expression for one typed form value (blank or NULL becomes NULL).
+/// Whether a column of this type holds one number. The whole name has to
+/// match: `interval`, `point`, `enum` and `INTEGER[]` only look alike.
+pub fn is_number_type(data_type: &str) -> bool {
+    const NUMBERS: &[&str] = &[
+        "tinyint",
+        "smallint",
+        "mediumint",
+        "int",
+        "integer",
+        "bigint",
+        "hugeint",
+        "utinyint",
+        "usmallint",
+        "uinteger",
+        "ubigint",
+        "uhugeint",
+        "int2",
+        "int4",
+        "int8",
+        "smallserial",
+        "serial",
+        "bigserial",
+        "decimal",
+        "numeric",
+        "dec",
+        "float",
+        "float4",
+        "float8",
+        "real",
+        "double",
+        "double precision",
+        "bignum",
+        "varint",
+    ];
+    let kind = data_type.trim().to_ascii_lowercase();
+    // MySQL's full names, such as "int(11) unsigned zerofill".
+    let kind = kind.strip_suffix(" zerofill").unwrap_or(&kind);
+    let kind = kind.strip_suffix(" unsigned").unwrap_or(kind);
+    // "decimal(10,2)", but not "decimal(10,2)[]".
+    let name = match kind.split_once('(') {
+        Some((name, size)) if size.ends_with(')') => name,
+        Some(_) => return false,
+        None => kind,
+    };
+    NUMBERS.contains(&name.trim())
+}
+
+/// Whether a column of this type holds one yes-or-no.
+pub fn is_bool_type(data_type: &str) -> bool {
+    let kind = data_type.trim();
+    kind.eq_ignore_ascii_case("boolean") || kind.eq_ignore_ascii_case("bool")
+}
+
+/// SQL expression for one typed form value (blank or NULL becomes NULL). Text
+/// that does not fit the column's type is quoted, for the database to convert
+/// or to refuse; it is never replaced.
 pub fn format_column_value(driver: Driver, value: &str, column: &ColumnInfo) -> String {
     let trimmed = value.trim();
     let kind = column.data_type.to_ascii_lowercase();
@@ -544,24 +618,21 @@ pub fn format_column_value(driver: Driver, value: &str, column: &ColumnInfo) -> 
             "NULL".to_string()
         };
     }
-    if kind.contains("bool") {
-        let truthy = trimmed == "1"
-            || matches!(
-                trimmed.to_ascii_lowercase().as_str(),
-                "true" | "t" | "y" | "yes"
-            );
-        return if truthy { "TRUE" } else { "FALSE" }.to_string();
+    let as_text = || dialect::string_literal(driver, trimmed);
+    if is_bool_type(&kind) {
+        return match trimmed.to_ascii_lowercase().as_str() {
+            "1" | "true" | "t" | "y" | "yes" | "on" => "TRUE".to_string(),
+            "0" | "false" | "f" | "n" | "no" | "off" => "FALSE".to_string(),
+            _ => as_text(),
+        };
     }
-    if ["int", "num", "double", "float", "dec", "real"]
-        .iter()
-        .any(|part| kind.contains(part))
-    {
-        return numeric_literal(trimmed).unwrap_or_else(|| "NULL".to_string());
+    if is_number_type(&kind) {
+        return numeric_literal(trimmed).unwrap_or_else(as_text);
     }
-    if kind.contains("json") {
-        return dialect::json_cast(driver, &dialect::string_literal(driver, trimmed));
+    if kind == "json" || kind == "jsonb" {
+        return dialect::json_cast(driver, &as_text());
     }
-    dialect::string_literal(driver, trimmed)
+    as_text()
 }
 
 /// Builds an INSERT for the add-row form. `enabled` marks the columns the user
@@ -673,5 +744,74 @@ mod tests {
         assert_eq!(numeric_literal("12a"), None);
         // Long, but not a plain number: never passed through as SQL text.
         assert_eq!(numeric_literal("1234567890123456; DROP"), None);
+    }
+
+    fn typed(driver: Driver, text: &str, kind: &str) -> String {
+        let column = ColumnInfo {
+            column_name: "c".to_string(),
+            data_type: kind.to_string(),
+            ..Default::default()
+        };
+        format_column_value(driver, text, &column)
+    }
+
+    #[test]
+    fn a_typed_value_is_never_swapped_for_another() {
+        // Types whose names only happen to hold "int", "dec" or "bool".
+        for (text, kind) in [
+            ("1 day", "interval"),
+            ("(1,2)", "point"),
+            ("[1, 2]", "INTEGER[]"),
+            ("[1.5]", "DECIMAL(4,2)[]"),
+            ("{'a': 1}", "STRUCT(a INTEGER)"),
+            ("{k=1}", "MAP(VARCHAR, INTEGER)"),
+            ("[true, false]", "BOOLEAN[]"),
+            ("{'a': true}", "STRUCT(a BOOLEAN)"),
+            ("{'a': '1'}", "STRUCT(a JSON)"),
+            ("[1,5)", "int4range"),
+            ("shipped", "enum"),
+            ("shipped", "ENUM('new', 'shipped')"),
+        ] {
+            let quoted = dialect::string_literal(Driver::DuckDb, text);
+            assert_eq!(typed(Driver::DuckDb, text, kind), quoted, "{kind}");
+        }
+        // What is no number, or no yes-or-no, is left for the database to refuse.
+        for (text, kind) in [
+            ("abc", "integer"),
+            ("1,5", "numeric"),
+            ("inf", "double precision"),
+            ("NaN", "real"),
+            ("maybe", "boolean"),
+        ] {
+            let quoted = dialect::string_literal(Driver::Postgres, text);
+            assert_eq!(typed(Driver::Postgres, text, kind), quoted, "{kind}");
+        }
+        for kind in [
+            "smallint",
+            "integer",
+            "bigint",
+            "numeric",
+            "decimal(10,2)",
+            "real",
+            "double precision",
+            "int(11) unsigned",
+            "mediumint",
+            "DECIMAL(18,3)",
+            "UBIGINT",
+            "HUGEINT",
+            "FLOAT",
+        ] {
+            assert_eq!(typed(Driver::DuckDb, " 42 ", kind), "42", "{kind}");
+        }
+        for (text, expected) in [
+            ("yes", "TRUE"),
+            ("1", "TRUE"),
+            ("f", "FALSE"),
+            ("0", "FALSE"),
+        ] {
+            assert_eq!(typed(Driver::Postgres, text, "boolean"), expected);
+        }
+        assert_eq!(typed(Driver::Postgres, "", "integer"), "NULL");
+        assert_eq!(typed(Driver::Postgres, "null", "interval"), "NULL");
     }
 }

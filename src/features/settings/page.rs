@@ -23,19 +23,21 @@ use tokio::sync::mpsc::unbounded_channel;
 pub enum Section {
     General,
     Agent,
+    Mcp,
     Connections,
     Data,
     Shortcuts,
     About,
 }
 
-const SECTIONS: [(Section, &str, IconName); 6] = [
+const SECTIONS: [(Section, &str, IconName); 7] = [
     (
         Section::General,
         "settings.general",
         IconName::SlidersHorizontal,
     ),
     (Section::Agent, "settings.agent", IconName::Bot),
+    (Section::Mcp, "settings.mcp", IconName::Cable),
     (
         Section::Connections,
         "settings.connections",
@@ -73,6 +75,8 @@ pub struct SettingsPage {
     /// Bumped on every edit, so that an old test result is dropped.
     edit: u64,
     confirm: Option<Removal>,
+    /// Which of the MCP settings was last copied, to say so by its button.
+    pub(crate) copied: Option<usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -94,7 +98,7 @@ impl SettingsPage {
 }
 
 /// A titled group of rows.
-fn card(title: &str, icon: IconName, cx: &App) -> Div {
+pub(crate) fn card(title: &str, icon: IconName, cx: &App) -> Div {
     v_flex()
         .gap_3()
         .p_4()
@@ -119,7 +123,7 @@ fn card(title: &str, icon: IconName, cx: &App) -> Div {
 }
 
 /// A name with its explanation on the left, the control on the right.
-fn row(label: &str, hint: Option<&str>, control: impl IntoElement, cx: &App) -> Div {
+pub(crate) fn row(label: &str, hint: Option<&str>, control: impl IntoElement, cx: &App) -> Div {
     h_flex()
         .gap_4()
         .items_center()
@@ -134,7 +138,7 @@ fn row(label: &str, hint: Option<&str>, control: impl IntoElement, cx: &App) -> 
         .child(control)
 }
 
-fn note(text: String, cx: &App) -> Div {
+pub(crate) fn note(text: String, cx: &App) -> Div {
     div()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
@@ -142,7 +146,7 @@ fn note(text: String, cx: &App) -> Div {
 }
 
 /// Two halves side by side, stacked when the window is too narrow.
-fn columns(left: impl IntoElement, right: impl IntoElement) -> Div {
+pub(crate) fn columns(left: impl IntoElement, right: impl IntoElement) -> Div {
     let half = || div().flex_1().min_w(px(380.));
     h_flex()
         .flex_wrap()
@@ -199,6 +203,7 @@ impl AppView {
             status: Status::Unchanged,
             edit: 0,
             confirm: None,
+            copied: None,
             _subscriptions: subscriptions,
         });
         window.focus(&self.focus, cx);
@@ -359,6 +364,7 @@ impl AppView {
         let body = match page.section {
             Section::General => self.render_general(page, cx),
             Section::Agent => self.render_agent(page, cx),
+            Section::Mcp => self.render_mcp(page, cx),
             Section::Connections => self.render_connection_settings(cx),
             Section::Data => self.render_data(cx),
             Section::Shortcuts => render_shortcuts(cx),
@@ -477,6 +483,7 @@ impl AppView {
         let queries = prefs::query_history(&self.backend.store).len().to_string();
         let overview = card("settings.overview", IconName::LayoutDashboard, cx)
             .child(self.summary_row(Section::Agent, model, cx))
+            .child(self.summary_row(Section::Mcp, self.mcp_summary(), cx))
             .child(self.summary_row(
                 Section::Connections,
                 i18n::tv(

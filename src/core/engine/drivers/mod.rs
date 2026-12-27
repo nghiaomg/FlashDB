@@ -14,8 +14,9 @@ mod stop;
 pub use plan::EXPLAIN_ONE;
 #[cfg(test)]
 pub use run::RUNS_ONCE;
+pub use run::first_rows;
 
-use self::duck::open_duckdb;
+use self::duck::{open_duckdb, open_duckdb_for_reading};
 use self::mysql::open_mysql;
 use self::postgres::{open_postgres, postgres_error};
 use self::stop::{Canceller, Turn};
@@ -87,6 +88,18 @@ impl Conn {
     }
 
     pub async fn open(config: &ConnectionConfig) -> Result<Conn, String> {
+        Self::connect(config, false).await
+    }
+
+    /// A read-only session for a reader other than the user, such as an MCP
+    /// app: see also [`open_duckdb_for_reading`].
+    pub async fn open_for_reading(config: &ConnectionConfig) -> Result<Conn, String> {
+        let mut conn = Self::connect(config, true).await?;
+        conn.make_read_only().await?;
+        Ok(conn)
+    }
+
+    async fn connect(config: &ConnectionConfig, reading: bool) -> Result<Conn, String> {
         let mut config = config.clone().normalized();
         if [
             &config.password,
@@ -114,6 +127,7 @@ impl Conn {
         let (inner, canceller) = match config.driver {
             Driver::Postgres => open_postgres(&config).await?,
             Driver::MySql => open_mysql(&config).await?,
+            Driver::DuckDb if reading => open_duckdb_for_reading(&config)?,
             Driver::DuckDb => open_duckdb(&config)?,
             Driver::MongoDb => (
                 ConnKind::Mongo(MongoSession::open(&config).await?),

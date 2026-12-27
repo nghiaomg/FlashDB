@@ -12,11 +12,13 @@ use crate::features::connections::connection_hint::hint;
 use crate::features::connections::connection_url::{format_connection_url, url_to_profile};
 use crate::features::connections::diagnose;
 use crate::i18n;
+use crate::ui;
+use crate::ui::logo::driver_card;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 use std::sync::Arc;
@@ -93,6 +95,19 @@ pub struct ConnectionForm {
     ssh_key_auth: bool,
     testing: bool,
     message: Option<(bool, SharedString)>,
+    /// A profile not saved yet: it is tried before it is kept.
+    is_new: bool,
+    /// The last try to connect a new profile failed.
+    failed: bool,
+    /// Whether TLS, SSH and the environment are on show.
+    advanced: bool,
+    /// A line about what the dialog did for the user.
+    notice: Option<SharedString>,
+    /// The fields were filled from the clipboard and can be emptied again.
+    from_clipboard: bool,
+    /// The host box as it was, to see what was pasted into it.
+    host_text: String,
+    _subscriptions: Vec<Subscription>,
     name: Entity<InputState>,
     host: Entity<InputState>,
     port: Entity<InputState>,
@@ -133,12 +148,11 @@ impl ConnectionForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let is_new = existing.is_none();
         let base = existing.unwrap_or_else(|| {
             let mut profile = Profile::default();
             profile.config = ConnectionConfig {
                 id: new_profile_id(),
-                database: "postgres".to_string(),
-                user: "postgres".to_string(),
                 connection_timeout_millis: Some(5000),
                 statement_timeout: Some(30000),
                 ..ConnectionConfig::default()
@@ -146,7 +160,29 @@ impl ConnectionForm {
             profile
         });
         let config = base.config.clone();
-        Self {
+        // What was set away from the usual is not hidden.
+        let advanced = SslChoice::from_config(&config) != SslChoice::Off
+            || config.ssh_enabled
+            || base.env != Environment::default()
+            || base.read_only.is_some();
+        let host = text_input(if is_new { "" } else { &config.host }, false, window, cx);
+        let port = if is_new {
+            String::new()
+        } else {
+            config.port.to_string()
+        };
+        let port = text_input(&port, false, window, cx);
+        let url = if is_new {
+            String::new()
+        } else {
+            format_connection_url(&config, false)
+        };
+        let url = text_input(&url, false, window, cx);
+        url.update(cx, |input, cx| {
+            input.set_placeholder("postgres://user:password@host:5432/database", window, cx)
+        });
+        let subscriptions = vec![cx.subscribe_in(&host, window, Self::on_host)];
+        let mut form = Self {
             app,
             backend,
             driver: config.driver,
@@ -158,13 +194,20 @@ impl ConnectionForm {
             ssh_key_auth: uses_key(&config),
             testing: false,
             message: None,
+            is_new,
+            failed: false,
+            advanced,
+            notice: None,
+            from_clipboard: false,
+            host_text: String::new(),
+            _subscriptions: subscriptions,
             name: text_input(&config.name, false, window, cx),
-            host: text_input(&config.host, false, window, cx),
-            port: text_input(&config.port.to_string(), false, window, cx),
+            host,
+            port,
             database: text_input(&config.database, false, window, cx),
             user: text_input(&config.user, false, window, cx),
             password: text_input(&config.password, true, window, cx),
-            url: text_input(&format_connection_url(&config, false), false, window, cx),
+            url,
             ssh_host: text_input(&config.ssh_host, false, window, cx),
             ssh_port: text_input(&config.ssh_port.to_string(), false, window, cx),
             ssh_user: text_input(&config.ssh_user, false, window, cx),
@@ -175,7 +218,190 @@ impl ConnectionForm {
             client_cert: text_input(&config.client_cert_path, false, window, cx),
             client_key: text_input(&config.client_key_path, false, window, cx),
             base,
+        };
+        form.show_defaults(window, cx);
+        form
+    }
+
+    /// Greys into the empty boxes what will be used when they are left so.
+    fn show_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (user, database) = defaults(self.driver);
+        let port = self.driver.default_port().to_string();
+        for (input, text) in [
+            (&self.host, "localhost".to_string()),
+            (&self.port, port),
+            (&self.user, user.to_string()),
+            (&self.database, database.to_string()),
+        ] {
+            input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
         }
+    }
+
+    /// A connection URL pasted into the host box fills in every field.
+    fn on_host(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(event, InputEvent::Change) {
+            return;
+        }
+        let value = input.read(cx).value().to_string();
+        let added = inserted(&self.host_text, &value).to_string();
+        self.host_text = value;
+        // Typing comes a letter at a time and is left alone.
+        if added.len() > 8 {
+            self.fill_from_url(&added, window, cx);
+        }
+    }
+
+    /// Fills the fields from `text` if it is a connection URL.
+    fn fill_from_url(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let text = text.trim();
+        if !text.contains("://") || text.contains(char::is_whitespace) {
+            return false;
+        }
+        let Ok(import) = url_to_profile(text, Some(&self.base)) else {
+            return false;
+        };
+        self.load_profile(&import.profile, window, cx);
+        self.url_mode = false;
+        self.advanced |= self.ssl != SslChoice::Off;
+        self.failed = false;
+        self.message = None;
+        self.show_defaults(window, cx);
+        cx.notify();
+        true
+    }
+
+    /// Fills a new connection from a URL the user has copied. With `only`, a
+    /// URL for another kind of database is left alone. Nothing connects until
+    /// the user says so.
+    fn fill_from_clipboard(
+        &mut self,
+        only: Option<Driver>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let other = only.is_some_and(|driver| {
+            url_to_profile(text.trim(), None)
+                .is_ok_and(|import| import.profile.config.driver != driver)
+        });
+        if !other && self.fill_from_url(&text, window, cx) {
+            let host = self.read(&self.host, cx);
+            self.notice =
+                Some(i18n::tv("connectionDialog.fromClipboard", &[("host", host)]).into());
+            self.from_clipboard = true;
+        }
+    }
+
+    fn start_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let driver = self.driver;
+        let mut base = self.base.clone();
+        base.config = ConnectionConfig {
+            id: self.base.config.id.clone(),
+            driver,
+            port: driver.default_port(),
+            connection_timeout_millis: Some(5000),
+            statement_timeout: Some(30000),
+            ..ConnectionConfig::default()
+        };
+        self.load_profile(&base, window, cx);
+        for input in [&self.host, &self.port] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.host_text.clear();
+        self.notice = None;
+        self.from_clipboard = false;
+        self.focus_first(window, cx);
+        cx.notify();
+    }
+
+    /// Puts the cursor where the one thing still missing is likely to go.
+    fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = if self.url_mode {
+            &self.url
+        } else if self.driver == Driver::DuckDb {
+            &self.database
+        } else {
+            &self.password
+        };
+        input.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    /// What Enter does.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.testing {
+            return;
+        }
+        if self.is_new {
+            self.connect_new(false, window, cx);
+        } else {
+            self.save(window, cx);
+        }
+    }
+
+    /// Opens on `driver`, or on an empty box to paste a connection URL into.
+    fn start_as(
+        &mut self,
+        driver: Driver,
+        url_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_driver(driver, window, cx);
+        self.url_mode = url_mode;
+    }
+
+    /// Asks for the DuckDB file to open, or with `new`, where to make one.
+    /// With `then_connect`, picking it is all there is to do.
+    fn pick_file(
+        &mut self,
+        new: bool,
+        then_connect: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = (!new).then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: None,
+            })
+        });
+        let created = new.then(|| {
+            let folder = dirs::document_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_default();
+            cx.prompt_for_new_path(&folder, Some("data.duckdb"))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match (existing, created) {
+                (Some(picked), _) => match picked.await {
+                    Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                    _ => None,
+                },
+                (_, Some(picked)) => picked.await.ok().and_then(Result::ok).flatten(),
+                _ => None,
+            };
+            let Some(path) = path else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.database.update(cx, |input, cx| {
+                    input.set_value(path.display().to_string(), window, cx)
+                });
+                if then_connect {
+                    this.connect_new(false, window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn read(&self, input: &Entity<InputState>, cx: &App) -> String {
@@ -221,9 +447,6 @@ impl ConnectionForm {
     /// Builds the profile from the field values, or parses the URL box.
     fn collect(&self, cx: &mut Context<Self>) -> Result<Profile, String> {
         let name = self.read(&self.name, cx);
-        if name.is_empty() {
-            return Err(i18n::t("connectionDialog.nameRequired"));
-        }
         let mut profile = if self.url_mode {
             let url = self.read(&self.url, cx);
             let import =
@@ -251,7 +474,11 @@ impl ConnectionForm {
             self.form_profile(port, cx)
         };
         profile.config.id = self.base.config.id.clone();
-        profile.config.name = name;
+        profile.config.name = if name.is_empty() {
+            default_name(&profile.config)
+        } else {
+            name
+        };
         profile.env = self.env;
         profile.read_only = self.read_only;
         Ok(profile)
@@ -279,6 +506,28 @@ impl ConnectionForm {
         config.ca_cert_path = self.read(&self.ca_cert, cx);
         config.client_cert_path = self.read(&self.client_cert, cx);
         config.client_key_path = self.read(&self.client_key, cx);
+        if config.host.is_empty() {
+            config.host = "localhost".to_string();
+        }
+        if self.is_new {
+            let (user, database) = defaults(self.driver);
+            if config.user.is_empty() {
+                config.user = user.to_string();
+            }
+            if config.database.is_empty() {
+                config.database = database.to_string();
+            }
+        }
+        // A file has no server: what the hidden fields hold is not kept.
+        if self.driver == Driver::DuckDb {
+            config.host.clear();
+            config.port = 0;
+            config.user.clear();
+            config.password.clear();
+            if config.database.is_empty() {
+                config.database = ":memory:".to_string();
+            }
+        }
         profile
     }
 
@@ -286,7 +535,8 @@ impl ConnectionForm {
         if driver == self.driver {
             return;
         }
-        let previous_default = self.driver.default_port();
+        let previous = self.driver;
+        let previous_default = previous.default_port();
         self.driver = driver;
         let port_text = self.read(&self.port, cx);
         if port_text.is_empty() || port_text == previous_default.to_string() {
@@ -296,10 +546,22 @@ impl ConnectionForm {
         }
         if driver == Driver::DuckDb {
             self.ssl = SslChoice::Off;
-            self.database
-                .update(cx, |input, cx| input.set_value(":memory:", window, cx));
         }
+        // What the other driver had filled in gives way to this one's default,
+        // which the empty box stands for.
+        let (user, database) = defaults(previous);
+        for (input, default) in [(&self.user, user), (&self.database, database)] {
+            let text = self.read(input, cx);
+            if (!default.is_empty() && text == default)
+                || (previous == Driver::DuckDb && text == ":memory:")
+            {
+                input.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+        }
+        self.show_defaults(window, cx);
+        self.failed = false;
         self.message = None;
+        self.notice = None;
         cx.notify();
     }
 
@@ -321,7 +583,15 @@ impl ConnectionForm {
             let draft = self.form_profile(port, cx);
             // The URL has no room for SSH or certificate fields: keep them in the base.
             self.base = draft.clone();
-            let url = format_connection_url(&draft.config, false);
+            // A form nothing was typed into leaves the box empty, to paste into.
+            let untouched = self.is_new
+                && self.read(&self.host, cx).is_empty()
+                && self.read(&self.password, cx).is_empty();
+            let url = if untouched {
+                String::new()
+            } else {
+                format_connection_url(&draft.config, false)
+            };
             self.url
                 .update(cx, |input, cx| input.set_value(url, window, cx));
             self.url_mode = true;
@@ -400,6 +670,58 @@ impl ConnectionForm {
                 cx.notify();
             }
         }
+    }
+
+    /// Tries a new profile and keeps it only once it answers, so that what is
+    /// wrong is said where it can be put right.
+    /// With `quick`, nothing has been typed yet, so a server asking for a
+    /// password is no error.
+    fn connect_new(&mut self, quick: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.read(&self.host, cx);
+        if typed.contains("://") {
+            self.fill_from_url(&typed, window, cx);
+        }
+        let profile = match self.collect(cx) {
+            Ok(profile) => profile,
+            Err(error) => {
+                self.message = Some((false, error.into()));
+                cx.notify();
+                return;
+            }
+        };
+        self.testing = true;
+        self.message = None;
+        self.notice = None;
+        self.from_clipboard = false;
+        cx.notify();
+        let dialog = window.window_handle();
+        let config = profile.config.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |_| async move { diagnose::connection_test(config).await },
+            move |this, reply, cx| {
+                this.testing = false;
+                if reply["ok"].as_bool() != Some(true) {
+                    this.failed = true;
+                    if quick && hint(reply["error"].as_str().unwrap_or("")) == Some("auth") {
+                        this.notice = Some(i18n::t("connectionDialog.needsPassword").into());
+                    } else {
+                        this.message = Some(test_report(&reply));
+                    }
+                    cx.notify();
+                    return;
+                }
+                if let Some(app) = this.app.upgrade() {
+                    let id = profile.config.id.clone();
+                    app.update(cx, |app, cx| {
+                        app.upsert_profile(profile, cx);
+                        app.connect(id, cx);
+                    });
+                }
+                let _ = dialog.update(cx, |_, window, cx| window.close_dialog(cx));
+            },
+        );
     }
 
     fn field_row(
@@ -487,46 +809,21 @@ fn test_report(reply: &Value) -> (bool, SharedString) {
 
 impl Render for ConnectionForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode_row = h_flex()
-            .gap_2()
-            .child(self.choice_button(
-                0,
-                i18n::t("connectionDialog.formTab"),
-                !self.url_mode,
-                |this, window, cx| {
-                    if this.url_mode {
-                        this.toggle_url_mode(window, cx);
-                    }
-                },
+        let cards = DRIVERS.iter().enumerate().map(|(index, driver)| {
+            let driver = *driver;
+            driver_card(
+                ("driver", index),
+                driver,
+                driver_label(driver).to_string(),
+                self.driver == driver,
                 cx,
-            ))
-            .child(self.choice_button(
-                1,
-                i18n::t("connectionDialog.urlTab"),
-                self.url_mode,
-                |this, window, cx| {
-                    if !this.url_mode {
-                        this.toggle_url_mode(window, cx);
-                    }
-                },
-                cx,
-            ));
-
-        let driver_row = h_flex()
-            .gap_1()
-            .flex_wrap()
-            .children(DRIVERS.iter().enumerate().map(|(index, driver)| {
-                let driver = *driver;
-                self.choice_button(
-                    10 + index,
-                    driver_label(driver).to_string(),
-                    self.driver == driver,
-                    move |this, window, cx| {
-                        this.set_driver(driver, window, cx);
-                    },
-                    cx,
-                )
-            }));
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_driver(driver, window, cx);
+                this.focus_first(window, cx);
+            }))
+        });
+        let driver_row = h_flex().gap_2().children(cards.collect::<Vec<_>>());
 
         let env_row =
             h_flex()
@@ -671,6 +968,21 @@ impl Render for ConnectionForm {
                 .children(self.saved_host_key(cx))
         });
 
+        let duck = self.driver == Driver::DuckDb;
+        let optional = |key: &str| {
+            format!(
+                "{} ({})",
+                i18n::t(key),
+                i18n::t("connectionDialog.optional")
+            )
+        };
+        let note = |text: String, cx: &mut Context<Self>| {
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        };
+
         let body = if self.url_mode {
             let ignored: Vec<String> = url_to_profile(&self.read(&self.url, cx), Some(&self.base))
                 .map(|import| import.warnings)
@@ -678,12 +990,7 @@ impl Render for ConnectionForm {
             v_flex()
                 .gap_2()
                 .child(self.field_row(i18n::t("connectionDialog.urlLabel"), &self.url, cx))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(i18n::t("connectionDialog.urlHint")),
-                )
+                .child(note(i18n::t("connectionDialog.urlHint"), cx))
                 .children(ignored.into_iter().map(|name| {
                     div()
                         .text_xs()
@@ -694,7 +1001,53 @@ impl Render for ConnectionForm {
                         ))
                 }))
                 .into_any_element()
+        } else if duck {
+            v_flex()
+                .gap_3()
+                .child(driver_row)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_end()
+                        .child(self.field_row(i18n::t("connectionDialog.file"), &self.database, cx))
+                        .child(
+                            Button::new("duckdb-open")
+                                .outline()
+                                .small()
+                                .label(i18n::t("connectionDialog.openFile"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.pick_file(false, false, window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("duckdb-new")
+                                .outline()
+                                .small()
+                                .label(i18n::t("connectionDialog.newFile"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.pick_file(true, false, window, cx)
+                                })),
+                        ),
+                )
+                .child(note(i18n::t("connectionDialog.fileHint"), cx))
+                .into_any_element()
         } else {
+            // Redis numbers its databases; only PostgreSQL needs one named.
+            let database = match self.driver {
+                Driver::Postgres => i18n::t("connectionDialog.database"),
+                Driver::Redis => optional("connectionDialog.databaseNumber"),
+                _ => optional("connectionDialog.database"),
+            };
+            let (user, password) = match self.driver {
+                Driver::MongoDb | Driver::Redis => (
+                    optional("connectionDialog.user"),
+                    optional("connectionDialog.password"),
+                ),
+                _ => (
+                    i18n::t("connectionDialog.user"),
+                    i18n::t("connectionDialog.password"),
+                ),
+            };
             v_flex()
                 .gap_3()
                 .child(driver_row)
@@ -708,34 +1061,78 @@ impl Render for ConnectionForm {
                             cx,
                         ))),
                 )
-                .child(self.field_row(i18n::t("connectionDialog.database"), &self.database, cx))
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(self.field_row(i18n::t("connectionDialog.user"), &self.user, cx))
-                        .child(self.field_row(
-                            i18n::t("connectionDialog.password"),
-                            &self.password,
-                            cx,
-                        )),
+                        .child(self.field_row(user, &self.user, cx))
+                        .child(self.field_row(password, &self.password, cx)),
                 )
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(i18n::t("connectionDialog.ssl")),
-                        )
-                        .child(ssl_row),
+                .child(self.field_row(database, &self.database, cx))
+                .children(
+                    self.is_new
+                        .then(|| note(i18n::t("connectionDialog.emptyMeans"), cx)),
                 )
-                .children(certificates)
-                .when(self.driver != Driver::DuckDb, |body| {
-                    body.child(h_flex().child(ssh_toggle)).children(ssh_fields)
-                })
                 .into_any_element()
         };
+
+        let switch_mode = Button::new("connection-mode")
+            .ghost()
+            .small()
+            .icon(ui::icon(IconName::Link))
+            .label(i18n::t(if self.url_mode {
+                "connectionDialog.useForm"
+            } else {
+                "connectionDialog.useUrl"
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle_url_mode(window, cx);
+                this.focus_first(window, cx);
+            }));
+        let advanced_toggle = h_flex()
+            .justify_between()
+            .child(
+                Button::new("connection-advanced")
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(if self.advanced {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    }))
+                    .label(i18n::t("connectionDialog.advanced"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.advanced = !this.advanced;
+                        cx.notify();
+                    })),
+            )
+            .child(switch_mode);
+        let advanced = self.advanced.then(|| {
+            // A URL says for itself how it connects, and a file needs no TLS.
+            let server = (!self.url_mode && !duck).then(|| {
+                v_flex()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(note(i18n::t("connectionDialog.ssl"), cx))
+                            .child(ssl_row),
+                    )
+                    .children(certificates)
+                    .child(h_flex().child(ssh_toggle))
+                    .children(ssh_fields)
+            });
+            // A new connection is named after its server unless told otherwise.
+            let name = self
+                .is_new
+                .then(|| self.field_row(optional("connectionDialog.name"), &self.name, cx));
+            v_flex().gap_3().children(name).children(server).child(
+                v_flex()
+                    .gap_1()
+                    .child(note(i18n::t("connectionDialog.environment"), cx))
+                    .child(env_row)
+                    .child(h_flex().child(read_only_row)),
+            )
+        });
 
         let message = self.message.as_ref().map(|(ok, text)| {
             div()
@@ -748,43 +1145,117 @@ impl Render for ConnectionForm {
                 .into_any_element()
         });
 
+        let test = Button::new("connection-test")
+            .outline()
+            .label(i18n::t("connectionDialog.testConnection"))
+            .loading(self.testing)
+            .on_click(cx.listener(|this, _, window, cx| this.test(window, cx)));
+        let buttons = h_flex().gap_2().justify_end();
+        // Connecting a new one tests it, so it needs no button of its own.
+        let buttons = if self.is_new {
+            buttons
+                .children(self.failed.then(|| {
+                    Button::new("connection-save-anyway")
+                        .ghost()
+                        .label(i18n::t("connectionDialog.saveAnyway"))
+                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))
+                }))
+                .child(
+                    Button::new("connection-connect")
+                        .primary()
+                        .label(i18n::t("connectionDialog.connect"))
+                        .loading(self.testing)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.connect_new(false, window, cx)),
+                        ),
+                )
+        } else {
+            buttons.child(test).child(
+                Button::new("connection-save")
+                    .primary()
+                    .label(i18n::t("connectionDialog.save"))
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+            )
+        };
+
+        let notice = self.notice.clone().map(|text| {
+            let clear = self.from_clipboard.then(|| {
+                Button::new("connection-start-empty")
+                    .ghost()
+                    .xsmall()
+                    .label(i18n::t("connectionDialog.startEmpty"))
+                    .on_click(cx.listener(|this, _, window, cx| this.start_empty(window, cx)))
+            });
+            h_flex()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .items_center()
+                .rounded_md()
+                .bg(cx.theme().secondary)
+                .child(div().flex_1().min_w_0().child(text))
+                .children(clear)
+        });
+
         v_flex()
             .gap_3()
             .p_1()
-            .child(mode_row)
-            .child(self.field_row(i18n::t("connectionDialog.name"), &self.name, cx))
+            .children(notice)
             .child(body)
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(i18n::t("connectionDialog.environment")),
-                    )
-                    .child(env_row)
-                    .child(h_flex().child(read_only_row)),
+            .children(
+                (!self.is_new)
+                    .then(|| self.field_row(optional("connectionDialog.name"), &self.name, cx)),
             )
+            .child(advanced_toggle)
+            .children(advanced)
             .children(message)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("connection-test")
-                            .outline()
-                            .label(i18n::t("connectionDialog.testConnection"))
-                            .loading(self.testing)
-                            .on_click(cx.listener(|this, _, window, cx| this.test(window, cx))),
-                    )
-                    .child(
-                        Button::new("connection-save")
-                            .primary()
-                            .label(i18n::t("connectionDialog.save"))
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    ),
-            )
+            .child(buttons)
+    }
+}
+
+/// The part of `new` that `old` did not have: what one edit put in.
+fn inserted<'a>(old: &str, new: &'a str) -> &'a str {
+    let same = |(a, b): &(char, char)| a == b;
+    let start: usize = old
+        .chars()
+        .zip(new.chars())
+        .take_while(same)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    let end: usize = old[start..]
+        .chars()
+        .rev()
+        .zip(new[start..].chars().rev())
+        .take_while(same)
+        .map(|(c, _)| c.len_utf8())
+        .sum();
+    &new[start..new.len() - end]
+}
+
+/// What a new connection of `driver` starts with: the user and the database.
+fn defaults(driver: Driver) -> (&'static str, &'static str) {
+    match driver {
+        Driver::Postgres => ("postgres", "postgres"),
+        Driver::MySql => ("root", ""),
+        Driver::DuckDb | Driver::MongoDb | Driver::Redis => ("", ""),
+    }
+}
+
+/// The name of a connection given none: its file, or its server.
+fn default_name(config: &ConnectionConfig) -> String {
+    let kind = driver_label(config.driver);
+    let place = match config.driver {
+        Driver::DuckDb => std::path::Path::new(&config.database)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .filter(|stem| stem != ":memory:")
+            .unwrap_or_default(),
+        _ => config.host.clone(),
+    };
+    if place.is_empty() {
+        kind.to_string()
+    } else {
+        format!("{place} · {kind}")
     }
 }
 
@@ -796,31 +1267,98 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = if existing.is_some() {
-            i18n::t("connectionDialog.editTitle")
-        } else {
+        let is_new = existing.is_none();
+        let title = if is_new {
             i18n::t("connectionDialog.newTitle")
+        } else {
+            i18n::t("connectionDialog.editTitle")
         };
+        let form = self.connection_form(existing, window, cx);
+        if is_new {
+            form.update(cx, |form, cx| form.fill_from_clipboard(None, window, cx));
+        }
+        Self::show_connection_form(title, form, window, cx);
+    }
+
+    /// Opens the dialog for a new connection, already set to `driver`, or with
+    /// `url_mode` for a connection URL. DuckDB goes straight to choosing the
+    /// file.
+    pub fn open_new_connection(
+        &mut self,
+        driver: Driver,
+        url_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = self.connection_form(None, window, cx);
+        form.update(cx, |form, cx| {
+            form.start_as(driver, url_mode, window, cx);
+            form.fill_from_clipboard((!url_mode).then_some(driver), window, cx);
+        });
+        let title = i18n::t("connectionDialog.newTitle");
+        Self::show_connection_form(title, form.clone(), window, cx);
+        if driver == Driver::DuckDb && !url_mode {
+            form.update(cx, |form, cx| form.pick_file(false, true, window, cx));
+        }
+    }
+
+    /// Connects to the server of `driver` on this computer. The dialog stays
+    /// only if there is something left to ask, a password as a rule.
+    pub fn connect_local(&mut self, driver: Driver, window: &mut Window, cx: &mut Context<Self>) {
+        let form = self.connection_form(None, window, cx);
+        form.update(cx, |form, cx| form.start_as(driver, false, window, cx));
+        let title = i18n::t("connectionDialog.newTitle");
+        Self::show_connection_form(title, form.clone(), window, cx);
+        form.update(cx, |form, cx| form.connect_new(true, window, cx));
+    }
+
+    fn connection_form(
+        &mut self,
+        existing: Option<Profile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ConnectionForm> {
         let app = cx.weak_entity();
         let backend = self.backend.clone();
-        let form = cx.new(|cx| ConnectionForm::new(app, backend, existing, window, cx));
+        cx.new(|cx| ConnectionForm::new(app, backend, existing, window, cx))
+    }
+
+    fn show_connection_form(
+        title: String,
+        form: Entity<ConnectionForm>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = form.clone();
         window.open_dialog(cx, move |dialog, _, _| {
+            let form = shown.clone();
             dialog
                 .title(title.clone())
                 .width(px(640.))
-                .child(form.clone())
+                // Enter connects or saves; the form closes the dialog itself.
+                .on_ok(move |_, window, cx| {
+                    form.update(cx, |form, cx| form.submit(window, cx));
+                    false
+                })
+                .child(shown.clone())
+        });
+        // After the dialog, which takes the focus as it opens.
+        window.defer(cx, move |window, cx| {
+            form.update(cx, |form, cx| form.focus_first(window, cx));
         });
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ConnectionForm, SslChoice};
-    use crate::core::model::driver::{ConnectionConfig, SslSetting};
+    use super::{ConnectionForm, SslChoice, inserted};
+    use crate::core::model::driver::{ConnectionConfig, Driver, SslSetting};
     use crate::core::model::profile::Profile;
     use crate::core::service::Backend;
     use crate::core::storage::store::Store;
-    use gpui_kit::{AppContext as _, TestAppContext, WeakEntity, WindowOptions};
+    use gpui_kit::{
+        AppContext as _, ClipboardItem, Context, TestAppContext, WeakEntity, WindowOptions,
+    };
     use std::sync::Arc;
 
     #[gpui_kit::test]
@@ -879,6 +1417,124 @@ mod tests {
                 let off = form.collect(cx).expect("form").config;
                 assert_eq!(off.ssl, None);
                 assert_eq!(off.ssl_mode, "");
+            });
+        })
+        .expect("the test window is open");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[gpui_kit::test]
+    async fn a_new_connection_fills_in_what_a_newcomer_would_not_know(cx: &mut TestAppContext) {
+        let directory =
+            std::env::temp_dir().join(format!("flashdb-new-form-test-{}", std::process::id()));
+        let store = Store::open(directory.join("flashdb.json")).expect("test store");
+        let backend = Arc::new(Backend::new(store));
+        let opened = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    ConnectionForm::new(WeakEntity::new_invalid(), backend, None, window, cx)
+                })
+            })
+        });
+        let (window, form) = opened.await.expect("open the test window");
+
+        cx.update_window(window, |_, window, cx| {
+            form.update(cx, |form, cx| {
+                let config = |form: &mut ConnectionForm, cx: &mut Context<ConnectionForm>| {
+                    form.collect(cx).expect("form").config
+                };
+                // No name is asked for.
+                assert_eq!(config(form, cx).name, "localhost · PostgreSQL");
+
+                // Another kind of database does not inherit `postgres`.
+                form.set_driver(Driver::MySql, window, cx);
+                let mysql = config(form, cx);
+                assert_eq!((mysql.user.as_str(), mysql.database.as_str()), ("root", ""));
+
+                // A file has no server, and no file means memory.
+                form.set_driver(Driver::DuckDb, window, cx);
+                let duck = config(form, cx);
+                assert_eq!((duck.host.as_str(), duck.port), ("", 0));
+                assert_eq!(
+                    (duck.user.as_str(), duck.database.as_str()),
+                    ("", ":memory:")
+                );
+                assert_eq!(duck.name, "DuckDB");
+
+                // Back to a server, the address is there again. What was typed
+                // stays.
+                form.user
+                    .update(cx, |input, cx| input.set_value("anna", window, cx));
+                form.set_driver(Driver::Postgres, window, cx);
+                let back = config(form, cx);
+                assert_eq!((back.host.as_str(), back.port), ("localhost", 5432));
+                assert_eq!(
+                    (back.user.as_str(), back.database.as_str()),
+                    ("anna", "postgres")
+                );
+            });
+        })
+        .expect("the test window is open");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn what_was_pasted_is_found_wherever_it_landed() {
+        assert_eq!(inserted("", "abc"), "abc");
+        assert_eq!(inserted("db", "dbmysql://h/x"), "mysql://h/x");
+        assert_eq!(inserted("localhost", "localmysql://h/xhost"), "mysql://h/x");
+        assert_eq!(inserted("abc", "ab"), "");
+    }
+
+    #[gpui_kit::test]
+    async fn a_copied_url_fills_the_form_for_its_own_kind_only(cx: &mut TestAppContext) {
+        let directory =
+            std::env::temp_dir().join(format!("flashdb-paste-test-{}", std::process::id()));
+        let store = Store::open(directory.join("flashdb.json")).expect("test store");
+        let backend = Arc::new(Backend::new(store));
+        let opened = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    ConnectionForm::new(WeakEntity::new_invalid(), backend, None, window, cx)
+                })
+            })
+        });
+        let (window, form) = opened.await.expect("open the test window");
+
+        cx.update_window(window, |_, window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(
+                "mysql://anna:secret@db.example.com:3307/shop".to_string(),
+            ));
+            form.update(cx, |form, cx| {
+                // PostgreSQL was chosen: a MySQL URL is left alone.
+                form.fill_from_clipboard(Some(Driver::Postgres), window, cx);
+                assert_eq!(form.collect(cx).expect("form").config.host, "localhost");
+
+                form.fill_from_clipboard(None, window, cx);
+                let config = form.collect(cx).expect("form").config;
+                assert_eq!(
+                    (config.driver, config.host.as_str(), config.port),
+                    (Driver::MySql, "db.example.com", 3307)
+                );
+                assert_eq!(
+                    (
+                        config.user.as_str(),
+                        config.password.as_str(),
+                        config.database.as_str()
+                    ),
+                    ("anna", "secret", "shop")
+                );
+
+                form.start_empty(window, cx);
+                let empty = form.collect(cx).expect("form").config;
+                assert_eq!(
+                    (empty.host.as_str(), empty.password.as_str()),
+                    ("localhost", "")
+                );
+
+                assert!(!form.fill_from_url("see https://example.com", window, cx));
             });
         })
         .expect("the test window is open");

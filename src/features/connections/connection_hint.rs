@@ -15,6 +15,7 @@ pub fn hint(error: &str) -> Option<&'static str> {
         "wrongpass",
         "noauth",
         "auth failed",
+        "password missing",
     ]) {
         Some("auth")
     } else if has(&["does not exist", "unknown database"]) {
@@ -44,6 +45,7 @@ mod tests {
     fn names_the_usual_causes() {
         for (error, cause) in [
             ("password authentication failed for user \"a\"", "auth"),
+            ("invalid configuration: password missing", "auth"),
             ("ERROR 1045: Access denied for user", "auth"),
             ("database \"x\" does not exist", "database"),
             ("Connection refused (os error 111)", "refused"),

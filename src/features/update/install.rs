@@ -132,12 +132,15 @@ fn replace_file(new: &Path, target: &Path) -> Result<(), String> {
 pub fn install(kind: &InstallKind, file: &Path) -> Result<(), String> {
     match kind {
         // The setup program closes FlashDB, replaces it and starts it again.
+        // Forced, as an AI app may be running `flashdb mcp`, which has no
+        // window to be asked through; it only reads, so nothing is lost.
         InstallKind::WindowsSetup => Command::new(file)
             .args([
                 "/SILENT",
                 "/SUPPRESSMSGBOXES",
                 "/NORESTART",
                 "/CLOSEAPPLICATIONS",
+                "/FORCECLOSEAPPLICATIONS",
             ])
             .spawn()
             .map(drop)

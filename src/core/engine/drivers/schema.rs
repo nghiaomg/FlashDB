@@ -47,7 +47,8 @@ impl Conn {
         let sql = match self.driver() {
             Driver::Postgres => "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('pg_catalog', 'information_schema') AND schema_name NOT LIKE 'pg_toast%' ORDER BY schema_name".to_string(),
             Driver::MySql => "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') ORDER BY schema_name".to_string(),
-            Driver::DuckDb => "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'pg_catalog') ORDER BY schema_name".to_string(),
+            // Every catalog has its own `main`: each name once.
+            Driver::DuckDb => "SELECT DISTINCT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'pg_catalog') ORDER BY schema_name".to_string(),
             Driver::MongoDb | Driver::Redis => unreachable!(),
         };
         let out = self.run_query(&sql).await?;

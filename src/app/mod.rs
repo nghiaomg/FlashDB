@@ -22,6 +22,7 @@ use crate::core::storage::store::Store;
 use crate::core::storage::vault::SystemVault;
 use crate::features::admin::diagnostics::DiagnosticsTab;
 use crate::features::chat::session as chat;
+use crate::features::connections::local;
 use crate::features::query::completion;
 use crate::features::query::query_tab::QueryTab;
 use crate::features::settings::page;
@@ -44,6 +45,9 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+
+/// Set once the user has picked a language themselves.
+const LANGUAGE_PICKED: &str = "preferences.languagePicked";
 
 actions!(
     flashdb,
@@ -108,9 +112,15 @@ pub fn run_backend<E, T, Fut, Make, Apply>(
 }
 
 /// Where the settings file lives: the same folder the Tauri build used.
-fn settings_path() -> PathBuf {
+pub(crate) fn settings_file() -> PathBuf {
     let root = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    let path = root.join("dev.flashdb.app").join("flashdb.json");
+    root.join("dev.flashdb.app").join("flashdb.json")
+}
+
+/// [`settings_file`], with what an earlier version left brought over.
+fn settings_path() -> PathBuf {
+    let path = settings_file();
+    let root = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     adopt_old_settings(&root.join("dev.flashpostgre.app/flashpostgre.json"), &path);
     path
 }
@@ -158,6 +168,8 @@ pub struct AppView {
     pub chat: chat::ChatState,
     pub backend: Arc<Backend>,
     pub profiles: Vec<Profile>,
+    /// Database servers found running on this computer.
+    pub local_servers: Vec<Driver>,
     pub connected: BTreeSet<String>,
     /// Connections with a transaction left open.
     pub transactions: BTreeSet<String>,
@@ -201,12 +213,33 @@ impl AppView {
             None => store,
         };
         prefs::migrate_secrets(&store);
+        // A newcomer gets the computer's language, until one is picked. Not in
+        // `with_store`: the tests read the English texts.
+        if !prefs::flag(&store, LANGUAGE_PICKED)
+            && prefs::connections(&store).is_empty()
+            && let Some(locale) = sys_locale::get_locale()
+        {
+            prefs::set_language(&store, Language::from_locale(&locale));
+        }
         let mut view = Self::with_store(store, window, cx);
         // Not in `with_store`, which the tests use: they stay off the network.
         if view.checks_for_updates() {
             view.check_for_updates(false, cx);
         }
+        view.find_local_servers(cx);
         view
+    }
+
+    fn find_local_servers(&mut self, cx: &mut Context<Self>) {
+        run_backend(
+            cx,
+            self.backend.clone(),
+            |_| async { tokio::task::spawn_blocking(local::running).await },
+            |this, found, cx| {
+                this.local_servers = found.unwrap_or_default();
+                cx.notify();
+            },
+        );
     }
 
     /// Builds the window over a given settings file.
@@ -265,6 +298,7 @@ impl AppView {
             chat,
             backend,
             profiles,
+            local_servers: Vec::new(),
             connected: BTreeSet::new(),
             transactions: BTreeSet::new(),
             saved_session: Default::default(),
@@ -280,7 +314,8 @@ impl AppView {
             active_tab: None,
             next_tab_id: 1,
             schemas: Default::default(),
-            status: i18n::t("statusbar.disconnected").into(),
+            // The right end of the bar already says when nothing is connected.
+            status: SharedString::default(),
             export: None,
             export_runs: 0,
             fix_asked: 0,
@@ -485,6 +520,7 @@ impl AppView {
         };
         i18n::set_language(self.language);
         prefs::set_language(&self.backend.store, self.language);
+        prefs::set_flag(&self.backend.store, LANGUAGE_PICKED, true);
         cx.notify();
     }
 
@@ -698,23 +734,25 @@ impl AppView {
                     .child("FlashDB"),
             )
             .child(div().flex_1())
-            .child(self.render_mode_switch(cx))
+            .children((!self.is_first_run()).then(|| self.render_mode_switch(cx)))
             .child(div().flex_1())
-            .child(
+            .children((!self.is_first_run()).then(|| {
                 Button::new("toolbar-activity")
                     .ghost()
                     .small()
                     .label(i18n::t("activity.title"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx))),
-            )
-            .children((self.mode == Mode::Classic).then(|| {
-                Button::new("toolbar-snippets")
-                    .ghost()
-                    .small()
-                    .label(i18n::t("titlebar.snippets"))
-                    .tooltip(i18n::t("titlebar.toggleSnippets"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
             }))
+            .children(
+                (self.mode == Mode::Classic && !self.is_first_run()).then(|| {
+                    Button::new("toolbar-snippets")
+                        .ghost()
+                        .small()
+                        .label(i18n::t("titlebar.snippets"))
+                        .tooltip(i18n::t("titlebar.toggleSnippets"))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx)))
+                }),
+            )
             .child(
                 Button::new("toolbar-settings")
                     .ghost()
@@ -939,6 +977,7 @@ impl Render for AppView {
                         .as_ref()
                         .map(|page| self.render_settings(page, cx)),
                 ),
+                _ if self.is_first_run() => window.child(self.render_start(cx)),
                 Mode::Chat => window.child(self.render_chat(cx)),
                 Mode::Classic => window
                     .child(

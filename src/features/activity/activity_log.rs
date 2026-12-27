@@ -2,7 +2,7 @@
 
 use crate::app::AppView;
 use crate::core::model::activity::{Entry, Kind, to_csv};
-use crate::core::storage::prefs;
+use crate::core::storage::{mcp_log, prefs};
 use crate::i18n;
 use crate::ui;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -56,6 +56,7 @@ impl ActivityLog {
             self.entries.clear();
             let _ = self.app.update(cx, |app, _| {
                 prefs::clear_activity(&app.backend.store);
+                mcp_log::clear(&mcp_log::path(app.backend.store.path()));
             });
         }
         cx.notify();
@@ -182,7 +183,10 @@ impl Render for ActivityLog {
 impl AppView {
     pub fn open_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let app = cx.weak_entity();
-        let entries = prefs::activity(&self.backend.store);
+        // MCP apps run in processes of their own, with a log of their own.
+        let mut entries = prefs::activity(&self.backend.store);
+        entries.extend(mcp_log::read(&mcp_log::path(self.backend.store.path())));
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.ts));
         let form = cx.new(|cx| {
             let hint = i18n::t("activity.search");
             let search = cx.new(|cx| InputState::new(window, cx).placeholder(hint));

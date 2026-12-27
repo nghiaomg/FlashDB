@@ -49,6 +49,19 @@ fn value(column: &ColumnInfo, index: usize, random: &mut Random) -> String {
     if column.is_nullable.eq_ignore_ascii_case("YES") && random.next() < 0.08 {
         return "NULL".to_string();
     }
+    // Nothing can be made up for a list, a shape or an enum's labels from the
+    // type's name alone.
+    if kind.ends_with(']')
+        || kind.contains("point")
+        || ["enum", "struct(", "map(", "union("]
+            .iter()
+            .any(|start| kind.starts_with(start))
+    {
+        return "NULL".to_string();
+    }
+    if kind == "interval" {
+        return format!("{} days", 1 + random.below(30));
+    }
     let text = if name.contains("uuid") || kind.contains("uuid") {
         let body = random.hex(32);
         format!(
@@ -174,5 +187,17 @@ mod tests {
         code.character_maximum_length = Some(3);
         let script = insert_script(Driver::Postgres, "s", "t", &[code], 1, 1);
         assert!(script.contains("('val')"), "{script}");
+    }
+
+    #[test]
+    fn a_type_that_only_looks_numeric_gets_no_number() {
+        let columns = [
+            column("wait", "interval", None),
+            column("status", "enum", None),
+            column("scores", "INTEGER[]", None),
+            column("spot", "point", None),
+        ];
+        let script = insert_script(Driver::Postgres, "public", "t", &columns, 1, 7);
+        assert!(script.contains(" days', NULL, NULL, NULL)"), "{script}");
     }
 }

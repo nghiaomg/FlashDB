@@ -94,6 +94,9 @@ const NAMES: &[&str] = &[
     "xpath_table",
     "duckdb_secrets",
     "duckdb_settings",
+    // Where the database file is, which names the computer's user.
+    "duckdb_databases",
+    "pragma_database_list",
     "which_secret",
     "getenv",
     "glob",
@@ -542,7 +545,61 @@ fn is_password_hash(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::engine::drivers::Conn;
     use serde_json::json;
+
+    /// A connection may name its file by a full path, which holds the name of
+    /// the computer's user. Every catalog of DuckDB is tried, so that a new
+    /// version that shows the path somewhere else fails here.
+    #[tokio::test]
+    async fn the_chat_cannot_learn_where_a_duckdb_file_is() {
+        let folder = std::env::temp_dir().join(format!("flashdb-where-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let conn = Conn::open(&ConnectionConfig {
+            id: "where".into(),
+            driver: Driver::DuckDb,
+            database: folder.join("shop.duckdb").display().to_string(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let catalogs = conn
+            .run_query(
+                "SELECT DISTINCT function_name AS n FROM duckdb_functions() \
+                 WHERE function_type IN ('table', 'pragma') \
+                 UNION SELECT view_name FROM duckdb_views()",
+            )
+            .await
+            .unwrap();
+        let mut shown = 0;
+        for row in &catalogs.rows {
+            let name = row["n"].as_str().unwrap();
+            // DuckDB's own type tests hold values the row reader cannot take.
+            if name.starts_with("test_") {
+                continue;
+            }
+            for sql in [
+                format!("SELECT * FROM {name}"),
+                format!("SELECT * FROM {name}()"),
+                format!("PRAGMA {name}"),
+            ] {
+                let Ok(out) = conn.run_query(&sql).await else {
+                    continue;
+                };
+                if serde_json::to_string(&out.rows)
+                    .unwrap()
+                    .contains("flashdb-where-")
+                {
+                    shown += 1;
+                    assert!(reaches_credentials(Driver::DuckDb, &sql), "{sql}");
+                }
+            }
+        }
+        // The path is in the catalog at all, so the loop above had work to do.
+        assert!(shown > 0);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(folder);
+    }
 
     fn secrets() -> Secrets {
         let config = ConnectionConfig {

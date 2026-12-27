@@ -7,8 +7,9 @@ pub enum DuckDbTarget {
     File(PathBuf),
 }
 
-/// Resolve a DuckDB database target without allowing traversal outside the
-/// current working directory or NUL-byte path smuggling.
+/// Resolve a DuckDB database target. A full path is taken as it is: it is the
+/// user's own file, picked or typed. A relative one stays under the current
+/// working directory.
 pub fn duckdb_target(database: &str) -> Result<DuckDbTarget, String> {
     let trimmed = database.trim();
     if trimmed.is_empty() || trimmed == ":memory:" || trimmed == ":memory" {
@@ -20,7 +21,7 @@ pub fn duckdb_target(database: &str) -> Result<DuckDbTarget, String> {
     let path = Path::new(trimmed);
     // On Windows `\dir\file` has a root but is not "absolute".
     if path.is_absolute() || path.has_root() {
-        return Err("invalid DuckDB path: absolute paths are not allowed".to_string());
+        return Ok(DuckDbTarget::File(path.to_path_buf()));
     }
     if path
         .components()
@@ -47,14 +48,17 @@ mod tests {
         ));
         assert!(matches!(
             duckdb_target("data.duckdb").unwrap(),
-            DuckDbTarget::File(p) if p == PathBuf::from("data.duckdb")
+            DuckDbTarget::File(p) if p == Path::new("data.duckdb")
         ));
         assert!(duckdb_target("../outside.duckdb").is_err());
-        assert!(duckdb_target("/etc/passwd").is_err());
         assert!(duckdb_target("a\0b").is_err());
         assert!(matches!(
+            duckdb_target("/home/me/shop.duckdb").unwrap(),
+            DuckDbTarget::File(p) if p == Path::new("/home/me/shop.duckdb")
+        ));
+        assert!(matches!(
             duckdb_target("reports/q3.duckdb").unwrap(),
-            DuckDbTarget::File(p) if p == PathBuf::from("reports/q3.duckdb")
+            DuckDbTarget::File(p) if p == Path::new("reports/q3.duckdb")
         ));
     }
 }

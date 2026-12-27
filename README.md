@@ -16,6 +16,7 @@ Ask in plain words, or write the query yourself. Pure Rust, GPU-rendered, no web
 [**Download**](https://github.com/nghiaomg/FlashDB/releases/latest) ·
 [Features](#features) ·
 [Privacy of the AI agent](#chat-mode-and-what-the-model-sees) ·
+[MCP](#use-it-from-claude-or-cursor-mcp) ·
 [Build from source](#build-from-source)
 
 <img src="docs/screenshots/chat.png" width="900" alt="Chat mode: a question, the SQL the model proposed, and the result">
@@ -30,6 +31,8 @@ Ask in plain words, or write the query yourself. Pure Rust, GPU-rendered, no web
   share the same explorer, tabs and grids.
 - **AI that waits for you.** The model proposes SQL, MongoDB or Redis commands;
   you run or decline them.
+- **Or bring your own AI.** Claude, Cursor and other MCP apps can read the
+  databases you choose, and change nothing.
 - **Careful with your data.** Edits are previewed, backups carry checksums, and
   passwords are masked in the activity log.
 - **Native.** Rust and [GPUI](https://www.gpui.rs/), the UI framework from Zed:
@@ -62,6 +65,20 @@ Releases up to 0.1.7 have the portable archives only.
 The builds carry no code-signing certificate. On Windows, SmartScreen may ask:
 *More info › Run anyway*. On macOS, the first start is refused: allow it under
 *System Settings › Privacy & Security › Open Anyway*.
+
+## First start
+
+With nothing set up yet, FlashDB shows one screen with the quick ways in:
+
+- **Servers running on this computer** (PostgreSQL, MySQL, MongoDB, Redis on
+  their usual ports) are one click. Only `localhost` is looked at. Connecting
+  asks for a password if the server wants one.
+- **Sample data:** a small shop in a DuckDB file, made on your computer.
+- **Your database:** pick its kind. A connection URL you have copied fills the
+  form, as does one pasted into the *Host* box. A box left empty uses the grey
+  value in it, and `Enter` connects.
+
+The language follows the computer's until you pick one.
 
 ## Updates
 
@@ -128,6 +145,37 @@ Chat is the default mode. Set it up under
 - The API key is kept in the system keychain; the conversations are saved in the
   settings file in plain text.
 
+## Use it from Claude or Cursor (MCP)
+
+FlashDB is also a [Model Context Protocol](https://modelcontextprotocol.io)
+server, so an AI app you already use can read your databases through it.
+
+1. In *Settings › MCP*, turn on the connections the app may read. None is on to
+   start with.
+2. Copy the settings shown there into the app: a JSON entry for Claude Desktop
+   or Cursor, or one `claude mcp add` command for Claude Code.
+3. Restart the app. FlashDB does not have to be open: the app starts
+   `flashdb mcp` itself, which talks over stdin and stdout and opens no network
+   port.
+
+The app gets three tools: `list_connections`, `describe_database` and
+`run_query`.
+
+- **Read-only.** Only statements that read run, in a read-only session
+  (PostgreSQL, MySQL) or on a read-only file (DuckDB). For MongoDB and Redis the
+  check rests on the app, as in chat. At most 200 rows come back, and a call is
+  stopped after 60 seconds, or when the app cancels it.
+- **The same guards as chat.** Passwords and account names are not given to the
+  app, and scripts that reach for them, for server files or for other sessions
+  are refused. See [above](#chat-mode-and-what-the-model-sees), also for what
+  these checks cannot see into.
+- **Rows are off by default.** The app gets connection, table and column names
+  and row counts. Turn on *Send the values of rows* to give it the data itself.
+- **Logged.** What it runs is in the activity log, marked *MCP*.
+
+DuckDB lets one program at a time write a file: disconnect it in FlashDB before
+an app reads it.
+
 ## Supported engines
 
 | Engine            | Driver                                   | Notes |
@@ -168,6 +216,7 @@ src/
     query/             Editor, history, snippets, builder, charts, plans
     table/             Browse, filter, edit, add and rename
     chat/              Chat mode
+    mcp/               The MCP server (`flashdb mcp`) and its settings
     schema/            ER diagram, checks, comparison, impact
     admin/             PostgreSQL administration, server monitor
     mongo/             MongoDB tools
@@ -269,8 +318,11 @@ Settings are stored as one pretty-printed JSON file:
 It holds `connections`, `activeConnectionId`, `snippets`, the chat
 conversations, and the `preferences` group (`theme`, `language`, `classicMode`,
 `llm`, `chatAutoRun`, `chatShareRows`, `queryHistory`, `deleteHistory`,
-`renameHistory`, `activityLog`, `session`, `noUpdateCheck`). This is the same location the Tauri build used,
+`renameHistory`, `activityLog`, `session`, `noUpdateCheck`, `languagePicked`, `mcp`). This is the same location the Tauri build used,
 so existing profiles are read unchanged.
+What MCP apps run is logged in `mcp-activity.jsonl` beside it; `flashdb mcp`
+never writes the settings file.
+Opening the sample data puts `sample.duckdb` next to it.
 
 Database, SSH and key passwords and the API key are stored in the system
 keychain (Windows Credential Manager, macOS Keychain, Secret Service on Linux);
@@ -337,4 +389,6 @@ hand.
 
 ## License
 
-MIT
+MIT. The database logos in `assets/logos/` come from
+[Devicon](https://devicon.dev) (MIT); each is a trademark of its owner and only
+says which kind of database is meant.
