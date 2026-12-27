@@ -127,6 +127,53 @@ async fn a_script_keeps_every_result_and_pages_long_reads() {
     let _ = std::fs::remove_file(path);
 }
 
+/// Loading more runs a statement again, so one that writes is never paged.
+#[tokio::test]
+#[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+async fn a_statement_that_writes_is_not_run_again_for_a_page() {
+    let host = std::env::var("FLASHDB_TEST_PG").expect("FLASHDB_TEST_PG");
+    let path = std::env::temp_dir().join(format!("flashdb-again-{}.json", std::process::id()));
+    let backend = Backend::new(Store::open(path.clone()).unwrap());
+    let profile = Profile {
+        config: ConnectionConfig {
+            id: "again".into(),
+            driver: Driver::Postgres,
+            host,
+            port: 5432,
+            database: "shop".into(),
+            user: "postgres".into(),
+            password: "test".into(),
+            ..ConnectionConfig::default()
+        },
+        ..Profile::default()
+    };
+    prefs::set_connections(&backend.store, &[profile]);
+    assert_eq!(connection_connect(&backend, "again").await["ok"], true);
+    let table = format!("flashdb_again_{}", std::process::id());
+    let made = query_run(&backend, "again", &format!("CREATE TABLE {table} (n int)")).await;
+    assert_eq!(made["ok"], true, "{made}");
+
+    let adds = format!(
+        "WITH added AS (INSERT INTO {table} SELECT generate_series(1, 1500) RETURNING n) \
+         SELECT n FROM added"
+    );
+    let reply = query_script(&backend, "again", &adds).await;
+    let result = &reply["results"][0];
+    // Everything at once: there is no second page to ask for.
+    assert_eq!(result["rowCount"], 1500, "{reply}");
+    assert_eq!(result["more"], false, "{reply}");
+    let count = query_run(
+        &backend,
+        "again",
+        &format!("SELECT count(*) AS c FROM {table}"),
+    )
+    .await;
+    query_run(&backend, "again", &format!("DROP TABLE {table}")).await;
+    // A bigint comes back as text, so that no digit is lost.
+    assert_eq!(count["rows"][0]["c"], "1500", "{count}");
+    let _ = std::fs::remove_file(path);
+}
+
 /// The preview shows old and new values, and nothing is written.
 #[tokio::test]
 async fn a_dry_run_previews_and_writes_nothing() {

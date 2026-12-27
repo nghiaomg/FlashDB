@@ -4,6 +4,7 @@ use super::duck::{duckdb_transaction, run_duckdb_all, run_duckdb_async, run_duck
 use super::mysql::{mysql_transaction, one_mysql_statement, run_mysql_all, run_mysql_locked};
 use super::postgres::{pg_transaction, run_pg, run_pg_all};
 use super::{Conn, ConnKind, driver_error};
+use crate::core::model::driver::Driver;
 use crate::core::model::query::QueryOutput;
 use crate::core::security::read_only;
 use crate::core::sql::query_guard::{page_query, transaction_after};
@@ -12,6 +13,14 @@ use std::sync::atomic::Ordering;
 
 /// How many rows of one read a script run loads at a time.
 pub const PAGE_ROWS: usize = 1000;
+
+/// The page of `statement`, when it may be run again for the next one: a
+/// statement that writes (in a `WITH`, say) must run once, whole.
+fn page_of(driver: Driver, statement: &str, limit: usize, offset: usize) -> Option<String> {
+    read_only::is_read_only(driver, statement)
+        .then(|| page_query(driver, statement, limit, offset))
+        .flatten()
+}
 
 /// What one statement of a script gave back.
 pub struct StatementResult {
@@ -50,7 +59,7 @@ impl Conn {
         let pages: Vec<Option<String>> = statements
             .iter()
             // One row past the page tells whether there are more.
-            .map(|statement| page_query(self.driver(), statement, PAGE_ROWS + 1, 0))
+            .map(|statement| page_of(self.driver(), statement, PAGE_ROWS + 1, 0))
             .collect();
         let sent: Vec<String> = pages
             .iter()
@@ -88,7 +97,7 @@ impl Conn {
         statement: &str,
         offset: usize,
     ) -> Result<(QueryOutput, bool), String> {
-        let paged = page_query(self.driver(), statement, PAGE_ROWS + 1, offset)
+        let paged = page_of(self.driver(), statement, PAGE_ROWS + 1, offset)
             .ok_or_else(|| "This statement cannot be paged".to_string())?;
         self.guard(&paged)?;
         let mut output = self.send(&paged).await?;
