@@ -1,9 +1,11 @@
 //! What a read-only connection refuses, against real databases.
 
 use super::*;
+use crate::core::engine::drivers::RUNS_ONCE;
 use crate::core::export::FileFormat;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::profile::{Environment, Profile};
+use mysql_async::prelude::Queryable as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -456,4 +458,159 @@ async fn a_mysql_dry_run_leaves_every_table_as_it_was() {
     }
     query_run(&backend, "my", "DROP TABLE dry_run").await;
     let _ = std::fs::remove_file(path);
+}
+
+/// A function of the database's own writes while the statement only says
+/// `SELECT`. The statement runs whole and once, however its rows are shown.
+async fn a_writer_runs_once(backend: &Backend, setup: &[&str], rows: &str) {
+    for sql in setup {
+        let reply = query_run(backend, "once", sql).await;
+        assert_eq!(reply["ok"], true, "{sql}: {reply}");
+    }
+    let written = async || {
+        let reply = query_run(backend, "once", "SELECT count(*) AS c FROM once_log").await;
+        reply["rows"][0]["c"]
+            .to_string()
+            .trim_matches('"')
+            .to_string()
+    };
+    for (sql, per_run) in [
+        (format!("SELECT once_note(n) FROM {rows}"), 1500),
+        ("SELECT * FROM once_view".to_string(), 1500),
+    ] {
+        query_run(backend, "once", "DELETE FROM once_log").await;
+        let reply = query_script(backend, "once", &sql).await;
+        let result = &reply["results"][0];
+        assert_eq!(result["rowCount"], per_run, "{sql}: {reply}");
+        assert_eq!(result["more"], false, "{sql}");
+        assert_eq!(written().await, per_run.to_string(), "{sql}");
+        // Nothing asks for it again on the app's own account either.
+        let again = query_page(backend, "once", &sql, 1000).await;
+        assert_eq!(again["error"], RUNS_ONCE, "{sql}: {again}");
+        assert!(query_may_write(backend, "once", &sql).await, "{sql}");
+        assert_eq!(written().await, per_run.to_string(), "{sql}");
+    }
+    // Inside a transaction the same holds, and so does an export.
+    query_run(backend, "once", "DELETE FROM once_log").await;
+    assert_eq!(query_run(backend, "once", "BEGIN").await["ok"], true);
+    let sql = format!("SELECT once_note(n) FROM {rows}");
+    let reply = query_script(backend, "once", &sql).await;
+    assert_eq!(reply["results"][0]["rowCount"], 1500, "{reply}");
+    let file = std::env::temp_dir().join(format!("flashdb-once-{}.csv", std::process::id()));
+    let exported = query_export(
+        backend,
+        "once",
+        "once",
+        &sql,
+        file.clone(),
+        FileFormat::Csv,
+        Default::default(),
+    )
+    .await;
+    assert_eq!(exported["error"], RUNS_ONCE, "{exported}");
+    assert_eq!(written().await, "1500");
+    assert_eq!(query_run(backend, "once", "ROLLBACK").await["ok"], true);
+
+    // A read that calls none of them is still paged.
+    let reply = query_script(backend, "once", &format!("SELECT n FROM {rows}")).await;
+    assert_eq!(reply["results"][0]["rowCount"], 1000, "{reply}");
+    assert_eq!(reply["results"][0]["more"], true);
+    assert!(!query_may_write(backend, "once", &format!("SELECT abs(n) FROM {rows}")).await);
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+async fn a_postgres_read_that_writes_runs_once() {
+    let host = std::env::var("FLASHDB_TEST_PG").expect("FLASHDB_TEST_PG");
+    let backend = once_backend("pg", Driver::Postgres, host, 5432, "postgres").await;
+    a_writer_runs_once(
+        &backend,
+        &[
+            "DROP VIEW IF EXISTS once_view",
+            "DROP TABLE IF EXISTS once_log, once_rows",
+            "CREATE TABLE once_log (n int)",
+            "CREATE TABLE once_rows (n int PRIMARY KEY)",
+            "INSERT INTO once_rows SELECT generate_series(1, 1500)",
+            // It swallows what would tell that it may not write.
+            "CREATE OR REPLACE FUNCTION once_note(i int) RETURNS int LANGUAGE plpgsql AS \
+             $$ BEGIN INSERT INTO once_log VALUES (i); RETURN i; \
+             EXCEPTION WHEN OTHERS THEN RETURN -1; END $$",
+            "CREATE VIEW once_view AS SELECT once_note(n) AS noted FROM once_rows",
+        ],
+        "once_rows",
+    )
+    .await;
+    for sql in [
+        "DROP VIEW once_view",
+        "DROP TABLE once_log, once_rows",
+        "DROP FUNCTION once_note(int)",
+    ] {
+        query_run(&backend, "once", sql).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs MySQL: set FLASHDB_TEST_MYSQL"]
+async fn a_mysql_read_that_writes_runs_once() {
+    let host = std::env::var("FLASHDB_TEST_MYSQL").expect("FLASHDB_TEST_MYSQL");
+    // The app splits a script at every `;`, so the body goes in directly.
+    let options = mysql_async::OptsBuilder::default()
+        .ip_or_hostname(host.clone())
+        .user(Some("flash"))
+        .pass(Some("test"))
+        .db_name(Some("shop"));
+    let mut direct = mysql_async::Conn::new(options).await.expect("connect");
+    for sql in [
+        "DROP FUNCTION IF EXISTS once_note",
+        "CREATE FUNCTION once_note(i int) RETURNS int MODIFIES SQL DATA \
+         BEGIN INSERT INTO once_log VALUES (i); RETURN i; END",
+    ] {
+        direct.query_drop(sql).await.expect(sql);
+    }
+    direct.disconnect().await.expect("disconnect");
+    let backend = once_backend("my", Driver::MySql, host, 3306, "flash").await;
+    a_writer_runs_once(
+        &backend,
+        &[
+            "DROP VIEW IF EXISTS once_view",
+            "DROP TABLE IF EXISTS once_log, once_rows",
+            "CREATE TABLE once_log (n int)",
+            "CREATE TABLE once_rows (n int PRIMARY KEY)",
+            "INSERT INTO once_rows WITH RECURSIVE s(n) AS \
+             (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 1000) SELECT n FROM s",
+            "INSERT INTO once_rows SELECT n + 1000 FROM once_rows WHERE n <= 500",
+            "CREATE VIEW once_view AS SELECT once_note(n) AS noted FROM once_rows",
+        ],
+        "once_rows",
+    )
+    .await;
+    for sql in [
+        "DROP VIEW once_view",
+        "DROP TABLE once_log, once_rows",
+        "DROP FUNCTION once_note",
+    ] {
+        query_run(&backend, "once", sql).await;
+    }
+}
+
+async fn once_backend(tag: &str, driver: Driver, host: String, port: u16, user: &str) -> Backend {
+    let path = std::env::temp_dir().join(format!("flashdb-once-{tag}-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let backend = Backend::new(Store::open(path).unwrap());
+    let profile = Profile {
+        config: ConnectionConfig {
+            id: "once".into(),
+            driver,
+            host,
+            port,
+            database: "shop".into(),
+            user: user.into(),
+            password: "test".into(),
+            ..ConnectionConfig::default()
+        },
+        ..Profile::default()
+    };
+    prefs::set_connections(&backend.store, &[profile]);
+    assert_eq!(connection_connect(&backend, "once").await["ok"], true);
+    backend
 }

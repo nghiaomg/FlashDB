@@ -21,10 +21,12 @@ use std::sync::atomic::Ordering;
 /// How many rows of one read a script run loads at a time.
 pub const PAGE_ROWS: usize = 1000;
 
+pub const RUNS_ONCE: &str = "This statement may change data, so it is not run again";
+
 /// The page of `statement`, when it may be run again for the next one: a
 /// statement that writes (in a `WITH`, say) must run once, whole.
 fn page_of(driver: Driver, statement: &str, limit: usize, offset: usize) -> Option<String> {
-    read_only::is_read_only(driver, statement)
+    (read_only::is_read_only(driver, statement) && !read_only::calls_a_writer(driver, statement))
         .then(|| page_query(driver, statement, limit, offset))
         .flatten()
 }
@@ -66,11 +68,21 @@ impl Conn {
             }]);
         }
         let statements = crate::core::sql::split::split_sql_statements(self.driver(), sql);
-        let pages: Vec<Option<String>> = statements
-            .iter()
+        let mut pages = Vec::with_capacity(statements.len());
+        // What an earlier statement creates, the catalog cannot show yet.
+        let mut created = false;
+        for statement in &statements {
             // One row past the page tells whether there are more.
-            .map(|statement| page_of(self.driver(), statement, PAGE_ROWS + 1, 0))
-            .collect();
+            let mut page = page_of(self.driver(), statement, PAGE_ROWS + 1, 0);
+            if page.is_some()
+                && self.repeats_could_write()
+                && (created || self.may_write(statement).await)
+            {
+                page = None;
+            }
+            created |= paging::changes_schema(self.driver(), statement);
+            pages.push(page);
+        }
         let sent: Vec<String> = pages
             .iter()
             .zip(&statements)
@@ -103,6 +115,33 @@ impl Conn {
             self.order_by_key(result).await;
         }
         Ok(results)
+    }
+
+    /// Whether a statement run here could reach a function that writes. A
+    /// read-only session cannot, and DuckDB has no such functions.
+    fn repeats_could_write(&self) -> bool {
+        !self.read_only && matches!(self.driver(), Driver::Postgres | Driver::MySql)
+    }
+
+    /// Whether running `statement` may change data through a function of the
+    /// database's own. Such a read is run once, whole: a page of it would cut
+    /// what it does, and the next page repeat it. Not knowing counts as yes.
+    pub async fn may_write(&self, statement: &str) -> bool {
+        if !self.repeats_could_write() {
+            return false;
+        }
+        let Some(check) = paging::writer_check(self.driver(), statement) else {
+            return false;
+        };
+        let answer = self.run_query(&check).await;
+        !answer.is_ok_and(|output| {
+            output
+                .rows
+                .first()
+                .and_then(|row| row.get("writes"))
+                .and_then(|writes| writes.as_str())
+                == Some("no")
+        })
     }
 
     /// Reads the first page again in primary-key order, for a plain read of one
@@ -182,6 +221,9 @@ impl Conn {
     ) -> Result<(QueryOutput, bool), String> {
         let paged = page_of(self.driver(), statement, PAGE_ROWS + 1, offset)
             .ok_or_else(|| "This statement cannot be paged".to_string())?;
+        if self.may_write(statement).await {
+            return Err(RUNS_ONCE.to_string());
+        }
         self.guard(&paged)?;
         let mut output = self.send(&paged).await?;
         let more = output.rows.len() > PAGE_ROWS;
@@ -206,6 +248,13 @@ impl Conn {
             return Err(read_only::REFUSED.to_string());
         }
         let read_only = self.read_only;
+        // On a session that can write, nothing else keeps a change from
+        // happening a second time.
+        if !read_only
+            && (read_only::calls_a_writer(driver, statement) || self.may_write(statement).await)
+        {
+            return Err(RUNS_ONCE.to_string());
+        }
         match &self.inner {
             ConnKind::Postgres(client) => {
                 let _turn = self.read_only_turn.lock().await;

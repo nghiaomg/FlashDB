@@ -67,6 +67,11 @@ jobs:
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libvulkan-dev libasound2-dev libzstd-dev
+      - name: Let the test account create stored functions
+        run: >-
+          mysql -h 127.0.0.1 -uroot -proot -e
+          "SET GLOBAL log_bin_trust_function_creators = 1"
+
       - name: Test
         # The keychain test runs on the desktop systems, which have one.
         run: cargo test --locked -- --include-ignored --skip system_keychain

@@ -37,6 +37,9 @@ result rows are not unless you turn on *AI sees results*.
 - *Load more* on a statement that changes data, such as
   `WITH x AS (DELETE … RETURNING *) SELECT …`, ran it again. Only reads are
   paged now. If you use 0.1.7 or 0.1.8, update.
+- A `SELECT` that calls a function which writes data ran it more than once, or
+  for the first 1001 rows only. Such a read now runs once, whole, also when
+  timing a query.
 - The Windows executable has its icon.
 - Long names under a chart no longer run into each other, and an error of
   several lines stays inside the status bar.

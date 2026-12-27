@@ -33,6 +33,10 @@ struct ProfileView {
 }
 
 async fn measure(backend: &Backend, id: &str, sql: &str) -> Result<Summary, String> {
+    // Measuring runs the script many times over.
+    if service::query_may_write(backend, id, sql).await {
+        return Err(i18n::t("profile.readOnly").to_string());
+    }
     let mut samples = Vec::with_capacity(RUNS);
     for run in 0..WARMUP + RUNS {
         let started = Instant::now();

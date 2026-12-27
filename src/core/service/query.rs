@@ -167,6 +167,20 @@ pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) 
     }
 }
 
+/// Whether running `sql` again could repeat a change; see [`Conn::may_write`].
+pub async fn query_may_write(backend: &Backend, connection_id: &str, sql: &str) -> bool {
+    let Ok(conn) = active_connection(backend, connection_id).await else {
+        return false;
+    };
+    for statement in split_sql_statements(conn.driver(), sql) {
+        if read_only::calls_a_writer(conn.driver(), &statement) || conn.may_write(&statement).await
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// What the database has against `sql` without running any of it; see
 /// [`Conn::refuses`]. From it the model hears why a statement failed, not from
 /// the failure's own words, which can quote rows.

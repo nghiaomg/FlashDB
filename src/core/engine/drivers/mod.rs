@@ -11,6 +11,8 @@ mod schema;
 
 #[cfg(test)]
 pub use plan::EXPLAIN_ONE;
+#[cfg(test)]
+pub use run::RUNS_ONCE;
 
 use self::duck::open_duckdb;
 use self::mysql::open_mysql;

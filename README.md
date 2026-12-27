@@ -316,6 +316,8 @@ hand.
 
 - Long reads in the editor load 1000 rows at a time, and charts use the loaded
   rows. Exporting reads the statement again and writes every row to the file.
+  A read that may change data, through a function of your own or a view on
+  one, is run once and loads every row, and is not run again for an export.
 - A read of one table with a primary key is paged in key order. Other reads
   without `ORDER BY` can repeat or skip rows from one page to the next.
 - Release builds carry no code-signing certificate, so Windows and macOS warn

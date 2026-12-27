@@ -3,8 +3,9 @@
 //! read of one table is ordered by the table's primary key instead.
 
 use super::lexer::{Kind, tokenize};
-use super::quote::quote_ident;
+use super::quote::{quote_ident, string_literal};
 use crate::core::model::driver::Driver;
+use crate::core::security::read_only::calls;
 
 /// The one table a plain read takes its rows from.
 #[derive(Debug, PartialEq, Eq)]
@@ -114,6 +115,102 @@ impl Source {
         // On its own line, past any comment the statement ends with.
         Some(format!("{}\nORDER BY {}", self.body, order.join(", ")))
     }
+}
+
+/// Asks the catalog whether `statement` can reach a function of the database's
+/// own that writes, which its words do not show. Answers `yes` or `no` in the
+/// column `writes`; `None` where a database has no such functions.
+pub fn writer_check(driver: Driver, statement: &str) -> Option<String> {
+    let tokens = tokenize(driver, statement);
+    let literals = |names: Vec<String>| {
+        names
+            .iter()
+            .map(|name| string_literal(driver, name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let called = literals(calls(&tokens).collect());
+    let named = literals(
+        tokens
+            .iter()
+            .filter(|(kind, _)| matches!(kind, Kind::Word | Kind::Quoted))
+            .map(|(_, text)| unquoted(text).to_lowercase())
+            .collect(),
+    );
+    match driver {
+        Driver::Postgres => Some(
+            POSTGRES_WRITERS
+                .replace("{called}", &called)
+                .replace("{named}", &named),
+        ),
+        Driver::MySql => {
+            let or_null = |list: String| match list.is_empty() {
+                true => "NULL".to_string(),
+                false => list,
+            };
+            Some(
+                MYSQL_WRITERS
+                    .replace("{called}", &or_null(called))
+                    .replace("{named}", &or_null(named)),
+            )
+        }
+        _ => None,
+    }
+}
+
+/// Only a volatile function can write. One is reached by its name, through a
+/// view or a row policy of what the statement reads, or behind an operator or
+/// a cast.
+const POSTGRES_WRITERS: &str = "\
+WITH RECURSIVE own AS (
+  SELECT p.oid, lower(p.proname) AS name FROM pg_proc p
+  WHERE p.provolatile = 'v'
+    AND p.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+    AND p.prorettype NOT IN ('trigger'::regtype, 'event_trigger'::regtype)
+    AND NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.classid = 'pg_proc'::regclass
+                    AND e.objid = p.oid AND e.deptype = 'e')
+), seen(oid) AS (
+  SELECT c.oid FROM pg_class c WHERE lower(c.relname) = ANY(ARRAY[{named}]::text[])
+    AND c.relnamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+  UNION
+  SELECT d.refobjid FROM seen s JOIN pg_rewrite w ON w.ev_class = s.oid
+    JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = w.oid
+    AND d.refclassid = 'pg_class'::regclass
+)
+SELECT CASE WHEN
+  EXISTS (SELECT 1 FROM own WHERE name = ANY(ARRAY[{called}]::text[]))
+  OR EXISTS (SELECT 1 FROM seen s JOIN pg_rewrite w ON w.ev_class = s.oid
+       JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = w.oid
+       AND d.refclassid = 'pg_proc'::regclass JOIN own ON own.oid = d.refobjid)
+  OR EXISTS (SELECT 1 FROM seen s JOIN pg_policy y ON y.polrelid = s.oid
+       JOIN pg_depend d ON d.classid = 'pg_policy'::regclass AND d.objid = y.oid
+       AND d.refclassid = 'pg_proc'::regclass JOIN own ON own.oid = d.refobjid)
+  OR EXISTS (SELECT 1 FROM pg_operator o JOIN own ON own.oid = o.oprcode)
+  OR EXISTS (SELECT 1 FROM pg_cast t JOIN own ON own.oid = t.castfunc)
+THEN 'yes' ELSE 'no' END AS writes";
+
+/// Any stored function may write; a view may call one.
+const MYSQL_WRITERS: &str = "\
+SELECT CASE WHEN
+  EXISTS (SELECT 1 FROM information_schema.routines WHERE routine_type = 'FUNCTION'
+          AND routine_schema NOT IN ('sys', 'mysql') AND LOWER(routine_name) IN ({called}))
+  OR (EXISTS (SELECT 1 FROM information_schema.routines WHERE routine_type = 'FUNCTION'
+              AND routine_schema NOT IN ('sys', 'mysql'))
+      AND EXISTS (SELECT 1 FROM information_schema.views WHERE LOWER(table_name) IN ({named})
+                  AND table_schema NOT IN ('sys', 'mysql', 'information_schema')))
+THEN 'yes' ELSE 'no' END AS writes";
+
+/// Whether `statement` may add to what [`writer_check`] would find, so that
+/// its answer for a later statement of the script is not yet to be had.
+pub fn changes_schema(driver: Driver, statement: &str) -> bool {
+    tokenize(driver, statement)
+        .iter()
+        .find(|(kind, _)| *kind == Kind::Word)
+        .is_some_and(|(_, word)| {
+            ["create", "alter", "do", "call", "rename"]
+                .iter()
+                .any(|verb| word.eq_ignore_ascii_case(verb))
+        })
 }
 
 /// A name as the catalog stores it, quotes taken off.
