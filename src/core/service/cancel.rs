@@ -32,7 +32,7 @@ pub async fn query_cancel(backend: &Backend, key: &str) -> bool {
 }
 
 /// Runs `work` until it finishes or [`query_cancel`] is called for the connection.
-async fn with_cancellation(
+pub(super) async fn with_cancellation(
     backend: &Backend,
     key: &str,
     work: impl Future<Output = Value>,

@@ -10,6 +10,7 @@ use crate::core::model::profile::Profile;
 use crate::core::model::session::SavedTab;
 use crate::core::model::snapshot::ForeignKey;
 use crate::core::model::workspace::{RenameHistoryEntry, RenameKind};
+use crate::core::service;
 use crate::core::sql::sql_builders::ColumnInfo;
 use crate::core::storage::prefs;
 use crate::core::storage::store::Store;
@@ -593,4 +594,48 @@ async fn a_delete_is_counted_before_it_runs(cx: &mut TestAppContext) {
         view.request_run(tab, "delete from a where b = 1".into(), false, window, cx);
     });
     assert!(app.in_window(cx, |window, cx| window.has_active_dialog(cx)));
+}
+
+/// A result longer than a page is saved whole, not just the rows on screen.
+#[gpui_kit::test]
+async fn exporting_a_long_result_writes_every_row(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let path = app.directory.join("all.csv");
+    let duck = Profile {
+        config: ConnectionConfig {
+            id: "duck".into(),
+            driver: Driver::DuckDb,
+            database: ":memory:".into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let backend = app.update(cx, |view, _, _| {
+        view.profiles.push(duck.clone());
+        view.connected.insert("duck".to_string());
+        view.backend.clone()
+    });
+    prefs::set_connections(&backend.store, &[duck]);
+    let connected =
+        super::backend_runtime().block_on(service::connection_connect(&backend, "duck"));
+    assert_eq!(connected["ok"], true, "{connected}");
+
+    let tab = app.update(cx, |view, window, cx| {
+        view.new_query_tab_on("duck".to_string(), None, window, cx);
+        let tab = view.active_tab.expect("a query tab");
+        let sql = "SELECT * FROM generate_series(1, 1500) t(n)".to_string();
+        view.request_run(tab, sql, false, window, cx);
+        tab
+    });
+    app.update(cx, |view, _, cx| view.export_tab(tab, true, cx));
+    cx.simulate_new_path_selection(|_| Some(path.clone()));
+    cx.run_until_parked();
+
+    let text = std::fs::read_to_string(&path).expect("the exported file");
+    let lines: Vec<&str> = text.split("\r\n").collect();
+    assert_eq!((lines.len(), lines[0], lines[1500]), (1501, "n", "1500"));
+    app.update(cx, |view, _, _| {
+        let job = view.export.as_ref().expect("the export's note");
+        assert!(matches!(&job.outcome, Some(Ok(text)) if text.contains("1500")));
+    });
 }

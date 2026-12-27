@@ -2,7 +2,7 @@
 //! Port of `QueryTab.svelte`, `ResultView.svelte` and `QueryPlanVisualizer.svelte`.
 
 use crate::app::{AppView, TabBody, run_backend};
-use crate::core::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
+use crate::core::export::{FileFormat, rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::{QueryHistoryEntry, now_millis};
 use crate::core::service;
@@ -34,6 +34,8 @@ pub struct ResultSet {
     pub statement: String,
     /// Whether the database has rows past those loaded.
     pub more: bool,
+    /// The key columns the rows were ordered by so that pages do not overlap.
+    pub ordered_by: Option<SharedString>,
 }
 
 impl ResultSet {
@@ -56,6 +58,10 @@ impl ResultSet {
             message: message.into(),
             statement: reply["statement"].as_str().unwrap_or("").to_string(),
             more,
+            ordered_by: reply["orderedBy"].as_array().map(|columns| {
+                let names: Vec<&str> = columns.iter().filter_map(Value::as_str).collect();
+                names.join(", ").into()
+            }),
         }
     }
 }
@@ -406,8 +412,18 @@ impl QueryTab {
         let more = self
             .results
             .get(self.shown)
-            .filter(|result| result.more && self.plan.is_none())
+            .filter(|result| (result.more || result.ordered_by.is_some()) && self.plan.is_none())
             .map(|result| {
+                let mut notes = Vec::new();
+                if result.more {
+                    notes.push(i18n::tv(
+                        "result.partial",
+                        &[("count", result.rows.len().to_string())],
+                    ));
+                }
+                if let Some(key) = &result.ordered_by {
+                    notes.push(i18n::tv("result.orderedBy", &[("key", key.to_string())]));
+                }
                 h_flex()
                     .gap_2()
                     .items_center()
@@ -416,19 +432,20 @@ impl QueryTab {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(i18n::tv(
-                                "result.partial",
-                                &[("count", result.rows.len().to_string())],
-                            )),
+                            .child(notes.join(" ")),
                     )
-                    .child(
-                        Button::new(("load-more", id))
-                            .xsmall()
-                            .outline()
-                            .label(i18n::t("result.loadMore"))
-                            .disabled(running)
-                            .on_click(cx.listener(move |this, _, _, cx| this.load_more(id, cx))),
-                    )
+                    .when(result.more, |row| {
+                        row.child(
+                            Button::new(("load-more", id))
+                                .xsmall()
+                                .outline()
+                                .label(i18n::t("result.loadMore"))
+                                .disabled(running)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.load_more(id, cx)),
+                                ),
+                        )
+                    })
             });
 
         v_flex()
@@ -677,7 +694,37 @@ impl AppView {
         );
     }
 
-    fn export_tab(&mut self, tab_id: u64, csv: bool, cx: &mut Context<Self>) {
+    /// Writes every row of the result on screen, running its statement again,
+    /// when the grid holds only the first of them.
+    fn export_whole_result(
+        &mut self,
+        tab_id: u64,
+        format: FileFormat,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(query) = self.query_tab_mut(tab_id) else {
+            return false;
+        };
+        let Some(result) = query
+            .results
+            .get(query.shown)
+            .filter(|result| result.more && query.plan.is_none())
+        else {
+            return false;
+        };
+        let (connection, statement) = (query.connection_id.clone(), result.statement.clone());
+        self.export_all(connection, statement, "query-result", format, cx);
+        true
+    }
+
+    pub(crate) fn export_tab(&mut self, tab_id: u64, csv: bool, cx: &mut Context<Self>) {
+        let format = match csv {
+            true => FileFormat::Csv,
+            false => FileFormat::Json,
+        };
+        if self.export_whole_result(tab_id, format, cx) {
+            return;
+        }
         let Some(TabBody::Query(query)) = self
             .tabs
             .iter()
@@ -703,6 +750,9 @@ impl AppView {
     }
 
     fn export_tab_xlsx(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if self.export_whole_result(tab_id, FileFormat::Xlsx, cx) {
+            return;
+        }
         let Some(grid) = self.query_tab_mut(tab_id).map(|query| query.grid.clone()) else {
             return;
         };

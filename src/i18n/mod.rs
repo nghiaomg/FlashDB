@@ -141,6 +141,7 @@ pub fn translate_error(message: &str) -> String {
             t("messages.keychainUnreadable")
         }
         "Connection failed" => t("messages.connectionFailed"),
+        "Query canceled" => t("messages.canceled"),
         other => other.to_string(),
     }
 }

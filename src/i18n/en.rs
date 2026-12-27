@@ -401,6 +401,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Showing the first {count} rows. Export and charts use only what is loaded.",
     ),
     ("result.loadMore", "Load more"),
+    (
+        "result.orderedBy",
+        "Sorted by {key}, so pages do not overlap.",
+    ),
     ("data.openReference", "Open the referenced row"),
     ("diagnose.dns", "Name lookup"),
     ("diagnose.tcp", "Reach the port"),
@@ -738,6 +742,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.exportCsv", "Export as CSV"),
     ("result.exportJson", "Export as JSON"),
     ("result.noRows", "Query returned no rows."),
+    ("export.busy", "Another export is running."),
+    (
+        "export.running",
+        "Exporting to {file}: {count} rows written",
+    ),
+    ("export.done", "Exported {count} rows to {path}"),
     ("plan.bottleneck", "BOTTLENECK"),
     ("plan.onRelation", "on {relation}"),
     ("plan.selfCost", "Self Cost:"),
@@ -965,6 +975,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "messages.desktopOnly",
         "Database layer is only available in the desktop app.",
     ),
+    ("messages.canceled", "Canceled."),
     (
         "messages.noActiveConnection",
         "No active connection. Connect first.",

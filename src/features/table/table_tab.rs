@@ -3,7 +3,7 @@
 //! their own modules). Port of `TableTab.svelte` / `DataExplorer.svelte`.
 
 use crate::app::{AppView, TabBody, run_backend};
-use crate::core::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
+use crate::core::export::{FileFormat, rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::core::format::display_text;
 use crate::core::model::driver::Driver;
 use crate::core::model::query::Field;
@@ -64,6 +64,8 @@ pub struct TableTab {
     pub joins: Vec<JoinConfig>,
     /// Columns of each joined table, keyed by table name, read on load.
     pub joined_columns: HashMap<String, Vec<ColumnInfo>>,
+    /// The query behind the page on screen, which an export runs without one.
+    pub request: Option<PreviewRequest>,
     _filter_events: Subscription,
 }
 
@@ -127,6 +129,7 @@ impl TableTab {
             filter_outer: "AND".to_string(),
             joins: Vec::new(),
             joined_columns: HashMap::new(),
+            request: None,
             _filter_events: filter_events,
         }
     }
@@ -749,7 +752,16 @@ impl AppView {
                     }),
                     select_fields,
                     join_clause: join_clause.clone(),
-                    ..PreviewRequest::default()
+                    // `ctid` stands in for a missing key when editing; ordering
+                    // by it would sort the whole table for every page.
+                    tie_breakers: primary_key_names(&keys)
+                        .into_iter()
+                        .filter(|key| key != "ctid")
+                        .map(|key| match joins_active {
+                            true => format!("{table}.{key}"),
+                            false => key,
+                        })
+                        .collect(),
                 };
                 let preview = service::schema_preview(&backend, &target, &request).await;
                 let count = service::schema_count(
@@ -767,9 +779,17 @@ impl AppView {
                         snapshot::foreign_keys(&backend, &target, driver, &schema, &table).await
                     }
                 };
-                (preview, count, keys, main_columns, joined, references)
+                (
+                    preview,
+                    count,
+                    keys,
+                    main_columns,
+                    joined,
+                    references,
+                    request,
+                )
             },
-            move |this, (preview, count, keys, columns, joined, references), cx| {
+            move |this, (preview, count, keys, columns, joined, references, request), cx| {
                 let joins_active = !joined.is_empty();
                 let ok = preview["ok"].as_bool() == Some(true);
                 let total = count["total"].as_i64();
@@ -790,6 +810,7 @@ impl AppView {
                     view.total = total;
                     view.columns = columns_from_reply(&columns);
                     view.joined_columns = joined.into_iter().collect();
+                    view.request = ok.then_some(request);
                     if ok {
                         let fields = fields_from_reply(&preview);
                         let rows = rows_from_reply(&preview);
@@ -959,7 +980,52 @@ impl AppView {
         }
     }
 
+    /// Writes every row the tab's filter, sort and joins select. `false` where
+    /// there is no SQL to run, and the rows on screen are all there is to save.
+    fn export_whole_table(
+        &mut self,
+        tab_id: u64,
+        format: FileFormat,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(TabBody::Table(view)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            return false;
+        };
+        let Some(request) = view.request.clone().filter(|_| view.driver.is_sql()) else {
+            return false;
+        };
+        let (connection, table) = (view.connection_id.clone(), view.table.clone());
+        let target = connection.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::schema_export_sql(&backend, &target, &request).await },
+            move |this, reply, cx| match reply["sql"].as_str() {
+                Some(sql) => {
+                    this.export_all(connection, sql.to_string(), &table, format, cx);
+                }
+                None => {
+                    this.set_status(Self::reply_error(&reply));
+                    cx.notify();
+                }
+            },
+        );
+        true
+    }
+
     fn export_table(&mut self, tab_id: u64, csv: bool, cx: &mut Context<Self>) {
+        let format = match csv {
+            true => FileFormat::Csv,
+            false => FileFormat::Json,
+        };
+        if self.export_whole_table(tab_id, format, cx) {
+            return;
+        }
         let Some(TabBody::Table(view)) = self
             .tabs
             .iter()
@@ -986,6 +1052,9 @@ impl AppView {
     }
 
     fn export_table_xlsx(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if self.export_whole_table(tab_id, FileFormat::Xlsx, cx) {
+            return;
+        }
         let Some(TabBody::Table(view)) = self
             .tabs
             .iter()

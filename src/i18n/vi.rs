@@ -404,6 +404,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Đang hiện {count} dòng đầu. Xuất file và biểu đồ chỉ dùng phần đã tải.",
     ),
     ("result.loadMore", "Tải thêm"),
+    (
+        "result.orderedBy",
+        "Sắp theo {key} để các trang không chồng nhau.",
+    ),
     ("data.openReference", "Mở dòng được tham chiếu"),
     ("diagnose.dns", "Tra tên máy chủ"),
     ("diagnose.tcp", "Kết nối tới cổng"),
@@ -741,6 +745,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.exportCsv", "Xuất CSV"),
     ("result.exportJson", "Xuất JSON"),
     ("result.noRows", "Truy vấn không trả về dòng nào."),
+    ("export.busy", "Đang có một lần xuất file khác."),
+    ("export.running", "Đang xuất ra {file}: đã ghi {count} dòng"),
+    ("export.done", "Đã xuất {count} dòng ra {path}"),
     ("plan.bottleneck", "ĐIỂM NGHẼN"),
     ("plan.onRelation", "trên {relation}"),
     ("plan.selfCost", "Chi phí riêng:"),
@@ -983,6 +990,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "messages.desktopOnly",
         "Lớp cơ sở dữ liệu chỉ khả dụng trong ứng dụng desktop.",
     ),
+    ("messages.canceled", "Đã hủy."),
     (
         "messages.noActiveConnection",
         "Chưa có kết nối. Hãy kết nối trước.",

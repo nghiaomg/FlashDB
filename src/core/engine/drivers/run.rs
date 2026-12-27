@@ -1,13 +1,20 @@
 //! Running statements and scripts, in pages and in transactions.
 
-use super::duck::{duckdb_transaction, run_duckdb_all, run_duckdb_async, run_duckdb_statement};
-use super::mysql::{mysql_transaction, one_mysql_statement, run_mysql_all, run_mysql_locked};
-use super::postgres::{pg_transaction, run_pg, run_pg_all};
+use super::duck::{
+    duckdb_transaction, export_duckdb, run_duckdb_all, run_duckdb_async, run_duckdb_statement,
+};
+use super::mysql::{
+    export_mysql, mysql_transaction, one_mysql_statement, run_mysql_all, run_mysql_locked,
+};
+use super::postgres::{export_pg, pg_transaction, run_pg, run_pg_all};
 use super::{Conn, ConnKind, driver_error};
+use crate::core::export::RowWriter;
 use crate::core::model::driver::Driver;
 use crate::core::model::query::QueryOutput;
 use crate::core::security::read_only;
+use crate::core::sql::paging;
 use crate::core::sql::query_guard::{page_query, transaction_after};
+use crate::core::sql::quote::string_literal;
 use mysql_async::prelude::Queryable;
 use std::sync::atomic::Ordering;
 
@@ -28,6 +35,8 @@ pub struct StatementResult {
     pub statement: String,
     /// Whether the statement was cut at [`PAGE_ROWS`].
     pub more: bool,
+    /// The key columns the statement was ordered by to keep its pages apart.
+    pub ordered_by: Option<Vec<String>>,
 }
 
 impl Conn {
@@ -53,6 +62,7 @@ impl Conn {
                 output,
                 statement: sql.to_string(),
                 more: false,
+                ordered_by: None,
             }]);
         }
         let statements = crate::core::sql::split::split_sql_statements(self.driver(), sql);
@@ -72,7 +82,7 @@ impl Conn {
                 transaction_after(self.driver(), sql, self.in_transaction(), result.is_err());
             self.in_transaction.store(open, Ordering::Relaxed);
         }
-        Ok(result?
+        let mut results: Vec<StatementResult> = result?
             .into_iter()
             .zip(statements)
             .zip(pages)
@@ -85,9 +95,82 @@ impl Conn {
                     output,
                     statement,
                     more,
+                    ordered_by: None,
                 }
             })
-            .collect())
+            .collect();
+        for result in results.iter_mut().filter(|result| result.more) {
+            self.order_by_key(result).await;
+        }
+        Ok(results)
+    }
+
+    /// Reads the first page again in primary-key order, for a plain read of one
+    /// table that has more pages: without an order, the next ones could repeat
+    /// or skip rows. A result that cannot be ordered is left as it came.
+    async fn order_by_key(&self, result: &mut StatementResult) {
+        let driver = self.driver();
+        // Inside a transaction a refused statement would abort it.
+        if self.in_transaction() {
+            return;
+        }
+        let Some(source) = paging::plain_read(driver, &result.statement) else {
+            return;
+        };
+        let keys = self.key_of(&source).await;
+        let Some(ordered) = source.ordered_by(driver, &keys) else {
+            return;
+        };
+        if let Ok((output, more)) = self.run_page(&ordered, 0).await {
+            result.output = output;
+            result.more = more;
+            result.statement = ordered;
+            result.ordered_by = Some(keys);
+        }
+    }
+
+    /// The primary-key columns of the table `source` reads, if it has a key.
+    async fn key_of(&self, source: &paging::Source) -> Vec<String> {
+        let driver = self.driver();
+        let text = |value: &str| string_literal(driver, value);
+        let table = text(&paging::unquoted(
+            source.name.last().map(String::as_str).unwrap_or_default(),
+        ));
+        let schema = match source.name.as_slice() {
+            [schema, _] => text(&paging::unquoted(schema)),
+            _ => "NULL".to_string(),
+        };
+        let sql = match driver {
+            // The server reads the name as written: its case and search path.
+            Driver::Postgres => format!(
+                "SELECT a.attname AS name FROM pg_index i JOIN pg_attribute a \
+                 ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+                 WHERE i.indisprimary AND i.indrelid = to_regclass({}) \
+                 ORDER BY array_position(i.indkey::int2[], a.attnum)",
+                text(&source.name.join("."))
+            ),
+            Driver::MySql => format!(
+                "SELECT column_name AS name FROM information_schema.key_column_usage \
+                 WHERE constraint_name = 'PRIMARY' AND table_name = {table} \
+                 AND table_schema = COALESCE({schema}, DATABASE()) ORDER BY ordinal_position"
+            ),
+            Driver::DuckDb => format!(
+                "SELECT unnest(constraint_column_names) AS name FROM duckdb_constraints() \
+                 WHERE constraint_type = 'PRIMARY KEY' AND database_name = current_database() \
+                 AND lower(table_name) = lower({table}) \
+                 AND lower(schema_name) = lower(COALESCE({schema}, current_schema()))"
+            ),
+            Driver::MongoDb | Driver::Redis => return Vec::new(),
+        };
+        let Ok(output) = self.run_query(&sql).await else {
+            return Vec::new();
+        };
+        output
+            .rows
+            .iter()
+            .filter_map(|row| row.get("name").and_then(|name| name.as_str()))
+            .map(str::to_string)
+            .collect()
     }
 
     /// The page of `statement` that starts after `offset` rows, and whether
@@ -104,6 +187,76 @@ impl Conn {
         let more = output.rows.len() > PAGE_ROWS;
         output.rows.truncate(PAGE_ROWS);
         Ok((output, more))
+    }
+
+    /// Writes every row of one read to `writer`'s file and returns how many
+    /// there were.
+    pub async fn export_rows(&self, statement: &str, mut writer: RowWriter) -> Result<u64, String> {
+        let driver = self.driver();
+        if !driver.is_sql() {
+            return Err("Read-only runs need a SQL connection".to_string());
+        }
+        // It runs again, outside what was reviewed on screen: one read only.
+        let single = crate::core::sql::split::split_sql_statements(driver, statement).len() == 1;
+        if !single || !read_only::is_read_only(driver, statement) {
+            return Err(read_only::REFUSED.to_string());
+        }
+        let read_only = self.read_only;
+        match &self.inner {
+            ConnKind::Postgres(client) => {
+                let _turn = self.read_only_turn.lock().await;
+                if read_only {
+                    client
+                        .batch_execute("ROLLBACK; BEGIN READ ONLY")
+                        .await
+                        .map_err(driver_error)?;
+                }
+                let result = export_pg(client, statement, &mut writer).await;
+                if read_only {
+                    client
+                        .batch_execute("ROLLBACK")
+                        .await
+                        .map_err(driver_error)?;
+                }
+                result?;
+            }
+            ConnKind::MySql(client) => {
+                let mut guard = client.lock().await;
+                one_mysql_statement(&mut guard, statement).await?;
+                if read_only {
+                    guard
+                        .query_drop("START TRANSACTION READ ONLY")
+                        .await
+                        .map_err(driver_error)?;
+                }
+                let result = export_mysql(&mut guard, statement, &mut writer).await;
+                if read_only {
+                    guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
+                }
+                result?;
+            }
+            ConnKind::DuckDb(conn) => {
+                let (conn, statement) = (conn.clone(), statement.to_string());
+                return tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
+                    if read_only {
+                        guard
+                            .execute_batch("BEGIN TRANSACTION READ ONLY")
+                            .map_err(driver_error)?;
+                    }
+                    let result = export_duckdb(&guard, &statement, &mut writer);
+                    if read_only {
+                        guard.execute_batch("ROLLBACK").map_err(driver_error)?;
+                    }
+                    result?;
+                    writer.finish()
+                })
+                .await
+                .map_err(driver_error)?;
+            }
+            ConnKind::Mongo(_) | ConnKind::Redis(_) => {}
+        }
+        writer.finish()
     }
 
     async fn send_all(&self, statements: &[String]) -> Result<Vec<QueryOutput>, String> {

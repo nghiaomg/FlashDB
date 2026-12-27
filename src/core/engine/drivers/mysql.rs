@@ -2,6 +2,7 @@
 
 use super::{ConnKind, driver_error};
 use crate::core::engine::types::TlsSettings;
+use crate::core::export::RowWriter;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::query::{Field, QueryOutput};
 use mysql_async::prelude::Queryable;
@@ -110,15 +111,7 @@ pub(super) async fn run_mysql_all(
             .collect();
         let mut rows = Vec::new();
         while let Some(row) = result.next().await.map_err(driver_error)? {
-            let mut map = Map::new();
-            for (index, (name, column_type)) in columns.iter().enumerate() {
-                let value = match row.as_ref(index) {
-                    Some(value) => decode_mysql_value(value, *column_type),
-                    None => Value::Null,
-                };
-                map.insert(name.clone(), value);
-            }
-            rows.push(map);
+            rows.push(mysql_row(&row, &columns));
         }
         let affected = result.affected_rows();
         let fields = columns
@@ -136,6 +129,40 @@ pub(super) async fn run_mysql_all(
         });
     }
     Ok(outputs)
+}
+
+fn mysql_row(
+    row: &mysql_async::Row,
+    columns: &[(String, mysql_async::consts::ColumnType)],
+) -> Map<String, Value> {
+    let mut map = Map::new();
+    for (index, (name, column_type)) in columns.iter().enumerate() {
+        let value = match row.as_ref(index) {
+            Some(value) => decode_mysql_value(value, *column_type),
+            None => Value::Null,
+        };
+        map.insert(name.clone(), value);
+    }
+    map
+}
+
+/// Hands every row of one statement to `writer` as the server sends it.
+pub(super) async fn export_mysql(
+    conn: &mut mysql_async::Conn,
+    statement: &str,
+    writer: &mut RowWriter,
+) -> Result<(), String> {
+    let mut result = conn.query_iter(statement).await.map_err(driver_error)?;
+    let columns: Vec<(String, mysql_async::consts::ColumnType)> = result
+        .columns_ref()
+        .iter()
+        .map(|column| (column.name_str().to_string(), column.column_type()))
+        .collect();
+    writer.columns(columns.iter().map(|(name, _)| name.clone()).collect())?;
+    while let Some(row) = result.next().await.map_err(driver_error)? {
+        writer.row(&mysql_row(&row, &columns))?;
+    }
+    Ok(())
 }
 
 /// Resolve the primary transaction outcome without letting a secondary

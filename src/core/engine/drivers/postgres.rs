@@ -2,8 +2,10 @@
 
 use super::{ConnKind, driver_error};
 use crate::core::engine::types::TlsSettings;
+use crate::core::export::RowWriter;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::query::{Field, QueryOutput};
+use futures_util::StreamExt as _;
 use serde_json::{Map, Value};
 use std::time::Duration;
 use tokio_postgres::SimpleQueryMessage;
@@ -155,23 +157,7 @@ pub(super) async fn run_pg_all(
                             .collect();
                     }
                 }
-                SimpleQueryMessage::Row(row) => {
-                    let mut map = Map::new();
-                    for (index, column) in row.columns().iter().enumerate() {
-                        let value = match row.get(index) {
-                            Some(text) => {
-                                let oid = fields
-                                    .get(index)
-                                    .map(|field| field.data_type_id.max(0) as u32)
-                                    .unwrap_or(0);
-                                crate::core::pg_values::decode_pg_text(oid, text)
-                            }
-                            None => Value::Null,
-                        };
-                        map.insert(column.name().to_string(), value);
-                    }
-                    rows.push(map);
-                }
+                SimpleQueryMessage::Row(row) => rows.push(pg_row(&row, &fields)),
                 SimpleQueryMessage::CommandComplete(count) => affected = count,
                 _ => {}
             }
@@ -184,6 +170,56 @@ pub(super) async fn run_pg_all(
         });
     }
     Ok(outputs)
+}
+
+/// One row of the text protocol, each value read by its column's type.
+fn pg_row(row: &tokio_postgres::SimpleQueryRow, fields: &[Field]) -> Map<String, Value> {
+    let mut map = Map::new();
+    for (index, column) in row.columns().iter().enumerate() {
+        let value = match row.get(index) {
+            Some(text) => {
+                let oid = fields
+                    .get(index)
+                    .map(|field| field.data_type_id.max(0) as u32)
+                    .unwrap_or(0);
+                crate::core::pg_values::decode_pg_text(oid, text)
+            }
+            None => Value::Null,
+        };
+        map.insert(column.name().to_string(), value);
+    }
+    map
+}
+
+/// Hands every row of one statement to `writer` as the server sends it.
+pub(super) async fn export_pg(
+    client: &tokio_postgres::Client,
+    statement: &str,
+    writer: &mut RowWriter,
+) -> Result<(), String> {
+    let fields: Vec<Field> = client
+        .prepare(statement)
+        .await
+        .map_err(driver_error)?
+        .columns()
+        .iter()
+        .map(|column| Field {
+            name: column.name().to_string(),
+            data_type_id: column.type_().oid() as i32,
+        })
+        .collect();
+    writer.columns(fields.iter().map(|field| field.name.clone()).collect())?;
+    let messages = client
+        .simple_query_raw(statement)
+        .await
+        .map_err(driver_error)?;
+    let mut messages = std::pin::pin!(messages);
+    while let Some(message) = messages.next().await {
+        if let SimpleQueryMessage::Row(row) = message.map_err(driver_error)? {
+            writer.row(&pg_row(&row, &fields))?;
+        }
+    }
+    Ok(())
 }
 
 pub(super) async fn pg_transaction(

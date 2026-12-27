@@ -83,7 +83,7 @@ running.
 | | |
 | --- | --- |
 | **Query** | SQL editor with formatting and `EXPLAIN`, a result per statement, transaction controls, visual query builder, filter builder, history, snippets in folders |
-| **Data** | Paged grids, foreign keys you can follow, inline editing with a SQL preview, CSV / JSON / XLSX import and export, sensitive-data masking |
+| **Data** | Paged grids, foreign keys you can follow, inline editing with a SQL preview, CSV / JSON / XLSX import and export of whole tables and results, sensitive-data masking |
 | **Insight** | Charts, column profile, ER diagram, schema check, compare two schemas or row sets, server monitor |
 | **PostgreSQL** | Table and index forms, `ALTER TABLE`, grants, roles, `VACUUM` / `REINDEX`, impact analysis before a drop |
 | **MongoDB** | Documents, sampled schema, indexes (TTL, wildcard), validation rules, explain, aggregation builder |
@@ -145,6 +145,7 @@ src/
   ui/                  Data grid, cell view, value masking, shared widgets
   features/            One folder per feature, views and logic together
     connections/       Connection form, URL parsing, connection check
+    export/            Writing a whole result to a file in the background
     query/             Editor, history, snippets, builder, charts, plans
     table/             Browse, filter, edit, add and rename
     chat/              Chat mode
@@ -296,8 +297,10 @@ hand.
 
 ## Good to know
 
-- Long reads in the editor load 1000 rows at a time. Export and charts use the
-  loaded rows, and paging without `ORDER BY` can repeat or skip rows.
+- Long reads in the editor load 1000 rows at a time, and charts use the loaded
+  rows. Exporting reads the statement again and writes every row to the file.
+- A read of one table with a primary key is paged in key order. Other reads
+  without `ORDER BY` can repeat or skip rows from one page to the next.
 - Release builds carry no code-signing certificate, so Windows and macOS warn
   on the first start.
 - Some features of the earlier Tauri app are not ported yet, among them JSON

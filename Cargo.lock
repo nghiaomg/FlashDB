@@ -2777,6 +2777,7 @@ dependencies = [
  "dirs 6.0.0",
  "duckdb",
  "embed-resource",
+ "futures-util",
  "gpui-kit",
  "keyring",
  "lsp-types",

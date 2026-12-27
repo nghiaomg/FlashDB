@@ -103,6 +103,34 @@ pub struct PreviewRequest {
     pub where_clause: Option<String>,
     pub select_fields: Option<Vec<String>>,
     pub join_clause: Option<String>,
+    /// The primary key, ordered by after `order_by`.
+    pub tie_breakers: Vec<String>,
+}
+
+/// The statement behind a preview without its page: what exporting a table runs.
+pub async fn schema_export_sql(
+    backend: &Backend,
+    connection_id: &str,
+    request: &PreviewRequest,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    let sql = conn.preview_sql(
+        &request.schema,
+        &request.table,
+        request.order_by.as_deref(),
+        request.order_dir.as_deref().unwrap_or("ASC"),
+        request.where_clause.as_deref(),
+        request.select_fields.as_deref(),
+        request.join_clause.as_deref(),
+        &request.tie_breakers,
+    );
+    match sql {
+        Ok(sql) => json!({ "ok": true, "sql": sql }),
+        Err(error) => fail(error),
+    }
 }
 
 pub async fn schema_preview(
@@ -131,6 +159,7 @@ pub async fn schema_preview(
             request.where_clause.as_deref(),
             request.select_fields.as_deref(),
             request.join_clause.as_deref(),
+            &request.tie_breakers,
         )
         .await
     {

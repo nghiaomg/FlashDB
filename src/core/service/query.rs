@@ -44,6 +44,7 @@ pub async fn query_script(backend: &Backend, connection_id: &str, sql: &str) -> 
                     let mut value = ok_query(result.output, elapsed);
                     value["statement"] = json!(result.statement);
                     value["more"] = json!(result.more);
+                    value["orderedBy"] = json!(result.ordered_by);
                     value
                 })
                 .collect();
@@ -136,7 +137,7 @@ pub async fn query_dry_run(backend: &Backend, connection_id: &str, sql: &str) ->
 }
 
 /// A read-only session of its own for a stored profile.
-async fn open_read_only(config: &ConnectionConfig) -> Result<Conn, String> {
+pub(super) async fn open_read_only(config: &ConnectionConfig) -> Result<Conn, String> {
     let mut conn = Conn::open(config).await?;
     conn.make_read_only().await?;
     Ok(conn)
