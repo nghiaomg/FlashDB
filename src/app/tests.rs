@@ -469,7 +469,7 @@ async fn a_chat_script_after_passwords_is_never_offered(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 async fn settings_cover_the_window_and_save_the_model(cx: &mut TestAppContext) {
-    use super::settings::Section;
+    use crate::features::settings::page::Section;
     let app = TestApp::open(cx).await;
     for section in [
         Section::General,

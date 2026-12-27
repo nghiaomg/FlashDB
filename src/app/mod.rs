@@ -31,7 +31,6 @@ mod rename;
 mod schema_tools;
 mod server_monitor;
 mod session;
-mod settings;
 mod sidebar;
 mod snippets;
 mod table_tab;
@@ -45,6 +44,8 @@ use crate::core::service::{self, Backend};
 use crate::core::storage::prefs;
 use crate::core::storage::store::Store;
 use crate::core::storage::vault::SystemVault;
+use crate::features::settings::page;
+use crate::features::settings::page::Section;
 use crate::i18n::{self, Language};
 use crate::ui;
 use diagnostics::DiagnosticsTab;
@@ -59,7 +60,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use query_tab::QueryTab;
 use serde_json::Value;
-use settings::Section;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
@@ -174,7 +174,7 @@ pub struct Tab {
 pub struct AppView {
     pub mode: Mode,
     /// The settings page, while it covers the window.
-    pub settings: Option<settings::SettingsPage>,
+    pub settings: Option<page::SettingsPage>,
     pub chat: chat::ChatState,
     pub backend: Arc<Backend>,
     pub profiles: Vec<Profile>,
@@ -203,7 +203,7 @@ pub struct AppView {
     /// Snippet folders the user has collapsed.
     closed_folders: std::collections::HashSet<String>,
     /// Held while no input has focus, so that shortcuts still reach the window.
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 

@@ -2,3 +2,4 @@
 //! features need lives in `core` or `ui`.
 
 pub mod mongo;
+pub mod settings;
