@@ -4,9 +4,7 @@
 
 mod explorer;
 mod home;
-mod multi_env;
 mod palette;
-mod profile_dialog;
 mod session;
 mod sidebar;
 #[cfg(test)]

@@ -1,7 +1,7 @@
 //! Latency percentiles and the comparison of two runs. Port of
 //! `src/lib/queryBenchmark.ts`.
 
-use crate::domain::data_profile::percentile;
+use crate::features::analyze::data_profile::percentile;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Summary {

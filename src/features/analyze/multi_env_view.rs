@@ -6,7 +6,7 @@ use crate::app::{AppView, run_backend};
 use crate::core::security::read_only::is_read_only;
 use crate::core::service::{self, Backend};
 use crate::core::sql::split::split_sql_statements;
-use crate::domain::multi_env::{EnvResult, Verdict, compare};
+use crate::features::analyze::multi_env::{EnvResult, Verdict, compare};
 use crate::i18n;
 use crate::ui::grid::{fields_from_reply, rows_from_reply};
 use gpui_kit::component::button::{Button, ButtonVariants as _};

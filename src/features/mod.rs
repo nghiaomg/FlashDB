@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod admin;
+pub mod analyze;
 pub mod chat;
 pub mod connections;
 pub mod mongo;
