@@ -8,6 +8,7 @@ mod plan;
 mod postgres;
 mod run;
 mod schema;
+mod stop;
 
 #[cfg(test)]
 pub use plan::EXPLAIN_ONE;
@@ -17,6 +18,7 @@ pub use run::RUNS_ONCE;
 use self::duck::open_duckdb;
 use self::mysql::open_mysql;
 use self::postgres::{open_postgres, postgres_error};
+use self::stop::{Canceller, Turn};
 use crate::core::engine::mongo::{MongoSession, split_json_statements};
 use crate::core::engine::redis_driver::{RedisSession, split_redis_commands, tokenize};
 use crate::core::engine::ssh_tunnel::{self, SshTunnel};
@@ -43,7 +45,7 @@ pub(crate) fn driver_error<E: std::fmt::Display + 'static>(error: E) -> String {
 
 enum ConnKind {
     Postgres(tokio_postgres::Client),
-    MySql(AsyncMutex<mysql_async::Conn>),
+    MySql(Arc<AsyncMutex<mysql_async::Conn>>),
     DuckDb(Arc<StdMutex<duckdb::Connection>>),
     Mongo(MongoSession),
     Redis(RedisSession),
@@ -55,20 +57,22 @@ pub struct Conn {
     read_only: bool,
     /// Whether the script runs left a transaction open.
     in_transaction: AtomicBool,
-    /// Keeps the statements of a read-only PostgreSQL client, which every tab
-    /// shares, out of one another's transactions.
-    read_only_turn: AsyncMutex<()>,
-    _tunnel: Option<Arc<SshTunnel>>,
+    /// Keeps the statements of a PostgreSQL or MySQL session, which every tab
+    /// shares, out of one another's transactions and stops.
+    turn: Arc<AsyncMutex<()>>,
+    canceller: Canceller,
+    tunnel: Option<Arc<SshTunnel>>,
 }
 
 impl Conn {
-    fn new(inner: ConnKind, tunnel: Option<Arc<SshTunnel>>) -> Conn {
+    fn new(inner: ConnKind, canceller: Canceller, tunnel: Option<Arc<SshTunnel>>) -> Conn {
         Conn {
             inner,
             read_only: false,
             in_transaction: AtomicBool::new(false),
-            read_only_turn: AsyncMutex::new(()),
-            _tunnel: tunnel,
+            turn: Arc::new(AsyncMutex::new(())),
+            canceller,
+            tunnel,
         }
     }
 
@@ -107,14 +111,20 @@ impl Conn {
             config.port = forward.local_addr.port();
             tunnel = Some(Arc::new(forward));
         }
-        let inner = match config.driver {
+        let (inner, canceller) = match config.driver {
             Driver::Postgres => open_postgres(&config).await?,
             Driver::MySql => open_mysql(&config).await?,
             Driver::DuckDb => open_duckdb(&config)?,
-            Driver::MongoDb => ConnKind::Mongo(MongoSession::open(&config).await?),
-            Driver::Redis => ConnKind::Redis(RedisSession::open(&config).await?),
+            Driver::MongoDb => (
+                ConnKind::Mongo(MongoSession::open(&config).await?),
+                Canceller::None,
+            ),
+            Driver::Redis => (
+                ConnKind::Redis(RedisSession::open(&config).await?),
+                Canceller::None,
+            ),
         };
-        Ok(Conn::new(inner, tunnel))
+        Ok(Conn::new(inner, canceller, tunnel))
     }
 
     pub fn in_transaction(&self) -> bool {

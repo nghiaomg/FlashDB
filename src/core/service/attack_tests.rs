@@ -5,6 +5,7 @@ use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::profile::{Environment, Profile};
 use crate::core::security::read_only::REFUSED;
 use crate::core::security::secrets::Secrets;
+use std::time::{Duration, Instant};
 
 async fn connect(tag: &str, driver: Driver, env: Environment) -> Backend {
     let (variable, port, user, database) = match driver {
@@ -338,4 +339,99 @@ async fn other_accounts_do_not_reach_the_model() {
     }
     run(&backend, "DROP TABLE atk_billed").await;
     run(&backend, "DROP ROLE atk_billing_admin").await;
+}
+
+/// Stops `slow` once it runs, and checks that the server stopped too: the
+/// session is free at once, and the run is in the activity log.
+async fn a_stop_reaches_the_server(backend: &Backend, slow: &str, read_only: bool) {
+    let started = Instant::now();
+    let running = async {
+        match read_only {
+            true => read_only_cancellable(backend, "k", "a", slow).await,
+            false => run_cancellable(backend, "k", "a", slow, false).await,
+        }
+    };
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(query_cancel(backend, "k").await);
+    };
+    let (reply, ()) = tokio::join!(running, stop);
+    assert_eq!(reply["error"], "Query canceled", "{reply}");
+    let next = run(backend, "SELECT 1 AS n").await;
+    assert_eq!(next["rows"][0]["n"].to_string().trim_matches('"'), "1");
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "read only {read_only}: the server ran on for {:?}",
+        started.elapsed()
+    );
+    let log = prefs::activity(&backend.store);
+    assert!(
+        log.iter()
+            .any(|entry| entry.statement.contains(&slow[..20])),
+        "{slow} is not in the log"
+    );
+}
+
+/// A stopped script sends nothing after the statement that was stopped.
+async fn a_stopped_script_goes_no_further(backend: &Backend, slow: &str) {
+    run(backend, "DROP TABLE IF EXISTS atk_after").await;
+    run(backend, "CREATE TABLE atk_after (n int)").await;
+    let script = format!("{slow}; INSERT INTO atk_after VALUES (1)");
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(query_cancel(backend, "s").await);
+    };
+    let (reply, ()) = tokio::join!(script_cancellable(backend, "s", "a", &script), stop);
+    assert_eq!(reply["error"], "Query canceled", "{reply}");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(count(backend, "atk_after").await, "0");
+    run(backend, "DROP TABLE atk_after").await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+async fn a_stop_cancels_what_postgres_runs() {
+    let backend = connect("pg-stop", Driver::Postgres, Environment::Dev).await;
+    for read_only in [true, false] {
+        a_stop_reaches_the_server(&backend, "SELECT pg_sleep(6) AS stop_me", read_only).await;
+    }
+    a_stopped_script_goes_no_further(&backend, "SELECT pg_sleep(6)").await;
+    // A transaction the stopped script began is not forgotten.
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        query_cancel(&backend, "t").await;
+    };
+    let began = script_cancellable(&backend, "t", "a", "BEGIN; SELECT pg_sleep(6)");
+    tokio::join!(began, stop);
+    let reply = query_run(&backend, "a", "ROLLBACK").await;
+    assert_eq!(reply["inTransaction"], false, "{reply}");
+    // Nothing of it is left running on the server.
+    let left = run(
+        &backend,
+        "SELECT count(*) AS c FROM pg_stat_activity \
+         WHERE state = 'active' AND query LIKE '%stop_me%' AND pid <> pg_backend_pid()",
+    )
+    .await;
+    assert_eq!(left["rows"][0]["c"].to_string().trim_matches('"'), "0");
+}
+
+#[tokio::test]
+#[ignore = "needs MySQL: set FLASHDB_TEST_MYSQL"]
+async fn a_stop_cancels_what_mysql_runs() {
+    let backend = connect("my-stop", Driver::MySql, Environment::Dev).await;
+    for read_only in [true, false] {
+        a_stop_reaches_the_server(&backend, "SELECT SLEEP(6) AS stop_me", read_only).await;
+    }
+    a_stopped_script_goes_no_further(&backend, "SELECT SLEEP(6)").await;
+}
+
+#[tokio::test]
+async fn a_stop_interrupts_what_duckdb_runs() {
+    let backend = connect("duck-stop", Driver::DuckDb, Environment::Dev).await;
+    let slow =
+        "SELECT count(*) AS c FROM range(200000) a, range(200000) b WHERE a.range + b.range = 1";
+    for read_only in [true, false] {
+        a_stop_reaches_the_server(&backend, slow, read_only).await;
+    }
+    a_stopped_script_goes_no_further(&backend, slow).await;
 }

@@ -1,6 +1,6 @@
 //! Stopping a query that is running.
 
-use super::query::{query_explain, query_run, query_script, record_reply};
+use super::query::{query_explain, query_read_only, query_run, query_script, record_reply};
 use super::{Backend, fail};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
@@ -67,6 +67,21 @@ pub async fn run_cancellable(
     if !explain {
         record_reply(backend, connection_id, sql, start, &reply);
     }
+    reply
+}
+
+/// [`query_read_only`] that [`query_cancel`] can stop, for a script nobody
+/// has reviewed. It is noted in the activity log like any other run.
+pub async fn read_only_cancellable(
+    backend: &Backend,
+    key: &str,
+    connection_id: &str,
+    sql: &str,
+) -> Value {
+    let start = Instant::now();
+    let work = query_read_only(backend, connection_id, sql);
+    let reply = with_cancellation(backend, key, work).await;
+    record_reply(backend, connection_id, sql, start, &reply);
     reply
 }
 

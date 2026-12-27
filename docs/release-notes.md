@@ -41,6 +41,10 @@ result rows are not unless you turn on *AI sees results*.
   the server's account names are hidden in the rows the model sees. So are
   functions that run SQL handed to them as a string, such as `ts_stat` and
   `crosstab`, which could read password hashes.
+- **Stop only stopped the waiting.** The statement ran on, holding the session,
+  and on MariaDB and MySQL the next one could then fail. PostgreSQL, MariaDB,
+  MySQL and DuckDB are now told to cancel it. Scripts the AI ran by itself
+  could not be stopped at all and were missing from the activity log.
 - **MariaDB and MySQL errors did not reach the model**, so neither the chat nor
   *Explain and fix* could tell what was wrong with a statement.
 - **The app closed on accented text**, such as a chat question in Vietnamese,

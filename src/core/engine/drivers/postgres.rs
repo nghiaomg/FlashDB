@@ -1,5 +1,6 @@
 //! PostgreSQL: connecting, TLS, running and reading results.
 
+use super::stop::Canceller;
 use super::{ConnKind, driver_error};
 use crate::core::engine::types::TlsSettings;
 use crate::core::export::RowWriter;
@@ -51,7 +52,9 @@ fn native_tls_identity(tls: &TlsSettings) -> Result<native_tls::Identity, String
         .map_err(|_| "client certificate/key pair is invalid".to_string())
 }
 
-pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind, String> {
+pub(super) async fn open_postgres(
+    config: &ConnectionConfig,
+) -> Result<(ConnKind, Canceller), String> {
     let tls = TlsSettings::from_config(config);
     let mut pg = tokio_postgres::Config::new();
     pg.host(&config.host);
@@ -71,7 +74,7 @@ pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind,
     ));
 
     let policy = config.tls_policy();
-    let client = if policy != crate::core::model::driver::TlsPolicy::Disabled {
+    let (client, tls_used) = if policy != crate::core::model::driver::TlsPolicy::Disabled {
         pg.ssl_mode(tokio_postgres::config::SslMode::Require);
         let verification = policy.verification();
         let mut builder = native_tls::TlsConnector::builder();
@@ -89,11 +92,11 @@ pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind,
         }
         let connector = builder.build().map_err(driver_error)?;
         let connector = postgres_native_tls::MakeTlsConnector::new(connector);
-        let (client, connection) = pg.connect(connector).await.map_err(driver_error)?;
+        let (client, connection) = pg.connect(connector.clone()).await.map_err(driver_error)?;
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        client
+        (client, Some(connector))
     } else {
         pg.ssl_mode(tokio_postgres::config::SslMode::Disable);
         let (client, connection) = pg
@@ -103,7 +106,7 @@ pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind,
         tokio::spawn(async move {
             let _ = connection.await;
         });
-        client
+        (client, None)
     };
 
     let timeout = config.statement_timeout.unwrap_or(30000);
@@ -111,7 +114,8 @@ pub(super) async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind,
         .batch_execute(&format!("SET statement_timeout = {timeout}"))
         .await
         .map_err(driver_error)?;
-    Ok(ConnKind::Postgres(client))
+    let canceller = Canceller::Postgres(client.cancel_token(), tls_used);
+    Ok((ConnKind::Postgres(client), canceller))
 }
 
 pub(super) async fn run_pg(

@@ -461,7 +461,7 @@ impl AppView {
                 let mut reply = if approved {
                     service::run_cancellable(&backend, RUN_KEY, &connection_id, &sql, false).await
                 } else {
-                    service::query_read_only(&backend, &connection_id, &sql).await
+                    service::read_only_cancellable(&backend, RUN_KEY, &connection_id, &sql).await
                 };
                 if reply["ok"].as_bool() != Some(true) {
                     let refused = service::statement_error(&backend, &connection_id, &sql).await;

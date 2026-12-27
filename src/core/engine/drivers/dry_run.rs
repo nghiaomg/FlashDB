@@ -3,6 +3,7 @@
 use super::duck::run_duckdb;
 use super::mysql::{one_mysql_statement, run_mysql_locked};
 use super::postgres::run_pg;
+use super::stop::Stopped;
 use super::{Conn, ConnKind, driver_error};
 use crate::core::model::driver::Driver;
 use crate::core::model::query::QueryOutput;
@@ -167,7 +168,7 @@ impl Conn {
                 let before = match select {
                     Some(select) => {
                         one_mysql_statement(&mut guard, select).await?;
-                        Some(run_mysql_locked(&mut guard, select).await?)
+                        Some(run_mysql_locked(&mut guard, select, &Stopped::default()).await?)
                     }
                     None => None,
                 };
@@ -186,7 +187,7 @@ impl Conn {
                     .query_drop("START TRANSACTION")
                     .await
                     .map_err(driver_error)?;
-                let done = run_mysql_locked(&mut guard, statement).await;
+                let done = run_mysql_locked(&mut guard, statement, &Stopped::default()).await;
                 guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
                 Ok(DryRun::new(before, done?))
             }

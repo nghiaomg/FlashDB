@@ -1,5 +1,6 @@
 //! MySQL and MariaDB: connecting, TLS, running and reading results.
 
+use super::stop::{Canceller, Stopped};
 use super::{ConnKind, driver_error};
 use crate::core::engine::types::TlsSettings;
 use crate::core::export::RowWriter;
@@ -7,6 +8,7 @@ use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::query::{Field, QueryOutput};
 use mysql_async::prelude::Queryable;
 use serde_json::{Map, Value};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -41,7 +43,7 @@ fn mysql_ssl_opts(config: &ConnectionConfig) -> Result<Option<mysql_async::SslOp
     Ok(Some(opts))
 }
 
-pub(super) async fn open_mysql(config: &ConnectionConfig) -> Result<ConnKind, String> {
+pub(super) async fn open_mysql(config: &ConnectionConfig) -> Result<(ConnKind, Canceller), String> {
     let timeout = Duration::from_millis(config.connection_timeout_millis.unwrap_or(5000));
     let mut builder = mysql_async::OptsBuilder::default()
         .ip_or_hostname(config.host.clone())
@@ -65,11 +67,12 @@ pub(super) async fn open_mysql(config: &ConnectionConfig) -> Result<ConnKind, St
     {
         return Err("TLS requested but this build has no MySQL TLS support".to_string());
     }
-    let conn = tokio::time::timeout(timeout, mysql_async::Conn::new(opts))
+    let conn = tokio::time::timeout(timeout, mysql_async::Conn::new(opts.clone()))
         .await
         .map_err(|_| "connection timed out".to_string())?
         .map_err(driver_error)?;
-    Ok(ConnKind::MySql(AsyncMutex::new(conn)))
+    let canceller = Canceller::MySql(opts, conn.id());
+    Ok((ConnKind::MySql(Arc::new(AsyncMutex::new(conn))), canceller))
 }
 
 /// Refuses text MySQL reads as more than one statement: preparing it fails
@@ -88,18 +91,21 @@ pub(super) async fn one_mysql_statement(
 pub(super) async fn run_mysql_locked(
     conn: &mut mysql_async::Conn,
     sql: &str,
+    stopped: &Stopped,
 ) -> Result<QueryOutput, String> {
     let statements = crate::core::sql::split::split_sql_statements(Driver::MySql, sql);
-    let outputs = run_mysql_all(conn, &statements).await?;
+    let outputs = run_mysql_all(conn, &statements, stopped).await?;
     Ok(QueryOutput::last_row_output(outputs))
 }
 
 pub(super) async fn run_mysql_all(
     conn: &mut mysql_async::Conn,
     statements: &[String],
+    stopped: &Stopped,
 ) -> Result<Vec<QueryOutput>, String> {
     let mut outputs = Vec::new();
     for statement in statements {
+        stopped.check()?;
         let mut result = conn
             .query_iter(statement.as_str())
             .await
@@ -185,7 +191,7 @@ pub(super) async fn mysql_transaction(
     let mut counts = Vec::new();
     let mut primary_error = None;
     for statement in statements {
-        match run_mysql_locked(conn, statement).await {
+        match run_mysql_locked(conn, statement, &Stopped::default()).await {
             Ok(out) => counts.push(out.affected),
             Err(error) => {
                 primary_error = Some(error);

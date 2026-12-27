@@ -107,7 +107,8 @@ Chat is the default mode. Set it up under
   names. The suggestion is shown as a change, and nothing runs until you do.
 - *Auto-run reads* is off by default. When on, read-only scripts run without
   asking. SQL databases run them in a read-only transaction that they enforce;
-  for MongoDB and Redis the check rests on the app.
+  for MongoDB and Redis the check rests on the app. Stop cancels them on the
+  server (PostgreSQL, MySQL, DuckDB), and they are in the activity log.
 - Database accounts and passwords are not given to the model. Scripts that
   reach for credential catalogs, server files, other sessions or account
   statements are refused, known secrets are cut from everything sent, and

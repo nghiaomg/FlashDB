@@ -1,13 +1,12 @@
 //! Running statements and scripts, in pages and in transactions.
 
-use super::duck::{
-    duckdb_transaction, export_duckdb, run_duckdb_all, run_duckdb_async, run_duckdb_statement,
-};
+use super::duck::{duckdb_transaction, export_duckdb, run_duckdb_async, run_duckdb_statement};
 use super::mysql::{
     export_mysql, mysql_transaction, one_mysql_statement, run_mysql_all, run_mysql_locked,
 };
 use super::postgres::{export_pg, pg_transaction, run_pg, run_pg_all};
-use super::{Conn, ConnKind, driver_error};
+use super::stop::{on_duckdb, on_mysql};
+use super::{Conn, ConnKind, Turn, driver_error};
 use crate::core::export::RowWriter;
 use crate::core::model::driver::Driver;
 use crate::core::model::query::QueryOutput;
@@ -44,6 +43,7 @@ pub struct StatementResult {
 impl Conn {
     pub async fn run_query(&self, sql: &str) -> Result<QueryOutput, String> {
         self.guard(sql)?;
+        self.expect_transaction(sql);
         let result = self.send(sql).await;
         // A read-only connection leaves no transaction behind.
         if self.driver().is_sql() && !self.read_only {
@@ -52,6 +52,15 @@ impl Conn {
             self.in_transaction.store(open, Ordering::Relaxed);
         }
         result
+    }
+
+    /// A run that is stopped never says how it left the session: one that
+    /// begins a transaction is taken to have left it open.
+    fn expect_transaction(&self, sql: &str) {
+        if self.driver().is_sql() && !self.read_only {
+            let begins = transaction_after(self.driver(), sql, false, true);
+            self.in_transaction.fetch_or(begins, Ordering::Relaxed);
+        }
     }
 
     /// [`Conn::run_query`] that keeps the result of every statement and loads
@@ -88,6 +97,7 @@ impl Conn {
             .zip(&statements)
             .map(|(page, statement)| page.as_ref().unwrap_or(statement).clone())
             .collect();
+        self.expect_transaction(sql);
         let result = self.send_all(&sent).await;
         if !self.read_only {
             let open =
@@ -284,7 +294,8 @@ impl Conn {
         }
         match &self.inner {
             ConnKind::Postgres(client) => {
-                let _turn = self.read_only_turn.lock().await;
+                let mut turn = Turn::take(&self.turn).await;
+                turn.start(&self.canceller, &self.tunnel);
                 if read_only {
                     client
                         .batch_execute("ROLLBACK; BEGIN READ ONLY")
@@ -298,41 +309,55 @@ impl Conn {
                         .await
                         .map_err(driver_error)?;
                 }
+                turn.done();
                 result?;
             }
             ConnKind::MySql(client) => {
-                let mut guard = client.lock().await;
-                one_mysql_statement(&mut guard, statement).await?;
-                if read_only {
-                    guard
-                        .query_drop("START TRANSACTION READ ONLY")
-                        .await
-                        .map_err(driver_error)?;
-                }
-                let result = export_mysql(&mut guard, statement, &mut writer).await;
-                if read_only {
-                    guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
-                }
-                result?;
+                let turn = Turn::take(&self.turn).await;
+                let statement = statement.to_string();
+                return on_mysql(
+                    client,
+                    turn,
+                    &self.canceller,
+                    &self.tunnel,
+                    move |mut guard, stopped| async move {
+                        one_mysql_statement(&mut guard, &statement).await?;
+                        if read_only {
+                            guard
+                                .query_drop("START TRANSACTION READ ONLY")
+                                .await
+                                .map_err(driver_error)?;
+                        }
+                        let result = match stopped.check() {
+                            Ok(()) => export_mysql(&mut guard, &statement, &mut writer).await,
+                            Err(error) => Err(error),
+                        };
+                        if read_only {
+                            guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
+                        }
+                        result?;
+                        stopped.check()?;
+                        writer.finish()
+                    },
+                )
+                .await;
             }
             ConnKind::DuckDb(conn) => {
-                let (conn, statement) = (conn.clone(), statement.to_string());
-                return tokio::task::spawn_blocking(move || {
-                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
+                let statement = statement.to_string();
+                return on_duckdb(conn.clone(), &self.canceller, move |guard, run| {
                     if read_only {
                         guard
                             .execute_batch("BEGIN TRANSACTION READ ONLY")
                             .map_err(driver_error)?;
                     }
-                    let result = export_duckdb(&guard, &statement, &mut writer);
+                    let result = run.statement(|| export_duckdb(guard, &statement, &mut writer));
                     if read_only {
                         guard.execute_batch("ROLLBACK").map_err(driver_error)?;
                     }
                     result?;
                     writer.finish()
                 })
-                .await
-                .map_err(driver_error)?;
+                .await;
             }
             ConnKind::Mongo(_) | ConnKind::Redis(_) => {}
         }
@@ -344,19 +369,36 @@ impl Conn {
             return self.send_read_only(statements).await;
         }
         match &self.inner {
-            ConnKind::Postgres(client) => run_pg_all(client, statements).await,
+            ConnKind::Postgres(client) => {
+                let mut turn = Turn::take(&self.turn).await;
+                turn.start(&self.canceller, &self.tunnel);
+                let result = run_pg_all(client, statements).await;
+                turn.done();
+                result
+            }
             ConnKind::MySql(client) => {
-                let mut guard = client.lock().await;
-                run_mysql_all(&mut guard, statements).await
+                let turn = Turn::take(&self.turn).await;
+                let statements = statements.to_vec();
+                on_mysql(
+                    client,
+                    turn,
+                    &self.canceller,
+                    &self.tunnel,
+                    move |mut guard, stopped| async move {
+                        run_mysql_all(&mut guard, &statements, &stopped).await
+                    },
+                )
+                .await
             }
             ConnKind::DuckDb(conn) => {
-                let (conn, statements) = (conn.clone(), statements.to_vec());
-                tokio::task::spawn_blocking(move || {
-                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
-                    run_duckdb_all(&guard, &statements)
+                let statements = statements.to_vec();
+                on_duckdb(conn.clone(), &self.canceller, move |guard, run| {
+                    statements
+                        .iter()
+                        .map(|statement| run.statement(|| run_duckdb_statement(guard, statement)))
+                        .collect()
                 })
                 .await
-                .map_err(driver_error)?
             }
             ConnKind::Mongo(_) | ConnKind::Redis(_) => {
                 Err("Scripts need a SQL connection".to_string())
@@ -370,7 +412,8 @@ impl Conn {
     async fn send_read_only(&self, statements: &[String]) -> Result<Vec<QueryOutput>, String> {
         match &self.inner {
             ConnKind::Postgres(client) => {
-                let _turn = self.read_only_turn.lock().await;
+                let mut turn = Turn::take(&self.turn).await;
+                turn.start(&self.canceller, &self.tunnel);
                 let mut outputs = Vec::new();
                 for statement in statements {
                     // A run that was canceled may have left one open.
@@ -385,46 +428,56 @@ impl Conn {
                         .map_err(driver_error)?;
                     outputs.extend(result?);
                 }
+                turn.done();
                 Ok(outputs)
             }
             ConnKind::MySql(client) => {
-                let mut guard = client.lock().await;
-                let mut outputs = Vec::new();
-                for statement in statements {
-                    if self.read_only {
-                        guard
-                            .query_drop("SET SESSION TRANSACTION READ ONLY")
-                            .await
-                            .map_err(driver_error)?;
-                    }
-                    one_mysql_statement(&mut guard, statement).await?;
-                    guard
-                        .query_drop("START TRANSACTION READ ONLY")
-                        .await
-                        .map_err(driver_error)?;
-                    let result = run_mysql_all(&mut guard, std::slice::from_ref(statement)).await;
-                    guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
-                    outputs.extend(result?);
-                }
-                Ok(outputs)
+                let turn = Turn::take(&self.turn).await;
+                let (statements, read_only) = (statements.to_vec(), self.read_only);
+                on_mysql(
+                    client,
+                    turn,
+                    &self.canceller,
+                    &self.tunnel,
+                    move |mut guard, stopped| async move {
+                        let mut outputs = Vec::new();
+                        for statement in &statements {
+                            if read_only {
+                                guard
+                                    .query_drop("SET SESSION TRANSACTION READ ONLY")
+                                    .await
+                                    .map_err(driver_error)?;
+                            }
+                            one_mysql_statement(&mut guard, statement).await?;
+                            guard
+                                .query_drop("START TRANSACTION READ ONLY")
+                                .await
+                                .map_err(driver_error)?;
+                            let one = std::slice::from_ref(statement);
+                            let result = run_mysql_all(&mut guard, one, &stopped).await;
+                            guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
+                            outputs.extend(result?);
+                        }
+                        Ok(outputs)
+                    },
+                )
+                .await
             }
             ConnKind::DuckDb(conn) => {
-                let (conn, statements) = (conn.clone(), statements.to_vec());
-                tokio::task::spawn_blocking(move || {
-                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
+                let statements = statements.to_vec();
+                on_duckdb(conn.clone(), &self.canceller, move |guard, run| {
                     let mut outputs = Vec::new();
                     for statement in &statements {
                         guard
                             .execute_batch("BEGIN TRANSACTION READ ONLY")
                             .map_err(driver_error)?;
-                        let result = run_duckdb_statement(&guard, statement);
+                        let result = run.statement(|| run_duckdb_statement(guard, statement));
                         guard.execute_batch("ROLLBACK").map_err(driver_error)?;
                         outputs.push(result?);
                     }
                     Ok(outputs)
                 })
                 .await
-                .map_err(driver_error)?
             }
             ConnKind::Mongo(_) | ConnKind::Redis(_) => {
                 Err("Scripts need a SQL connection".to_string())
@@ -439,12 +492,30 @@ impl Conn {
             return Ok(QueryOutput::last_row_output(outputs));
         }
         match &self.inner {
-            ConnKind::Postgres(client) => run_pg(client, sql).await,
-            ConnKind::MySql(client) => {
-                let mut guard = client.lock().await;
-                run_mysql_locked(&mut guard, sql).await
+            ConnKind::Postgres(client) => {
+                let mut turn = Turn::take(&self.turn).await;
+                turn.start(&self.canceller, &self.tunnel);
+                let result = run_pg(client, sql).await;
+                turn.done();
+                result
             }
-            ConnKind::DuckDb(conn) => run_duckdb_async(conn.clone(), sql.to_string()).await,
+            ConnKind::MySql(client) => {
+                let turn = Turn::take(&self.turn).await;
+                let sql = sql.to_string();
+                on_mysql(
+                    client,
+                    turn,
+                    &self.canceller,
+                    &self.tunnel,
+                    move |mut guard, stopped| async move {
+                        run_mysql_locked(&mut guard, &sql, &stopped).await
+                    },
+                )
+                .await
+            }
+            ConnKind::DuckDb(conn) => {
+                run_duckdb_async(conn.clone(), &self.canceller, sql.to_string()).await
+            }
             ConnKind::Mongo(session) => session.run_query(sql).await,
             ConnKind::Redis(session) => session.run_query(sql).await,
         }
@@ -516,6 +587,8 @@ impl Conn {
             return Err(read_only::REFUSED.to_string());
         }
         self.require_no_transaction()?;
+        // Nothing of another tab's goes between the statements of the batch.
+        let _turn = Turn::take(&self.turn).await;
         match &self.inner {
             ConnKind::Postgres(client) => pg_transaction(client, statements).await,
             ConnKind::MySql(client) => {

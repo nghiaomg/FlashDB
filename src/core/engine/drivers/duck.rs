@@ -1,5 +1,6 @@
 //! DuckDB: opening the file and running on a blocking thread.
 
+use super::stop::{Canceller, on_duckdb};
 use super::{ConnKind, driver_error};
 use crate::core::export::RowWriter;
 use crate::core::model::driver::{ConnectionConfig, Driver};
@@ -7,7 +8,7 @@ use crate::core::model::query::{Field, QueryOutput};
 use serde_json::{Map, Value};
 use std::sync::{Arc, Mutex as StdMutex};
 
-pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String> {
+pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<(ConnKind, Canceller), String> {
     let connection = match crate::core::engine::duckdb::duckdb_target(&config.database)? {
         crate::core::engine::duckdb::DuckDbTarget::Memory => duckdb::Connection::open_in_memory(),
         crate::core::engine::duckdb::DuckDbTarget::File(path) => {
@@ -20,19 +21,27 @@ pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String>
         }
     }
     .map_err(driver_error)?;
-    Ok(ConnKind::DuckDb(Arc::new(StdMutex::new(connection))))
+    let canceller = Canceller::DuckDb(connection.interrupt_handle());
+    Ok((
+        ConnKind::DuckDb(Arc::new(StdMutex::new(connection))),
+        canceller,
+    ))
 }
 
 pub(super) async fn run_duckdb_async(
     connection: Arc<StdMutex<duckdb::Connection>>,
+    canceller: &Canceller,
     sql: String,
 ) -> Result<QueryOutput, String> {
-    tokio::task::spawn_blocking(move || {
-        let guard = connection.lock().map_err(|e| driver_error(e.to_string()))?;
-        run_duckdb(&guard, &sql)
+    on_duckdb(connection, canceller, move |conn, run| {
+        let statements = crate::core::sql::split::split_sql_statements(Driver::DuckDb, &sql);
+        let outputs = statements
+            .iter()
+            .map(|statement| run.statement(|| run_duckdb_statement(conn, statement)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(QueryOutput::last_row_output(outputs))
     })
     .await
-    .map_err(driver_error)?
 }
 
 pub(super) async fn duckdb_transaction(
