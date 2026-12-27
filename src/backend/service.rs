@@ -1,0 +1,574 @@
+//! The backend service: every operation the UI can request, as plain async
+//! functions. Each returns the same JSON reply shape the former Tauri IPC
+//! commands returned (`{ ok, … }`), so the UI logic that consumes those replies
+//! stays unchanged.
+
+use crate::backend::db::Driver;
+use crate::backend::db::{ConnectionConfig, QueryOutput};
+use crate::backend::drivers::Conn;
+use crate::backend::prefs;
+use crate::backend::store::Store;
+use crate::domain::activity;
+use crate::domain::secrets::Secrets;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+use tokio::sync::{Mutex, oneshot};
+
+/// Process-wide state: the persistent store plus one live session per profile.
+pub struct Backend {
+    pub store: Store,
+    conns: Mutex<HashMap<String, Arc<Conn>>>,
+    /// Cancel senders of the runs that can be stopped, by run key: (generation, sender).
+    cancellations: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
+    cancel_seq: AtomicU64,
+}
+
+impl Backend {
+    pub fn new(store: Store) -> Backend {
+        Backend {
+            store,
+            conns: Mutex::new(HashMap::new()),
+            cancellations: Mutex::default(),
+            cancel_seq: AtomicU64::new(0),
+        }
+    }
+}
+
+fn fail(error: impl Into<String>) -> Value {
+    json!({ "ok": false, "error": error.into() })
+}
+
+fn ok_query(out: QueryOutput, elapsed_ms: u128) -> Value {
+    let row_count = if out.fields.is_empty() {
+        out.affected
+    } else {
+        out.rows.len() as u64
+    };
+    json!({
+        "ok": true,
+        "rows": out.rows,
+        "fields": out.fields,
+        "rowCount": row_count,
+        "elapsedMs": elapsed_ms as u64,
+        "command": out.command
+    })
+}
+
+fn ok_rows(rows: Vec<serde_json::Map<String, Value>>) -> Value {
+    json!({ "ok": true, "rows": rows })
+}
+
+async fn active_connection(backend: &Backend, connection_id: &str) -> Result<Arc<Conn>, Value> {
+    backend
+        .conns
+        .lock()
+        .await
+        .get(connection_id)
+        .cloned()
+        .ok_or_else(|| fail("No active connection. Connect first."))
+}
+
+pub async fn connection_test(config: ConnectionConfig) -> Value {
+    match Conn::open(&config).await {
+        Ok(conn) => match conn.server_version().await {
+            Ok(version) => json!({ "ok": true, "serverVersion": version }),
+            Err(error) => fail(error),
+        },
+        Err(error) => fail(error),
+    }
+}
+
+fn stored_config(backend: &Backend, id: &str) -> Option<ConnectionConfig> {
+    let connections = backend.store.get("connections");
+    let item = connections
+        .as_array()?
+        .iter()
+        .find(|item| item["id"].as_str() == Some(id))?;
+    serde_json::from_value(item.clone()).ok()
+}
+
+/// Opens a session for a stored profile and makes it the active connection.
+pub async fn connection_connect(backend: &Backend, id: &str) -> Value {
+    let Some(config) = stored_config(backend, id) else {
+        return fail("Connection profile not found");
+    };
+
+    let conn = match Conn::open(&config).await {
+        Ok(conn) => conn,
+        Err(error) => return fail(error),
+    };
+    let version = match conn.server_version().await {
+        Ok(version) => version,
+        Err(error) => return fail(error),
+    };
+
+    {
+        let mut connections = backend.conns.lock().await;
+        let old = connections.insert(id.to_string(), Arc::new(conn));
+        drop(old);
+    }
+    if let Err(error) = backend.store.set("activeConnectionId", json!(id)) {
+        return fail(error);
+    }
+    json!({ "ok": true, "serverVersion": version })
+}
+
+pub async fn connection_disconnect(backend: &Backend, id: &str) -> bool {
+    let removed = backend.conns.lock().await.remove(id);
+    drop(removed);
+    if backend.store.get("activeConnectionId").as_str() == Some(id) {
+        return backend.store.set("activeConnectionId", Value::Null).is_ok();
+    }
+    true
+}
+
+async fn register_cancel(backend: &Backend, key: &str) -> (u64, oneshot::Receiver<()>) {
+    let (sender, receiver) = oneshot::channel();
+    let token = backend.cancel_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut pending = backend.cancellations.lock().await;
+    if let Some((_, previous)) = pending.insert(key.to_string(), (token, sender)) {
+        // A second run under the same key supersedes the first one.
+        let _ = previous.send(());
+    }
+    (token, receiver)
+}
+
+async fn clear_cancel(backend: &Backend, key: &str, token: u64) {
+    let mut pending = backend.cancellations.lock().await;
+    if pending.get(key).map(|(current, _)| *current) == Some(token) {
+        pending.remove(key);
+    }
+}
+
+/// Stops the run started under `key`. False when none is.
+pub async fn query_cancel(backend: &Backend, key: &str) -> bool {
+    let pending = backend.cancellations.lock().await.remove(key);
+    pending.is_some_and(|(_, sender)| sender.send(()).is_ok())
+}
+
+/// Runs `work` until it finishes or [`query_cancel`] is called for the connection.
+async fn with_cancellation(
+    backend: &Backend,
+    key: &str,
+    work: impl Future<Output = Value>,
+) -> Value {
+    let (token, cancel) = register_cancel(backend, key).await;
+    let reply = tokio::select! {
+        reply = work => reply,
+        _ = cancel => fail("Query canceled"),
+    };
+    clear_cancel(backend, key, token).await;
+    reply
+}
+
+pub async fn query_run(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    let start = Instant::now();
+    match conn.run_query(sql).await {
+        Ok(out) => ok_query(out, start.elapsed().as_millis()),
+        Err(error) => fail(error),
+    }
+}
+
+/// [`query_run`] for a script nobody has reviewed: the database refuses writes.
+pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let mut conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    if conn.driver() == Driver::Postgres {
+        let Some(config) = stored_config(backend, connection_id) else {
+            return fail("Connection profile not found");
+        };
+        conn = match Conn::open(&config).await {
+            Ok(own) => Arc::new(own),
+            Err(error) => return fail(error),
+        };
+    }
+    let start = Instant::now();
+    match conn.run_read_only(sql).await {
+        Ok(out) => ok_query(out, start.elapsed().as_millis()),
+        Err(error) => fail(error),
+    }
+}
+
+/// [`query_read_only`] on a connection opened for this call and dropped after
+/// it, for profiles the app need not be connected to.
+pub async fn query_once_read_only(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let Some(config) = stored_config(backend, connection_id) else {
+        return fail("Connection profile not found");
+    };
+    let conn = match Conn::open(&config).await {
+        Ok(conn) => conn,
+        Err(error) => return fail(error),
+    };
+    let start = Instant::now();
+    let reply = match conn.run_read_only(sql).await {
+        Ok(out) => ok_query(out, start.elapsed().as_millis()),
+        Err(error) => fail(error),
+    };
+    record_reply(backend, connection_id, sql, start, &reply);
+    reply
+}
+
+const MONGO_CHANGES: [&str; 11] = [
+    "insert",
+    "update",
+    "delete",
+    "findAndModify",
+    "create",
+    "drop",
+    "createIndexes",
+    "dropIndexes",
+    "collMod",
+    "dropDatabase",
+    "renameCollection",
+];
+
+/// A MongoDB command; `documents` holds the reply in Extended JSON.
+pub async fn mongo_command(
+    backend: &Backend,
+    connection_id: &str,
+    database: &str,
+    command: Value,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    let start = Instant::now();
+    // The command's name is its first key; only changes are worth a line.
+    let changes = command
+        .as_object()
+        .and_then(|map| map.keys().next())
+        .is_some_and(|name| MONGO_CHANGES.contains(&name.as_str()));
+    let text = changes.then(|| command.to_string());
+    let result = conn.mongo_command(database, command).await;
+    if let Some(text) = text {
+        let error = result.as_ref().err().map(String::as_str);
+        record(backend, connection_id, &text, start, None, error);
+    }
+    match result {
+        Ok(documents) => json!({ "ok": true, "documents": documents }),
+        Err(error) => fail(error),
+    }
+}
+
+pub async fn dump(
+    backend: &Backend,
+    connection_id: &str,
+    database: &str,
+) -> Result<Vec<Value>, String> {
+    match active_connection(backend, connection_id).await {
+        Ok(conn) => conn.dump(database).await,
+        Err(error) => Err(error["error"].as_str().unwrap_or_default().to_string()),
+    }
+}
+
+pub async fn restore_dump(
+    backend: &Backend,
+    connection_id: &str,
+    database: &str,
+    objects: &[Value],
+    overwrite: bool,
+) -> Result<(u64, u64), String> {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return Err(error["error"].as_str().unwrap_or_default().to_string()),
+    };
+    let start = Instant::now();
+    let result = conn.restore_dump(database, objects, overwrite).await;
+    record(
+        backend,
+        connection_id,
+        &format!("RESTORE backup of {} objects", objects.len()),
+        start,
+        result.as_ref().ok().map(|(written, _)| *written),
+        result.as_ref().err().map(String::as_str),
+    );
+    result
+}
+
+pub async fn query_explain(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.explain(sql).await {
+        Ok(plan) => json!({ "ok": true, "plan": plan }),
+        Err(error) => fail(error),
+    }
+}
+
+/// [`query_run`] or [`query_explain`] that [`query_cancel`] can stop. The key
+/// names one editor: other queries on the same connection are left alone.
+pub async fn run_cancellable(
+    backend: &Backend,
+    key: &str,
+    connection_id: &str,
+    sql: &str,
+    explain: bool,
+) -> Value {
+    let start = Instant::now();
+    let reply = with_cancellation(backend, key, async {
+        if explain {
+            query_explain(backend, connection_id, sql).await
+        } else {
+            query_run(backend, connection_id, sql).await
+        }
+    })
+    .await;
+    if !explain {
+        record_reply(backend, connection_id, sql, start, &reply);
+    }
+    reply
+}
+
+/// [`query_run`] for a statement a form wrote, which belongs in the log.
+pub async fn query_run_logged(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let start = Instant::now();
+    let reply = query_run(backend, connection_id, sql).await;
+    record_reply(backend, connection_id, sql, start, &reply);
+    reply
+}
+
+fn record_reply(backend: &Backend, id: &str, sql: &str, start: Instant, reply: &Value) {
+    let error =
+        (reply["ok"].as_bool() != Some(true)).then(|| reply["error"].as_str().unwrap_or_default());
+    let rows = reply["rowCount"].as_u64();
+    record(backend, id, sql, start, rows, error);
+}
+
+/// Adds one line to the activity log, with passwords masked.
+pub fn record(
+    backend: &Backend,
+    connection_id: &str,
+    statement: &str,
+    start: Instant,
+    rows: Option<u64>,
+    error: Option<&str>,
+) {
+    let profiles = prefs::connections(&backend.store);
+    let secrets = Secrets::collect(profiles.iter().map(|profile| &profile.config), "");
+    let connection = profiles
+        .iter()
+        .find(|profile| profile.config.id == connection_id)
+        .map(|profile| profile.config.name.clone())
+        .unwrap_or_default();
+    let statement = activity::sanitize(&secrets.redact(statement));
+    let error = error.map(|error| activity::sanitize_error(&secrets.redact(error), &statement));
+    prefs::push_activity(
+        &backend.store,
+        activity::Entry {
+            ts: chrono::Utc::now().timestamp_millis(),
+            connection,
+            statement,
+            duration_ms: start.elapsed().as_millis() as u64,
+            rows,
+            error,
+        },
+    );
+}
+
+pub async fn query_transaction(
+    backend: &Backend,
+    connection_id: &str,
+    statements: &[String],
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    let start = Instant::now();
+    let script = statements.join(";\n");
+    match conn.transaction(statements).await {
+        Ok(affected_counts) => {
+            let rows = affected_counts.iter().sum();
+            record(backend, connection_id, &script, start, Some(rows), None);
+            json!({ "ok": true, "affectedCounts": affected_counts })
+        }
+        Err(error) => {
+            record(backend, connection_id, &script, start, None, Some(&error));
+            fail(error)
+        }
+    }
+}
+
+pub async fn schema_schemas(backend: &Backend, connection_id: &str) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.schemas().await {
+        Ok(rows) => json!({ "ok": true, "rows": rows }),
+        Err(error) => fail(error),
+    }
+}
+
+pub async fn schema_tables(backend: &Backend, connection_id: &str, schema: &str) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.tables(schema).await {
+        Ok(rows) => ok_rows(rows),
+        Err(error) => fail(error),
+    }
+}
+
+pub async fn schema_columns(
+    backend: &Backend,
+    connection_id: &str,
+    schema: &str,
+    table: &str,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.columns(schema, table).await {
+        Ok(rows) => ok_rows(rows),
+        Err(error) => fail(error),
+    }
+}
+
+pub async fn schema_indexes(
+    backend: &Backend,
+    connection_id: &str,
+    schema: &str,
+    table: &str,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.indexes(schema, table).await {
+        Ok(rows) => ok_rows(rows),
+        Err(error) => fail(error),
+    }
+}
+
+pub async fn schema_primary_keys(
+    backend: &Backend,
+    connection_id: &str,
+    schema: &str,
+    table: &str,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.primary_keys(schema, table).await {
+        Ok(rows) => ok_rows(rows),
+        Err(error) => fail(error),
+    }
+}
+
+pub async fn schema_count(
+    backend: &Backend,
+    connection_id: &str,
+    schema: &str,
+    table: &str,
+    where_clause: Option<&str>,
+    join_clause: Option<&str>,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.count(schema, table, where_clause, join_clause).await {
+        Ok(total) => json!({ "ok": true, "total": total }),
+        Err(error) => fail(error),
+    }
+}
+
+/// Parameters of a data-grid preview (`SELECT … LIMIT … OFFSET …`).
+#[derive(Debug, Clone, Default)]
+pub struct PreviewRequest {
+    pub schema: String,
+    pub table: String,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub order_by: Option<String>,
+    pub order_dir: Option<String>,
+    pub where_clause: Option<String>,
+    pub select_fields: Option<Vec<String>>,
+    pub join_clause: Option<String>,
+}
+
+pub async fn schema_preview(
+    backend: &Backend,
+    connection_id: &str,
+    request: &PreviewRequest,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    let limit = request.limit.unwrap_or(50);
+    let offset = request.offset.unwrap_or(0);
+    let order_dir = request
+        .order_dir
+        .clone()
+        .unwrap_or_else(|| "ASC".to_string());
+    match conn
+        .preview(
+            &request.schema,
+            &request.table,
+            limit,
+            offset,
+            request.order_by.as_deref(),
+            &order_dir,
+            request.where_clause.as_deref(),
+            request.select_fields.as_deref(),
+            request.join_clause.as_deref(),
+        )
+        .await
+    {
+        Ok(out) => {
+            let row_count = out.rows.len() as u64;
+            json!({
+                "ok": true,
+                "rows": out.rows,
+                "fields": out.fields,
+                "rowCount": row_count
+            })
+        }
+        Err(error) => fail(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backend() -> Backend {
+        let path = std::env::temp_dir().join(format!("flashdb-cancel-{}.json", std::process::id()));
+        Backend::new(Store::open(path).expect("test store"))
+    }
+
+    #[tokio::test]
+    async fn cancel_stops_only_the_connection_it_names_and_only_once() {
+        let backend = backend();
+        assert!(!query_cancel(&backend, "a").await);
+
+        let slow = with_cancellation(&backend, "a", std::future::pending());
+        let cancel = async {
+            assert!(!query_cancel(&backend, "b").await);
+            assert!(query_cancel(&backend, "a").await);
+            assert!(!query_cancel(&backend, "a").await);
+        };
+        let (reply, ()) = tokio::join!(slow, cancel);
+        assert_eq!(reply, fail("Query canceled"));
+
+        let done = with_cancellation(&backend, "a", async { json!(1) }).await;
+        assert_eq!(done, json!(1));
+        assert!(backend.cancellations.lock().await.is_empty());
+    }
+}

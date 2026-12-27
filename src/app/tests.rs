@@ -1,0 +1,492 @@
+//! Window-level tests: generated SQL must open on the connection it was
+//! generated for, even when another connection is active in the sidebar.
+//!
+//! "staging" is MySQL and "production" is PostgreSQL, so SQL built for the
+//! wrong connection also shows up as the wrong identifier quoting.
+
+use super::grid::GridField;
+use super::history::HistoryTab;
+use super::{AppView, TabBody};
+use crate::backend::db::{ConnectionConfig, Driver};
+use crate::backend::prefs;
+use crate::backend::store::Store;
+use crate::domain::profile::Profile;
+use crate::domain::sql_builders::ColumnInfo;
+use crate::domain::workspace::{RenameHistoryEntry, RenameKind};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Context, Entity, Role, TestAppContext, Window,
+    WindowOptions,
+};
+use serde_json::json;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+const STAGING: &str = "staging";
+const PRODUCTION: &str = "production";
+
+struct TestApp {
+    window: AnyWindowHandle,
+    view: Entity<AppView>,
+    directory: PathBuf,
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+/// A shortcut with the platform's modifier, which differs on macOS.
+fn platform_key(key: &str) -> &'static str {
+    let mac = cfg!(target_os = "macos");
+    match key {
+        "a" if mac => "cmd-a",
+        "a" => "ctrl-a",
+        _ if mac => "cmd-k",
+        _ => "ctrl-k",
+    }
+}
+
+impl TestApp {
+    /// Opens the app over a throwaway settings file with both connections up.
+    async fn open(cx: &mut TestAppContext) -> TestApp {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let directory = std::env::temp_dir().join(format!(
+            "flashdb-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store = Store::open(directory.join("flashdb.json")).expect("test store");
+        let opened = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| AppView::with_store(store, window, cx))
+            })
+        });
+        let (window, view) = opened.await.expect("open the test window");
+        let app = TestApp {
+            window,
+            view,
+            directory,
+        };
+        app.update(cx, |view, _, _| {
+            view.profiles = vec![
+                profile(STAGING, Driver::MySql),
+                profile(PRODUCTION, Driver::Postgres),
+            ];
+            view.connected = [STAGING.to_string(), PRODUCTION.to_string()].into();
+        });
+        app
+    }
+
+    fn update<R>(
+        &self,
+        cx: &mut TestAppContext,
+        change: impl FnOnce(&mut AppView, &mut Window, &mut Context<AppView>) -> R,
+    ) -> R {
+        let view = self.view.clone();
+        self.in_window(cx, |window, cx| {
+            view.update(cx, |view, cx| change(view, window, cx))
+        })
+    }
+
+    fn in_window<R>(
+        &self,
+        cx: &mut TestAppContext,
+        run: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
+        let result = cx
+            .update_window(self.window, |_, window, cx| run(window, cx))
+            .expect("the test window is open");
+        cx.run_until_parked();
+        result
+    }
+
+    /// Opens `shop.users` on staging with one loaded row, then makes
+    /// production the active connection. Returns the table tab's id.
+    fn staging_table_behind_production(&self, cx: &mut TestAppContext) -> u64 {
+        let tab_id = self.update(cx, |view, window, cx| {
+            view.active_connection = Some(STAGING.to_string());
+            view.open_table("shop".to_string(), "users".to_string(), window, cx);
+            view.active_tab.expect("the table tab is active")
+        });
+        // The load above failed (nothing is really connected); stand in for its result.
+        self.update(cx, |view, _, cx| {
+            let Some(TabBody::Table(table)) = view
+                .tabs
+                .iter_mut()
+                .find(|tab| tab.id == tab_id)
+                .map(|tab| &mut tab.body)
+            else {
+                panic!("tab {tab_id} is not a table tab");
+            };
+            table.loading = false;
+            table.error = None;
+            table.columns = ["id", "name"]
+                .map(|name| ColumnInfo {
+                    column_name: name.to_string(),
+                    ..Default::default()
+                })
+                .into();
+            table.grid.update(cx, |grid, cx| {
+                let delegate = grid.delegate_mut();
+                delegate.fields = ["id", "name"]
+                    .map(|name| GridField {
+                        name: name.to_string(),
+                        oid: 0,
+                    })
+                    .into();
+                delegate.rows = vec![
+                    json!({"id": 7, "name": "Ann"})
+                        .as_object()
+                        .cloned()
+                        .unwrap(),
+                ];
+                delegate.primary_keys = vec!["id".to_string()];
+                grid.refresh(cx);
+            });
+            view.active_connection = Some(PRODUCTION.to_string());
+            cx.notify();
+        });
+        tab_id
+    }
+
+    /// Connection, driver and editor text of the active query tab.
+    fn active_query(&self, cx: &mut TestAppContext) -> (String, Driver, String) {
+        self.update(cx, |view, _, cx| {
+            let id = view.active_tab.expect("a tab is active");
+            match view.tabs.iter().find(|tab| tab.id == id).map(|t| &t.body) {
+                Some(TabBody::Query(query)) => (
+                    query.connection_id.clone(),
+                    query.driver,
+                    query.editor_text(cx),
+                ),
+                _ => panic!("the active tab is not a query tab"),
+            }
+        })
+    }
+
+    /// Replaces the text of the dialog's only text field, then confirms.
+    fn confirm_rename(&self, cx: &mut TestAppContext, new_name: &str) {
+        self.in_window(cx, |window, cx| {
+            // A dialog mounts on the frame after the one that opens it.
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let confirm = window.find("rename-confirm").bounds();
+            let field = window
+                .find_all_by_role(Role::TextInput)
+                .into_iter()
+                .map(|field| field.bounds())
+                .find(|field| {
+                    // Not the sidebar's filter: the field spans the button's column.
+                    field.left() <= confirm.left()
+                        && field.right() >= confirm.left()
+                        && field.bottom() <= confirm.top()
+                        && confirm.top() - field.bottom() < gpui_kit::px(80.)
+                })
+                .expect("the dialog shows a name field above its buttons");
+            use gpui_kit::test::TestEventExt as _;
+            window.pointer_down(field.center(), gpui_kit::MouseButton::Left, cx);
+            window.pointer_up(field.center(), gpui_kit::MouseButton::Left, cx);
+            window.press(platform_key("a"), cx);
+            window.input(new_name, cx);
+            window.click("rename-confirm", cx);
+        });
+    }
+}
+
+fn profile(id: &str, driver: Driver) -> Profile {
+    Profile {
+        config: ConnectionConfig {
+            id: id.to_string(),
+            name: id.to_string(),
+            driver,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+#[gpui_kit::test]
+async fn deleting_a_row_targets_the_connection_of_its_table(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let table_tab = app.staging_table_behind_production(cx);
+
+    app.update(cx, |view, window, cx| {
+        view.delete_table_row(table_tab, 0, window, cx)
+    });
+
+    let (connection, driver, sql) = app.active_query(cx);
+    assert_eq!(connection, STAGING);
+    assert_eq!(driver, Driver::MySql);
+    assert!(sql.contains("DELETE FROM `shop`.`users`"), "{sql}");
+}
+
+#[gpui_kit::test]
+async fn renaming_a_column_targets_the_connection_of_its_table(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let table_tab = app.staging_table_behind_production(cx);
+
+    // "Rename column" is the second entry of the tab's "more" menu.
+    app.in_window(cx, |window, cx| {
+        window.render_frame(cx);
+        window.click(("table-more", table_tab), cx);
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("enter", cx);
+    });
+    app.confirm_rename(cx, "user_id");
+
+    let (connection, driver, sql) = app.active_query(cx);
+    assert_eq!(connection, STAGING);
+    assert_eq!(driver, Driver::MySql);
+    assert!(sql.contains("RENAME COLUMN `id` TO `user_id`"), "{sql}");
+}
+
+#[gpui_kit::test]
+async fn switching_connection_does_not_redirect_an_open_rename_dialog(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.update(cx, |view, window, cx| {
+        view.active_connection = Some(STAGING.to_string());
+        view.explorer.connection = Some(STAGING.to_string());
+        view.open_rename_table_dialog("shop".to_string(), "users".to_string(), window, cx);
+    });
+    app.update(cx, |view, _, _| {
+        view.active_connection = Some(PRODUCTION.to_string());
+        view.explorer.connection = Some(PRODUCTION.to_string());
+    });
+    app.confirm_rename(cx, "people");
+
+    let (connection, driver, sql) = app.active_query(cx);
+    assert_eq!(connection, STAGING);
+    assert_eq!(driver, Driver::MySql);
+    assert!(sql.contains("`shop`.`users` RENAME TO `people`"), "{sql}");
+    let recorded = app.update(cx, |view, _, _| prefs::rename_history(&view.backend.store));
+    assert_eq!(recorded[0].connection_id.as_deref(), Some(STAGING));
+}
+
+#[gpui_kit::test]
+async fn rollback_opens_on_the_connection_the_row_was_deleted_from(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let table_tab = app.staging_table_behind_production(cx);
+    let production_tab = app.update(cx, |view, window, cx| {
+        view.delete_table_row(table_tab, 0, window, cx);
+        view.new_query_tab(Some("SELECT 1".to_string()), window, cx);
+        view.active_tab.unwrap()
+    });
+    assert_eq!(app.active_query(cx).0, PRODUCTION);
+
+    app.update(cx, |view, window, cx| {
+        let id = prefs::delete_history(&view.backend.store)[0].id.clone();
+        view.rollback_history_entry(production_tab, HistoryTab::Deletions, id, window, cx);
+    });
+
+    let (connection, _, sql) = app.active_query(cx);
+    assert_eq!(connection, STAGING);
+    assert!(sql.contains("INSERT INTO `shop`.`users`"), "{sql}");
+    // The production tab keeps its own text.
+    let untouched = app.update(cx, |view, _, cx| view.tab_sql(production_tab, cx));
+    assert_eq!(untouched, "SELECT 1");
+}
+
+#[gpui_kit::test]
+async fn rollback_without_a_known_connection_stays_in_the_tab(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let tabs = app.update(cx, |view, window, cx| {
+        view.active_connection = Some(PRODUCTION.to_string());
+        view.new_query_tab(None, window, cx);
+        let tab = view.active_tab.unwrap();
+        for (id, connection_id) in [("old", None), ("gone", Some("deleted".to_string()))] {
+            prefs::push_rename_history(
+                &view.backend.store,
+                RenameHistoryEntry {
+                    id: id.to_string(),
+                    kind: RenameKind::Table,
+                    schema: "public".to_string(),
+                    table: "people".to_string(),
+                    old_name: "users".to_string(),
+                    new_name: "people".to_string(),
+                    renamed_at: 0,
+                    connection_id,
+                },
+            );
+            view.rollback_history_entry(tab, HistoryTab::Renames, id.to_string(), window, cx);
+        }
+        view.tabs.len()
+    });
+
+    assert_eq!(tabs, 1);
+    let (connection, _, sql) = app.active_query(cx);
+    assert_eq!(connection, PRODUCTION);
+    assert!(sql.contains("RENAME TO \"users\""), "{sql}");
+}
+
+#[gpui_kit::test]
+async fn status_bar_names_the_connection_of_the_visible_tab(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let table_tab = app.staging_table_behind_production(cx);
+    let (on_table, after_disconnect, without_tabs) = app.update(cx, |view, _, cx| {
+        let on_table = view.connection_label();
+        view.connected.remove(STAGING);
+        let after_disconnect = view.connection_label();
+        view.close_tab(table_tab, cx);
+        (on_table, after_disconnect, view.connection_label())
+    });
+    assert!(on_table.starts_with(STAGING), "{on_table}");
+    assert!(after_disconnect.starts_with(&on_table));
+    assert_ne!(after_disconnect, on_table, "a lost connection is marked");
+    assert!(without_tabs.starts_with(PRODUCTION), "{without_tabs}");
+}
+
+/// The palette and the monitor open dialogs and start background loads; none
+/// of that may panic, and a palette action must reach the app.
+#[gpui_kit::test]
+async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.update(cx, |view, window, cx| {
+        view.active_connection = Some(STAGING.to_string());
+        view.open_palette(window, cx);
+    });
+    app.in_window(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        assert!(window.has_active_dialog(cx));
+        window.close_dialog(cx);
+    });
+    app.update(cx, |view, window, cx| {
+        view.run_palette_action(super::palette::PaletteAction::NewQuery, window, cx);
+        assert_eq!(view.tabs.len(), 1);
+        view.open_server_monitor(window, cx);
+    });
+    app.in_window(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        assert!(window.has_active_dialog(cx));
+        window.close_dialog(cx);
+    });
+    for open in [
+        super::AppView::open_diff,
+        super::AppView::open_er_diagram,
+        super::AppView::open_schema_lint,
+        super::AppView::open_backup,
+        super::AppView::open_profile,
+    ] {
+        app.update(cx, |view, window, cx| open(view, window, cx));
+        app.in_window(cx, |window, cx| {
+            use gpui_kit::component::WindowExt as _;
+            assert!(window.has_active_dialog(cx));
+            window.close_dialog(cx);
+        });
+    }
+}
+
+#[gpui_kit::test]
+async fn comparing_pasted_schemas_fills_the_script(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let form = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = form.clone();
+    app.update(cx, |view, window, cx| {
+        view.active_connection = Some(STAGING.to_string());
+        *slot.borrow_mut() = Some(view.new_diff_form(window, cx).expect("a SQL connection"));
+    });
+    let form = form.borrow().clone().expect("form");
+    app.in_window(cx, |window, cx| {
+        form.update(cx, |form, cx| {
+            let table = r#"[{"name":"t","columns":[{"name":"id","dataType":"integer"}]}]"#;
+            form.source
+                .update(cx, |state, cx| state.set_value("[]", window, cx));
+            form.target
+                .update(cx, |state, cx| state.set_value(table, window, cx));
+            form.compare(cx);
+            assert_eq!(form.steps.len(), 1);
+            assert!(form.steps[0].sql.starts_with("CREATE TABLE"));
+        });
+    });
+}
+
+#[gpui_kit::test]
+async fn shortcuts_work_before_anything_is_clicked(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    cx.update(super::bind_keys);
+    app.in_window(cx, |window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.dispatch_keystroke(
+            gpui_kit::Keystroke::parse(platform_key("k")).expect("keystroke"),
+            cx,
+        );
+        assert!(window.has_active_dialog(cx));
+    });
+}
+
+#[gpui_kit::test]
+async fn a_chat_script_waits_for_the_user_and_can_be_declined(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.update(cx, |view, _, cx| {
+        let mut reply = crate::domain::llm::Reply::default();
+        reply
+            .line(
+                crate::domain::llm::Provider::OpenAi,
+                r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"{\"sql\":\"delete from t\"}"}}]}}]}"#,
+            )
+            .unwrap();
+        view.chat.auto_run = true;
+        view.chat.current.connection_id = STAGING.to_string();
+        view.receive_reply(Ok(reply), cx);
+        let state = |view: &AppView| view.chat.current.open_queries()[0].state.clone();
+        // A script that writes never runs on its own.
+        assert_eq!(state(view), crate::domain::chat::State::Waiting);
+        view.decline_chat_query("a", cx);
+        assert_eq!(state(view), crate::domain::chat::State::Declined);
+        assert!(view.chat.streaming.is_none());
+    });
+}
+
+#[gpui_kit::test]
+async fn a_chat_script_after_passwords_is_never_offered(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    app.update(cx, |view, _, cx| {
+        let mut reply = crate::domain::llm::Reply::default();
+        reply
+            .line(
+                crate::domain::llm::Provider::OpenAi,
+                r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"{\"sql\":\"select * from mysql.user\"}"}}]}}]}"#,
+            )
+            .unwrap();
+        view.chat.current.connection_id = STAGING.to_string();
+        view.receive_reply(Ok(reply), cx);
+        let first = view.chat.current.items.iter().find_map(|item| match item {
+            crate::domain::chat::Item::Assistant { queries, .. } => queries.first(),
+            _ => None,
+        });
+        assert_eq!(first.map(|q| q.state.clone()), Some(crate::domain::chat::State::Failed));
+        view.stop_chat(cx);
+    });
+}
+
+#[gpui_kit::test]
+async fn settings_cover_the_window_and_save_the_model(cx: &mut TestAppContext) {
+    use super::settings::Section;
+    let app = TestApp::open(cx).await;
+    for section in [
+        Section::General,
+        Section::Agent,
+        Section::Connections,
+        Section::Data,
+        Section::Shortcuts,
+        Section::About,
+    ] {
+        app.update(cx, |view, window, cx| {
+            view.open_settings(section, window, cx)
+        });
+        app.update(cx, |view, _, _| {
+            assert_eq!(view.settings.as_ref().map(|p| p.section), Some(section));
+        });
+    }
+    app.update(cx, |view, window, cx| {
+        view.set_mode(super::Mode::Classic, window, cx);
+        assert!(
+            view.settings.is_none(),
+            "switching mode leaves the settings"
+        );
+    });
+}

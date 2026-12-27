@@ -1,0 +1,351 @@
+//! What the classic view shows while no tab is open: the tools, tables and
+//! recent queries of the active connection, or the saved connections.
+
+use super::{AppView, parse_hex_color, ui};
+use crate::backend::db::Driver;
+use crate::backend::prefs;
+use crate::domain::dialect::driver_label;
+use crate::i18n;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+/// How many tables and queries the page lists.
+const LISTED: usize = 10;
+
+#[derive(Clone, Copy)]
+enum Tool {
+    Monitor,
+    Health,
+    NewTable,
+    Builder,
+    Diagram,
+    Compare,
+    Lint,
+    Backup,
+    Profile,
+}
+
+impl Tool {
+    fn face(self) -> (&'static str, &'static str, IconName) {
+        match self {
+            Tool::Monitor => ("home-monitor", "monitor.title", IconName::Activity),
+            Tool::Health => ("home-health", "admin.health", IconName::HeartPulse),
+            Tool::Builder => ("home-builder", "builder.title", IconName::Blocks),
+            Tool::NewTable => ("home-new-table", "admin.newTable", IconName::Table2),
+            Tool::Diagram => ("home-diagram", "er.title", IconName::Network),
+            Tool::Compare => ("home-compare", "diff.title", IconName::Replace),
+            Tool::Lint => ("home-lint", "lint.title", IconName::ShieldCheck),
+            Tool::Backup => ("home-backup", "backup.title", IconName::HardDrive),
+            Tool::Profile => ("home-profile", "profile.title", IconName::Cpu),
+        }
+    }
+}
+
+impl AppView {
+    pub(super) fn render_home(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self
+            .active_connection
+            .as_ref()
+            .and_then(|id| self.profile(id))
+            .cloned();
+        let page = v_flex().w_full().max_w(px(1040.)).mx_auto().p_8().gap_6();
+        let page = match active {
+            Some(profile) => {
+                let id = profile.config.id.clone();
+                let driver = profile.config.driver;
+                let mut subtitle = driver_label(driver).to_string();
+                if !profile.config.host.is_empty() {
+                    subtitle.push_str(&format!(" · {}", profile.config.host));
+                }
+                if !profile.config.database.is_empty() {
+                    subtitle.push_str(&format!(" · {}", profile.config.database));
+                }
+                let new_query = Button::new("empty-action")
+                    .primary()
+                    .icon(ui::icon(IconName::SquareTerminal))
+                    .label(i18n::t("tabs.newQuery"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_query_tab(None, window, cx)),
+                    );
+                page.child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .gap_4()
+                        .child(heading(profile.config.name.clone(), subtitle, cx))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                // MongoDB and Redis have no grid of tools.
+                                .children((!driver.is_sql()).then(|| {
+                                    Button::new("home-backup")
+                                        .outline()
+                                        .icon(ui::icon(IconName::HardDrive))
+                                        .label(i18n::t("backup.title"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_backup(window, cx)
+                                        }))
+                                }))
+                                .child(new_query),
+                        ),
+                )
+                .children(self.render_tools(driver, cx))
+                // Two columns of one width and one height.
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(2)
+                        .gap_3()
+                        .child(self.render_home_tables(&id, cx))
+                        .child(self.render_recent_queries(&id, cx)),
+                )
+            }
+            None => page
+                .child(heading(
+                    i18n::t("empty.noConnectionTitle"),
+                    i18n::t("empty.noConnectionDescription"),
+                    cx,
+                ))
+                .child(self.render_home_connections(cx)),
+        };
+        div().id("home").size_full().overflow_y_scroll().child(page)
+    }
+
+    /// The tools of a connection in three columns. Every driver that has any
+    /// has a multiple of three, so no line is left ragged.
+    fn render_tools(&self, driver: Driver, cx: &mut Context<Self>) -> Option<Div> {
+        let mut tools = Vec::new();
+        if driver == Driver::Postgres {
+            tools.extend([Tool::Monitor, Tool::Health, Tool::NewTable]);
+        }
+        if driver.is_sql() {
+            tools.extend([
+                Tool::Builder,
+                Tool::Diagram,
+                Tool::Compare,
+                Tool::Lint,
+                Tool::Backup,
+                Tool::Profile,
+            ]);
+        }
+        if tools.is_empty() {
+            return None;
+        }
+        let grid = div().grid().grid_cols(3).gap_3();
+        Some(grid.children(tools.into_iter().map(|tool| {
+            let (id, label, icon) = tool.face();
+            tile(id, cx)
+                .min_w_0()
+                .child(badge(icon, cx))
+                .child(div().min_w_0().child(i18n::t(label)))
+                .on_click(cx.listener(move |this, _, window, cx| match tool {
+                    Tool::Monitor => this.open_server_monitor(window, cx),
+                    Tool::Health => this.open_table_health(cx),
+                    Tool::Builder => this.open_query_builder(window, cx),
+                    Tool::NewTable => this.open_table_designer(window, cx),
+                    Tool::Diagram => this.open_er_diagram(window, cx),
+                    Tool::Compare => this.open_diff(window, cx),
+                    Tool::Lint => this.open_schema_lint(window, cx),
+                    Tool::Backup => this.open_backup(window, cx),
+                    Tool::Profile => this.open_profile(window, cx),
+                }))
+        })))
+    }
+
+    fn render_home_tables(&self, connection_id: &str, cx: &mut Context<Self>) -> Div {
+        let locations = self
+            .schemas
+            .get(connection_id)
+            .map(|cache| cache.borrow().locations.clone())
+            .unwrap_or_default();
+        let title = format!("{} ({})", i18n::t("classic.tables"), locations.len());
+        let mut panel = panel(title, IconName::Table2, cx);
+        if locations.is_empty() {
+            panel = panel.child(empty_line(i18n::t("classic.noTables"), cx));
+        }
+        panel.children(locations.into_iter().take(LISTED).enumerate().map(
+            |(index, (schema, table))| {
+                line(("home-table", index), cx)
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{schema} /")),
+                    )
+                    .child(div().min_w_0().text_ellipsis().child(table.clone()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_table(schema.clone(), table.clone(), window, cx)
+                    }))
+            },
+        ))
+    }
+
+    fn render_recent_queries(&self, connection_id: &str, cx: &mut Context<Self>) -> Div {
+        let recent: Vec<String> = prefs::query_history(&self.backend.store)
+            .into_iter()
+            .filter(|entry| entry.connection_id == connection_id)
+            .take(LISTED)
+            .map(|entry| entry.sql)
+            .collect();
+        let mut panel = panel(i18n::t("classic.recent"), IconName::Clock, cx);
+        if recent.is_empty() {
+            panel = panel.child(empty_line(i18n::t("classic.noRecent"), cx));
+        }
+        let id = connection_id.to_string();
+        panel.children(recent.into_iter().enumerate().map(|(index, sql)| {
+            // The starter comment says nothing about the query.
+            let summary = sql
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("--"))
+                .flat_map(str::split_whitespace)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let id = id.clone();
+            line(("home-query", index), cx)
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .font_family(ui::MONO)
+                        .text_xs()
+                        .child(summary),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.new_query_tab_on(id.clone(), Some(sql.clone()), window, cx)
+                }))
+        }))
+    }
+
+    fn render_home_connections(&self, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .flex_wrap()
+            .gap_3()
+            .children(self.profiles.iter().enumerate().map(|(index, profile)| {
+                let id = profile.config.id.clone();
+                let accent = rgb(parse_hex_color(&profile.accent()));
+                tile(("home-connection", index), cx)
+                    .w(px(316.))
+                    .child(
+                        div()
+                            .size(px(10.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(accent),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(div().child(profile.config.name.clone()))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!(
+                                        "{} · {}",
+                                        driver_label(profile.config.driver),
+                                        profile.env_name()
+                                    )),
+                            ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.connect(id.clone(), cx)))
+            }))
+            .child(
+                Button::new("empty-action")
+                    .primary()
+                    .icon(ui::icon(IconName::Plus))
+                    .label(i18n::t("chat.addConnection"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_connection_dialog(None, window, cx)
+                    })),
+            )
+            .when(self.profiles.is_empty(), |row| row.justify_center())
+    }
+}
+
+fn heading(title: String, subtitle: String, cx: &App) -> Div {
+    v_flex()
+        .gap_1()
+        .child(
+            div()
+                .text_xl()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(subtitle),
+        )
+}
+
+/// A large thing to click.
+fn tile(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let hover = cx.theme().muted;
+    h_flex()
+        .id(id)
+        .gap_3()
+        .p_3()
+        .items_center()
+        .rounded_lg()
+        .border_1()
+        .border_color(cx.theme().border)
+        .cursor_pointer()
+        .hover(move |tile| tile.bg(hover))
+}
+
+fn badge(icon: IconName, cx: &App) -> Div {
+    div()
+        .p_2()
+        .rounded_md()
+        .bg(cx.theme().secondary)
+        .child(ui::icon(icon))
+}
+
+/// A titled list, one of the two columns under the tools.
+fn panel(title: String, icon: IconName, cx: &App) -> Div {
+    v_flex()
+        .min_w_0()
+        .p_3()
+        .gap_1()
+        .rounded_lg()
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(
+            h_flex()
+                .gap_2()
+                .px_2()
+                .pb_2()
+                .items_center()
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(ui::icon(icon)),
+                )
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
+        )
+}
+
+fn line(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let hover = cx.theme().muted;
+    h_flex()
+        .id(id)
+        .h(px(30.))
+        .px_2()
+        .gap_1()
+        .items_center()
+        .rounded_md()
+        .cursor_pointer()
+        .hover(move |line| line.bg(hover))
+}
+
+fn empty_line(text: String, cx: &App) -> Div {
+    div()
+        .px_2()
+        .py_1()
+        .text_color(cx.theme().muted_foreground)
+        .child(text)
+}

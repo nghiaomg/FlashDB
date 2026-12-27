@@ -1,8 +1,4 @@
-node_modules/
+target/
 dist/
-src-tauri/target/
-src-tauri/gen/
-src/version.ts
-.build-count
 *.log
 .DS_Store

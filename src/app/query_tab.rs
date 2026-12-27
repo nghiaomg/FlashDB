@@ -1,0 +1,595 @@
+//! Query tab: SQL editor, run/explain, result grid or plan, export and history.
+//! Port of `QueryTab.svelte`, `ResultView.svelte` and `QueryPlanVisualizer.svelte`.
+
+use super::chart_view::{ChartChoice, render_chart};
+use super::grid::{RowsDelegate, fields_from_reply, rows_from_reply};
+use super::history::HistoryPanel;
+use super::plan_view::render_plan;
+use super::{AppView, TabBody, run_backend, ui};
+use crate::backend::db::Driver;
+use crate::backend::prefs;
+use crate::backend::service;
+use crate::domain::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
+use crate::domain::result_stats::{ColumnStats, column_stats, to_markdown};
+use crate::domain::sql_format::format_sql;
+use crate::domain::workspace::{QueryHistoryEntry, now_millis};
+use crate::i18n;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::Disableable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde_json::Value;
+
+pub struct QueryTab {
+    pub connection_id: String,
+    pub driver: Driver,
+    pub history: HistoryPanel,
+    pub editor: Entity<EditorState>,
+    pub grid: Entity<TableState<RowsDelegate>>,
+    pub plan: Option<Value>,
+    pub message: SharedString,
+    pub error: Option<SharedString>,
+    pub running: bool,
+    pub show_stats: bool,
+    /// The chart shown in place of the table, if any.
+    pub chart: Option<ChartChoice>,
+    /// Loads column names as the script starts naming tables.
+    pub _editor_changes: Option<Subscription>,
+}
+
+impl QueryTab {
+    pub fn new(
+        connection_id: String,
+        driver: Driver,
+        sql: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<AppView>,
+    ) -> Self {
+        let initial = sql.unwrap_or_else(|| i18n::t("tabs.starterSql"));
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language("sql")
+                .default_value(initial)
+        });
+        let grid =
+            cx.new(|cx| TableState::new(RowsDelegate::new(Vec::new(), Vec::new()), window, cx));
+        Self {
+            connection_id,
+            driver,
+            history: HistoryPanel::new(window, cx),
+            editor,
+            grid,
+            plan: None,
+            message: SharedString::default(),
+            error: None,
+            running: false,
+            show_stats: false,
+            chart: None,
+            _editor_changes: None,
+        }
+    }
+
+    pub fn editor_text(&self, cx: &App) -> String {
+        self.editor.read(cx).value().to_string()
+    }
+
+    pub fn render(&self, id: u64, cx: &mut Context<AppView>) -> impl IntoElement {
+        let running = self.running;
+        let is_sql = self.driver.is_sql();
+        let has_rows = self.plan.is_none() && !self.grid.read(cx).delegate().fields.is_empty();
+        let (has_sensitive, masked) = {
+            let delegate = self.grid.read(cx).delegate();
+            (delegate.has_sensitive(), delegate.masked)
+        };
+        let app = cx.entity();
+        let export = Button::new(("export", id))
+            .outline()
+            .small()
+            .icon(ui::icon(IconName::Download))
+            .label(i18n::t("classic.export"))
+            .disabled(!has_rows)
+            .dropdown_menu(move |menu, _, _| {
+                menu.item(ui::menu_item(
+                    &app,
+                    i18n::t("result.exportCsv"),
+                    move |this, _, cx| this.export_tab(id, true, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.exportJson"),
+                    move |this, _, cx| this.export_tab(id, false, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.exportXlsx"),
+                    move |this, _, cx| this.export_tab_xlsx(id, cx),
+                ))
+                .separator()
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.copyTsv"),
+                    move |this, _, cx| this.copy_tab_tsv(id, cx),
+                ))
+                .item(ui::menu_item(
+                    &app,
+                    i18n::t("result.copyMarkdown"),
+                    move |this, _, cx| this.copy_tab_markdown(id, cx),
+                ))
+            });
+        let toolbar = h_flex()
+            .gap_2()
+            .items_center()
+            // Narrow windows cannot fit every button on one line.
+            .flex_wrap()
+            .flex_shrink_0()
+            .child(
+                Button::new(("run", id))
+                    .primary()
+                    .small()
+                    .icon(ui::icon(IconName::Play))
+                    .label(i18n::t("query.run"))
+                    .loading(running)
+                    .disabled(running)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let sql = this.tab_sql(id, cx);
+                        this.request_run(id, sql, false, window, cx);
+                    })),
+            )
+            .when(running, |toolbar| {
+                toolbar.child(
+                    Button::new(("cancel", id))
+                        .outline()
+                        .small()
+                        .label(i18n::t("common.cancel"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.cancel_query(id, cx))),
+                )
+            })
+            .child(
+                Button::new(("explain", id))
+                    .outline()
+                    .small()
+                    .label(i18n::t("query.explain"))
+                    .disabled(running)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let sql = this.tab_sql(id, cx);
+                        this.request_run(id, sql, true, window, cx);
+                    })),
+            )
+            .child(
+                Button::new(("format", id))
+                    .ghost()
+                    .small()
+                    .label(i18n::t("query.format"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.format_tab_sql(id, window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if cfg!(target_os = "macos") {
+                        "Cmd + Enter"
+                    } else {
+                        "Ctrl + Enter"
+                    }),
+            )
+            .child(div().flex_1())
+            .children(is_sql.then(|| {
+                Button::new(("multi-env", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Server))
+                    .label(i18n::t("multiEnv.button"))
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.open_multi_env(id, window, cx)),
+                    )
+            }))
+            .child(
+                Button::new(("history-toggle", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Clock))
+                    .label(i18n::t("query.history"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_history(id, cx))),
+            )
+            .child(
+                Button::new(("stats", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::ChartColumn))
+                    .label(i18n::t("result.stats"))
+                    .disabled(!has_rows)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_stats(id, cx))),
+            )
+            .child(
+                Button::new(("chart", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::ChartPie))
+                    .label(i18n::t("chart.title"))
+                    .selected(self.chart.is_some())
+                    .disabled(!has_rows)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_chart(id, cx))),
+            )
+            .when(has_sensitive, |toolbar| {
+                toolbar.child(
+                    Button::new(("mask", id))
+                        .ghost()
+                        .small()
+                        .icon(ui::icon(IconName::EyeOff))
+                        .label(i18n::t("data.mask"))
+                        .selected(masked)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_mask(id, cx))),
+                )
+            })
+            .child(export);
+
+        let status = match &self.error {
+            Some(error) => div().text_color(cx.theme().danger).child(error.clone()),
+            None => div()
+                .text_color(cx.theme().muted_foreground)
+                .child(self.message.clone()),
+        };
+
+        let stats = (self.show_stats && self.plan.is_none()).then(|| {
+            let delegate = self.grid.read(cx).delegate();
+            let lines: Vec<String> = delegate
+                .fields
+                .iter()
+                .map(|field| stats_line(&field.name, &column_stats(&delegate.rows, &field.name)))
+                .collect();
+            v_flex()
+                .id("stats-scroll")
+                .max_h(px(140.))
+                .overflow_y_scroll()
+                .text_xs()
+                .font_family(ui::MONO)
+                .text_color(cx.theme().muted_foreground)
+                .children(lines.into_iter().map(|line| div().child(line)))
+        });
+
+        // Before a run, and after a script without columns, say so instead of
+        // drawing an empty table.
+        let result = match &self.plan {
+            Some(plan) => render_plan(plan, cx).into_any_element(),
+            None if !has_rows => {
+                let text = if self.message.is_empty() {
+                    i18n::t("classic.runHint")
+                } else {
+                    self.message.to_string()
+                };
+                ui::placeholder(IconName::SquareTerminal, text, cx)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .rounded_lg()
+                    .into_any_element()
+            }
+            None => match self.chart {
+                Some(choice) => {
+                    let delegate = self.grid.read(cx).delegate();
+                    let columns: Vec<String> =
+                        delegate.fields.iter().map(|f| f.name.clone()).collect();
+                    let rows = delegate.visible_rows();
+                    render_chart(id, choice, &columns, &rows, cx).into_any_element()
+                }
+                None => div()
+                    .size_full()
+                    .child(DataTable::new(&self.grid).stripe(true).bordered(true))
+                    .into_any_element(),
+            },
+        };
+
+        v_flex()
+            .size_full()
+            .p_3()
+            .gap_2()
+            .child(Editor::new(&self.editor).h(px(190.)))
+            .child(toolbar)
+            .child(status)
+            .children(stats)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().min_h_0().child(result))
+                    .when(self.history.open, |row| {
+                        row.child(
+                            div()
+                                .w(px(340.))
+                                .flex_shrink_0()
+                                .min_h_0()
+                                .child(self.history.render(id, is_sql, cx)),
+                        )
+                    }),
+            )
+    }
+}
+
+impl AppView {
+    /// Connection that a tab (query or table) runs against.
+    pub fn tab_connection(&self, tab_id: u64) -> Option<String> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &tab.body {
+                TabBody::Query(query) => Some(query.connection_id.clone()),
+                TabBody::Table(table) => Some(table.connection_id.clone()),
+                TabBody::Diagnostics(diag) => diag.connection_id.clone(),
+            })
+    }
+
+    pub fn tab_sql(&self, tab_id: u64, cx: &App) -> String {
+        match self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        {
+            Some(TabBody::Query(query)) => query.editor_text(cx),
+            _ => String::new(),
+        }
+    }
+
+    pub fn format_tab_sql(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(TabBody::Query(query)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            return;
+        };
+        let formatted = format_sql(&query.editor_text(cx));
+        let editor = query.editor.clone();
+        editor.update(cx, |editor, cx| editor.set_value(formatted, window, cx));
+    }
+
+    fn set_tab_running(&mut self, tab_id: u64, running: bool) {
+        if let Some(TabBody::Query(query)) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &mut tab.body)
+        {
+            query.running = running;
+        }
+    }
+
+    /// Runs the SQL of a query tab, or its EXPLAIN plan when `explain` is set.
+    pub fn run_query(&mut self, tab_id: u64, sql: String, explain: bool, cx: &mut Context<Self>) {
+        let Some(connection_id) = self.tab_connection(tab_id) else {
+            return;
+        };
+        if sql.trim().is_empty() {
+            return;
+        }
+        if let Some(query) = self.query_tab_mut(tab_id) {
+            query.chart = None;
+        }
+        self.set_tab_running(tab_id, true);
+        self.set_status(i18n::t("query.running"));
+        cx.notify();
+
+        let target = connection_id.clone();
+        let statement = sql.clone();
+        let run_key = run_key(tab_id);
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move {
+                service::run_cancellable(&backend, &run_key, &target, &statement, explain).await
+            },
+            move |this, reply, cx| {
+                this.apply_query_reply(tab_id, connection_id, sql, explain, reply, cx)
+            },
+        );
+    }
+
+    /// Stops waiting for the query of a tab; its reply then arrives as "Query canceled".
+    pub fn cancel_query(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let key = run_key(tab_id);
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::query_cancel(&backend, &key).await },
+            |_, _, _| {},
+        );
+    }
+
+    fn apply_query_reply(
+        &mut self,
+        tab_id: u64,
+        connection_id: String,
+        sql: String,
+        explain: bool,
+        reply: Value,
+        cx: &mut Context<Self>,
+    ) {
+        let ok = reply["ok"].as_bool() == Some(true);
+        let error = (!ok).then(|| Self::reply_error(&reply));
+        let mut summary = String::new();
+
+        if let Some(TabBody::Query(query)) = self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &mut tab.body)
+        {
+            query.running = false;
+            if ok && explain {
+                query.plan = Some(reply["plan"].clone());
+                query.error = None;
+                query.message = SharedString::from("EXPLAIN");
+                summary = "EXPLAIN".to_string();
+            } else if ok {
+                let fields = fields_from_reply(&reply);
+                let rows = rows_from_reply(&reply);
+                let row_count = reply["rowCount"].as_u64().unwrap_or(0);
+                let elapsed = reply["elapsedMs"].as_u64().unwrap_or(0);
+                let command = reply["command"].as_str().unwrap_or("").to_string();
+                query.plan = None;
+                query.error = None;
+                query.grid.update(cx, |grid, cx| {
+                    let delegate = grid.delegate_mut();
+                    delegate.fields = fields;
+                    delegate.rows = rows;
+                    grid.refresh(cx);
+                });
+                summary = if command.is_empty() {
+                    format!("{row_count} · {elapsed} ms")
+                } else {
+                    format!("{command} · {row_count} · {elapsed} ms")
+                };
+                query.message = SharedString::from(summary.clone());
+            } else {
+                query.error = error.clone().map(SharedString::from);
+            }
+        }
+
+        // Failed runs are kept too: they are what one comes back to fix.
+        if !explain {
+            let ts = now_millis();
+            prefs::push_query_history(
+                &self.backend.store,
+                QueryHistoryEntry {
+                    id: format!("{ts}-{tab_id}"),
+                    sql,
+                    ts,
+                    connection_id,
+                    pinned: false,
+                    failed: !ok,
+                    duration_ms: reply["elapsedMs"].as_u64(),
+                },
+            );
+        }
+        match error {
+            Some(message) => self.set_status(message),
+            None => self.set_status(summary),
+        }
+        cx.notify();
+    }
+
+    fn export_tab(&mut self, tab_id: u64, csv: bool, cx: &mut Context<Self>) {
+        let Some(TabBody::Query(query)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            return;
+        };
+        let (content, file) = {
+            let delegate = query.grid.read(cx).delegate();
+            let names: Vec<String> = delegate
+                .fields
+                .iter()
+                .map(|field| field.name.clone())
+                .collect();
+            if csv {
+                (rows_to_csv(&delegate.rows, &names), "query-result.csv")
+            } else {
+                (rows_to_json(&delegate.rows), "query-result.json")
+            }
+        };
+        self.save_text_file(file, content, cx);
+    }
+
+    fn export_tab_xlsx(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(grid) = self.query_tab_mut(tab_id).map(|query| query.grid.clone()) else {
+            return;
+        };
+        let delegate = grid.read(cx).delegate();
+        let names: Vec<String> = delegate.fields.iter().map(|f| f.name.clone()).collect();
+        match rows_to_xlsx(&delegate.rows, &names) {
+            Ok(bytes) => self.save_file("query-result.xlsx", bytes, cx),
+            Err(error) => {
+                self.set_status(error);
+                cx.notify();
+            }
+        }
+    }
+
+    fn copy_tab_tsv(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(TabBody::Query(query)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            return;
+        };
+        let text = {
+            let delegate = query.grid.read(cx).delegate();
+            let names: Vec<String> = delegate
+                .fields
+                .iter()
+                .map(|field| field.name.clone())
+                .collect();
+            let mut lines = vec![names.join("\t")];
+            for row in &delegate.rows {
+                let cells: Vec<String> = names
+                    .iter()
+                    .map(|name| {
+                        crate::domain::format::display_text(row.get(name).unwrap_or(&Value::Null))
+                    })
+                    .collect();
+                lines.push(cells.join("\t"));
+            }
+            lines.join("\n")
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.set_status(i18n::t("result.copied"));
+        cx.notify();
+    }
+
+    pub(super) fn query_tab_mut(&mut self, tab_id: u64) -> Option<&mut QueryTab> {
+        self.tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &mut tab.body {
+                TabBody::Query(query) => Some(query),
+                _ => None,
+            })
+    }
+
+    fn toggle_stats(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if let Some(query) = self.query_tab_mut(tab_id) {
+            query.show_stats = !query.show_stats;
+            cx.notify();
+        }
+    }
+
+    fn copy_tab_markdown(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(grid) = self.query_tab_mut(tab_id).map(|query| query.grid.clone()) else {
+            return;
+        };
+        let delegate = grid.read(cx).delegate();
+        let columns: Vec<String> = delegate.fields.iter().map(|f| f.name.clone()).collect();
+        let text = to_markdown(&columns, &delegate.rows, 100);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.set_status(i18n::t("result.copied"));
+        cx.notify();
+    }
+}
+
+fn run_key(tab_id: u64) -> String {
+    format!("tab-{tab_id}")
+}
+
+fn stats_line(name: &str, stats: &ColumnStats) -> String {
+    let counts = format!("{name}: n {} · nulls {}", stats.total, stats.nulls);
+    match stats.numeric {
+        Some((min, max, sum, avg)) => {
+            format!("{counts} · min {min} · max {max} · avg {avg} · sum {sum}")
+        }
+        None => counts,
+    }
+}

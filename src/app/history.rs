@@ -1,0 +1,879 @@
+//! Query-tab history side panel: past queries, deleted rows (with a rollback
+//! INSERT) and renames (with a rollback ALTER). Port of the history panel in
+//! `QueryTab.svelte`. It reads and writes the same stored lists as the Svelte
+//! version, so entries carry over between the two builds.
+
+use super::{AppView, TabBody, ui};
+use crate::backend::db::{Driver, quote_ident, quote_qualified};
+use crate::backend::prefs;
+use crate::domain::format::format_relative_time;
+use crate::domain::sql_builders::stored_value_literal;
+use crate::domain::workspace::{
+    DeleteHistoryEntry, QueryHistoryEntry, RenameHistoryEntry, RenameKind,
+};
+use crate::i18n;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::*;
+
+/// How many characters of a past query the list shows.
+const PREVIEW_CHARS: usize = 160;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryTab {
+    Queries,
+    Deletions,
+    Renames,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Only {
+    Pinned,
+    Failed,
+}
+
+pub struct HistoryPanel {
+    pub open: bool,
+    pub tab: HistoryTab,
+    pub search: Entity<InputState>,
+    pub queries: Vec<QueryHistoryEntry>,
+    pub deletions: Vec<DeleteHistoryEntry>,
+    pub renames: Vec<RenameHistoryEntry>,
+    /// Show only pinned or only failed queries.
+    pub only: Option<Only>,
+    _search_events: Subscription,
+}
+
+impl HistoryPanel {
+    pub fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(i18n::t("common.searchPlaceholder")));
+        let search_events = cx.subscribe_in(&search, window, |_, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        Self {
+            open: false,
+            tab: HistoryTab::Queries,
+            search,
+            queries: Vec::new(),
+            deletions: Vec::new(),
+            renames: Vec::new(),
+            only: None,
+            _search_events: search_events,
+        }
+    }
+
+    /// Renders the side panel. Deletions and renames exist for SQL connections
+    /// only, so other engines always see the query list.
+    pub fn render(&self, id: u64, is_sql: bool, cx: &mut Context<AppView>) -> AnyElement {
+        let tab = if is_sql {
+            self.tab
+        } else {
+            HistoryTab::Queries
+        };
+        let search = self.search.read(cx).value().trim().to_lowercase();
+        let matches = |parts: &[&str]| {
+            search.is_empty()
+                || parts
+                    .iter()
+                    .any(|part| part.to_lowercase().contains(&search))
+        };
+        let muted = cx.theme().muted_foreground;
+
+        let mut tabs = h_flex().gap_1().flex_wrap().child(tab_button(
+            id,
+            i18n::t("query.historyQueries"),
+            HistoryTab::Queries,
+            tab,
+            cx,
+        ));
+        if is_sql {
+            tabs = tabs
+                .child(tab_button(
+                    id,
+                    i18n::t("query.historyDeletions"),
+                    HistoryTab::Deletions,
+                    tab,
+                    cx,
+                ))
+                .child(tab_button(
+                    id,
+                    i18n::t("query.historyRenames"),
+                    HistoryTab::Renames,
+                    tab,
+                    cx,
+                ));
+        }
+
+        let list: AnyElement = match tab {
+            HistoryTab::Queries => {
+                let items: Vec<&QueryHistoryEntry> = self
+                    .queries
+                    .iter()
+                    .filter(|entry| matches(&[entry.sql.as_str()]))
+                    .filter(|entry| match self.only {
+                        Some(Only::Pinned) => entry.pinned,
+                        Some(Only::Failed) => entry.failed,
+                        None => true,
+                    })
+                    .collect();
+                if items.is_empty() {
+                    empty_line(i18n::t("query.noMatchingQueries"), muted)
+                } else {
+                    v_flex()
+                        .gap_2()
+                        .children(
+                            items
+                                .into_iter()
+                                .map(|entry| query_row(id, entry, cx).into_any_element()),
+                        )
+                        .into_any_element()
+                }
+            }
+            HistoryTab::Deletions => {
+                let items: Vec<&DeleteHistoryEntry> = self
+                    .deletions
+                    .iter()
+                    .filter(|entry| matches(&[entry.schema.as_str(), entry.table.as_str()]))
+                    .collect();
+                if items.is_empty() {
+                    empty_line(i18n::t("query.noMatchingDeletedRows"), muted)
+                } else {
+                    v_flex()
+                        .gap_2()
+                        .children(
+                            items
+                                .into_iter()
+                                .map(|entry| deletion_row(id, entry, cx).into_any_element()),
+                        )
+                        .into_any_element()
+                }
+            }
+            HistoryTab::Renames => {
+                let items: Vec<&RenameHistoryEntry> = self
+                    .renames
+                    .iter()
+                    .filter(|entry| {
+                        matches(&[
+                            entry.schema.as_str(),
+                            entry.table.as_str(),
+                            entry.old_name.as_str(),
+                            entry.new_name.as_str(),
+                        ])
+                    })
+                    .collect();
+                if items.is_empty() {
+                    empty_line(i18n::t("query.noMatchingRenames"), muted)
+                } else {
+                    v_flex()
+                        .gap_2()
+                        .children(
+                            items
+                                .into_iter()
+                                .map(|entry| rename_row(id, entry, cx).into_any_element()),
+                        )
+                        .into_any_element()
+                }
+            }
+        };
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .gap_2()
+            .p_2()
+            .border_1()
+            .rounded_md()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(i18n::t("query.history")),
+                    )
+                    .child(
+                        Button::new(("history-close", id))
+                            .ghost()
+                            .xsmall()
+                            .label(i18n::t("common.close"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.toggle_history(id, cx)),
+                            ),
+                    ),
+            )
+            .child(tabs)
+            .child(Input::new(&self.search).small().cleanable(true))
+            .children((tab == HistoryTab::Queries).then(|| {
+                h_flex().gap_1().children(
+                    [
+                        (Only::Pinned, "history.pinned"),
+                        (Only::Failed, "history.failed"),
+                    ]
+                    .map(|(only, label)| {
+                        Button::new(("history-only", id * 2 + only as u64))
+                            .ghost()
+                            .xsmall()
+                            .selected(self.only == Some(only))
+                            .label(i18n::t(label))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.filter_history(id, only, cx);
+                            }))
+                    }),
+                )
+            }))
+            .child(
+                div()
+                    .id(("history-list", id))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(list),
+            )
+            .into_any_element()
+    }
+}
+
+fn tab_button(
+    id: u64,
+    label: String,
+    tab: HistoryTab,
+    active: HistoryTab,
+    cx: &mut Context<AppView>,
+) -> Button {
+    let button = Button::new(("history-tab", id * 4 + tab as u64))
+        .xsmall()
+        .label(label);
+    let button = if tab == active {
+        button.primary()
+    } else {
+        button.ghost()
+    };
+    button.on_click(cx.listener(move |this, _, _, cx| this.set_history_tab(id, tab, cx)))
+}
+
+fn empty_line(text: String, muted: Hsla) -> AnyElement {
+    div()
+        .py_2()
+        .text_color(muted)
+        .child(text)
+        .into_any_element()
+}
+
+/// One past query: click loads it into the editor; copy and delete act on it alone.
+fn query_row(id: u64, entry: &QueryHistoryEntry, cx: &mut Context<AppView>) -> Stateful<Div> {
+    let copy_text = entry.sql.clone();
+    let remove_id = entry.id.clone();
+    let pin_id = entry.id.clone();
+    let open_sql = entry.sql.clone();
+    let preview: String = if entry.sql.chars().count() > PREVIEW_CHARS {
+        let cut: String = entry.sql.chars().take(PREVIEW_CHARS).collect();
+        format!("{cut}…")
+    } else {
+        entry.sql.clone()
+    };
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .id(SharedString::from(format!("hq-{id}-{}", entry.id)))
+        .p_2()
+        .gap_1()
+        .border_1()
+        .rounded_md()
+        .border_color(cx.theme().border)
+        .cursor_pointer()
+        .child(div().text_xs().font_family(ui::MONO).child(preview))
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format_relative_time(entry.ts))
+                        .children(entry.duration_ms.map(|ms| format!("{ms} ms")))
+                        .children(entry.failed.then(|| {
+                            div()
+                                .text_color(cx.theme().danger)
+                                .child(i18n::t("history.error"))
+                        })),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new(SharedString::from(format!("hq-pin-{id}-{}", entry.id)))
+                                .ghost()
+                                .xsmall()
+                                .icon(ui::icon(IconName::Pin))
+                                .selected(entry.pinned)
+                                .tooltip(i18n::t("history.pin"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.pin_history_entry(id, pin_id.clone(), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("hq-copy-{id}-{}", entry.id)))
+                                .ghost()
+                                .xsmall()
+                                .label("⧉")
+                                .tooltip(i18n::t("query.copyToClipboard"))
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("hq-del-{id}-{}", entry.id)))
+                                .ghost()
+                                .xsmall()
+                                .label("×")
+                                .tooltip(i18n::t("query.deleteFromHistory"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_history_entry(
+                                        id,
+                                        HistoryTab::Queries,
+                                        remove_id.clone(),
+                                        cx,
+                                    );
+                                })),
+                        ),
+                ),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_history_sql(id, open_sql.clone(), window, cx);
+        }))
+}
+
+/// One deleted row: shows its key, and offers a rollback INSERT and delete.
+fn deletion_row(id: u64, entry: &DeleteHistoryEntry, cx: &mut Context<AppView>) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let keys = if entry.primary_keys.is_empty() {
+        i18n::t("query.noPk")
+    } else {
+        entry
+            .primary_keys
+            .iter()
+            .map(|pk| {
+                let value = entry.row.get(pk).map(display_value).unwrap_or_default();
+                format!("{pk}={value}")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let rollback_id = entry.id.clone();
+    let remove_id = entry.id.clone();
+    v_flex()
+        .p_2()
+        .gap_1()
+        .border_1()
+        .rounded_md()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(i18n::tv(
+                    "query.deletedTable",
+                    &[("table", format!("{}.{}", entry.schema, entry.table))],
+                )),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_family(ui::MONO)
+                .child(i18n::tv("query.keyLabel", &[("keys", keys)])),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format_relative_time(entry.deleted_at)),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new(SharedString::from(format!("hd-rb-{id}-{}", entry.id)))
+                                .outline()
+                                .xsmall()
+                                .label(i18n::t("query.rollback"))
+                                .tooltip(i18n::t("query.rollbackInsertTitle"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.rollback_history_entry(
+                                        id,
+                                        HistoryTab::Deletions,
+                                        rollback_id.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("hd-del-{id}-{}", entry.id)))
+                                .ghost()
+                                .xsmall()
+                                .label("×")
+                                .tooltip(i18n::t("query.deleteHistoryEntry"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_history_entry(
+                                        id,
+                                        HistoryTab::Deletions,
+                                        remove_id.clone(),
+                                        cx,
+                                    );
+                                })),
+                        ),
+                ),
+        )
+}
+
+/// One rename: names the old and new identifiers, and offers a rollback ALTER and delete.
+fn rename_row(id: u64, entry: &RenameHistoryEntry, cx: &mut Context<AppView>) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let label = match entry.kind {
+        RenameKind::Table => i18n::tv(
+            "query.renameTableLabel",
+            &[
+                ("from", format!("{}.{}", entry.schema, entry.old_name)),
+                ("to", entry.new_name.clone()),
+            ],
+        ),
+        RenameKind::Column => i18n::tv(
+            "query.renameColumnLabel",
+            &[
+                (
+                    "from",
+                    format!("{}.{}.{}", entry.schema, entry.table, entry.old_name),
+                ),
+                ("to", entry.new_name.clone()),
+            ],
+        ),
+    };
+    let rollback_id = entry.id.clone();
+    let remove_id = entry.id.clone();
+    v_flex()
+        .p_2()
+        .gap_1()
+        .border_1()
+        .rounded_md()
+        .border_color(cx.theme().border)
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(label),
+        )
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format_relative_time(entry.renamed_at)),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            Button::new(SharedString::from(format!("hr-rb-{id}-{}", entry.id)))
+                                .outline()
+                                .xsmall()
+                                .label(i18n::t("query.rollback"))
+                                .tooltip(i18n::t("query.rollbackRenameTitle"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.rollback_history_entry(
+                                        id,
+                                        HistoryTab::Renames,
+                                        rollback_id.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("hr-del-{id}-{}", entry.id)))
+                                .ghost()
+                                .xsmall()
+                                .label("×")
+                                .tooltip(i18n::t("query.deleteHistoryEntry"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_history_entry(
+                                        id,
+                                        HistoryTab::Renames,
+                                        remove_id.clone(),
+                                        cx,
+                                    );
+                                })),
+                        ),
+                ),
+        )
+}
+
+/// Text of a stored value for a key summary: strings as they are, the rest as JSON.
+fn display_value(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::Null => "NULL".to_string(),
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Rollback for a deleted row: re-inserts it with every stored column.
+pub fn rollback_insert_sql(driver: Driver, entry: &DeleteHistoryEntry) -> String {
+    let names: Vec<&String> = entry.row.keys().collect();
+    let columns = names
+        .iter()
+        .map(|name| quote_ident(driver, name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let values = names
+        .iter()
+        .map(|name| {
+            // Entries saved without column types fall back to type 0 (unknown).
+            let oid = entry
+                .fields
+                .iter()
+                .find(|field| &field.name == *name)
+                .map_or(0, |field| field.data_type_id);
+            stored_value_literal(driver, &entry.row[name.as_str()], oid)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let target = quote_qualified(driver, &[entry.schema.as_str(), entry.table.as_str()]);
+    let comment = i18n::tv(
+        "sqlComments.rollbackDelete",
+        &[("table", format!("{}.{}", entry.schema, entry.table))],
+    );
+    format!("-- {comment}\nBEGIN;\nINSERT INTO {target} ({columns}) VALUES ({values});\nCOMMIT;")
+}
+
+/// Rollback for a rename: renames the object back to its old name.
+pub fn rollback_rename_sql(driver: Driver, entry: &RenameHistoryEntry) -> String {
+    match entry.kind {
+        RenameKind::Table => {
+            let comment = i18n::tv(
+                "sqlComments.rollbackRenameTable",
+                &[
+                    ("from", format!("{}.{}", entry.schema, entry.new_name)),
+                    ("to", entry.old_name.clone()),
+                ],
+            );
+            let target = quote_qualified(driver, &[entry.schema.as_str(), entry.new_name.as_str()]);
+            format!(
+                "-- {comment}\nBEGIN;\nALTER TABLE {target} RENAME TO {};\nCOMMIT;",
+                quote_ident(driver, &entry.old_name)
+            )
+        }
+        RenameKind::Column => {
+            let comment = i18n::tv(
+                "sqlComments.rollbackRenameColumn",
+                &[
+                    ("from", entry.new_name.clone()),
+                    ("to", entry.old_name.clone()),
+                    ("table", format!("{}.{}", entry.schema, entry.table)),
+                ],
+            );
+            let target = quote_qualified(driver, &[entry.schema.as_str(), entry.table.as_str()]);
+            format!(
+                "-- {comment}\nBEGIN;\nALTER TABLE {target} RENAME COLUMN {} TO {};\nCOMMIT;",
+                quote_ident(driver, &entry.new_name),
+                quote_ident(driver, &entry.old_name)
+            )
+        }
+    }
+}
+
+impl AppView {
+    fn history_mut(&mut self, tab_id: u64) -> Option<&mut HistoryPanel> {
+        match self
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &mut tab.body)
+        {
+            Some(TabBody::Query(query)) => Some(&mut query.history),
+            _ => None,
+        }
+    }
+
+    /// Reloads the three stored lists into the tab's panel.
+    fn reload_history(&mut self, tab_id: u64) {
+        let queries = prefs::query_history(&self.backend.store);
+        let deletions = prefs::delete_history(&self.backend.store);
+        let renames = prefs::rename_history(&self.backend.store);
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.queries = queries;
+            panel.deletions = deletions;
+            panel.renames = renames;
+        }
+    }
+
+    /// Shows or hides the panel; opening it reads the stored lists afresh.
+    pub fn toggle_history(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let Some(panel) = self.history_mut(tab_id) else {
+            return;
+        };
+        panel.open = !panel.open;
+        let opening = panel.open;
+        if opening {
+            self.reload_history(tab_id);
+        }
+        cx.notify();
+    }
+
+    pub fn set_history_tab(&mut self, tab_id: u64, tab: HistoryTab, cx: &mut Context<Self>) {
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.tab = tab;
+        }
+        cx.notify();
+    }
+
+    /// Shows only the pinned or only the failed queries; a second click undoes it.
+    fn filter_history(&mut self, tab_id: u64, only: Only, cx: &mut Context<Self>) {
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.only = (panel.only != Some(only)).then_some(only);
+        }
+        cx.notify();
+    }
+
+    fn pin_history_entry(&mut self, tab_id: u64, id: String, cx: &mut Context<Self>) {
+        prefs::toggle_history_pin(&self.backend.store, &id);
+        self.reload_history(tab_id);
+        cx.notify();
+    }
+
+    /// Puts `sql` into the tab's editor (replacing its text) and closes the panel.
+    pub fn open_history_sql(
+        &mut self,
+        tab_id: u64,
+        sql: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(TabBody::Query(query)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            return;
+        };
+        let editor = query.editor.clone();
+        editor.update(cx, |editor, cx| editor.set_value(sql, window, cx));
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.open = false;
+        }
+        cx.notify();
+    }
+
+    /// Removes one entry from the stored list it belongs to.
+    pub fn remove_history_entry(
+        &mut self,
+        tab_id: u64,
+        tab: HistoryTab,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let store = &self.backend.store;
+        match tab {
+            HistoryTab::Queries => prefs::delete_query_history(store, &id),
+            HistoryTab::Deletions => prefs::delete_delete_history(store, &id),
+            HistoryTab::Renames => prefs::delete_rename_history(store, &id),
+        }
+        self.reload_history(tab_id);
+        cx.notify();
+    }
+
+    /// Builds the rollback statement for a deletion or rename entry.
+    ///
+    /// The panel lists entries of every connection, so the statement goes to
+    /// the connection the entry was recorded on: into this tab's editor when
+    /// that is the tab's own, otherwise into a new tab. An entry whose
+    /// connection is unknown or was deleted uses this tab.
+    pub fn rollback_history_entry(
+        &mut self,
+        tab_id: u64,
+        tab: HistoryTab,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab_connection) = self.tab_connection(tab_id) else {
+            return;
+        };
+        let resolve = |recorded: Option<String>| {
+            recorded
+                .filter(|connection| self.profile(connection).is_some())
+                .unwrap_or_else(|| tab_connection.clone())
+        };
+        let rollback = match tab {
+            HistoryTab::Queries => None,
+            HistoryTab::Deletions => prefs::delete_history(&self.backend.store)
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| {
+                    let connection = resolve(Some(entry.connection_id.clone()));
+                    let sql = rollback_insert_sql(self.table_driver(&connection), &entry);
+                    (connection, sql)
+                }),
+            HistoryTab::Renames => prefs::rename_history(&self.backend.store)
+                .into_iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| {
+                    let connection = resolve(entry.connection_id.clone());
+                    let sql = rollback_rename_sql(self.table_driver(&connection), &entry);
+                    (connection, sql)
+                }),
+        };
+        let Some((connection, sql)) = rollback else {
+            return;
+        };
+        if connection == tab_connection {
+            self.open_history_sql(tab_id, sql, window, cx);
+        } else {
+            self.new_query_tab_on(connection, Some(sql), window, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Driver, rollback_insert_sql, rollback_rename_sql};
+    use crate::backend::service::{self, Backend};
+    use crate::backend::store::Store;
+    use crate::domain::workspace::{DeleteHistoryEntry, RenameHistoryEntry, RenameKind};
+    use serde_json::json;
+
+    fn deletion() -> DeleteHistoryEntry {
+        DeleteHistoryEntry {
+            id: "d1".to_string(),
+            schema: "public".to_string(),
+            table: "users".to_string(),
+            row: json!({"id": 7, "name": "Ann"}).as_object().unwrap().clone(),
+            primary_keys: vec!["id".to_string()],
+            fields: Vec::new(),
+            deleted_at: 0,
+            connection_id: "c1".to_string(),
+            sql_used: String::new(),
+        }
+    }
+
+    #[test]
+    fn rollback_insert_restores_every_stored_column() {
+        let sql = rollback_insert_sql(Driver::Postgres, &deletion());
+        assert!(sql.contains("INSERT INTO \"public\".\"users\""), "{sql}");
+        assert!(sql.contains("\"id\""), "{sql}");
+        assert!(sql.contains("\"name\""), "{sql}");
+        assert!(sql.contains("'Ann'"), "{sql}");
+        assert!(sql.trim_end().ends_with("COMMIT;"), "{sql}");
+    }
+
+    /// Needs a PostgreSQL server: set `FLASHDB_TEST_PG` to its host
+    /// (user `postgres`, password `test`, database `shop`).
+    #[test]
+    #[ignore]
+    fn rollback_restores_a_deleted_row_on_postgres() {
+        let host = std::env::var("FLASHDB_TEST_PG").expect("FLASHDB_TEST_PG");
+        let path = std::env::temp_dir().join(format!("flashdb-pg-{}.json", std::process::id()));
+        let store = Store::open(path.clone()).expect("test store");
+        store
+            .set(
+                "connections",
+                json!([{"id": "pg", "name": "pg", "driver": "postgres", "host": host,
+                "port": 5432, "database": "shop", "user": "postgres", "password": "test"}]),
+            )
+            .expect("save profile");
+        let backend = Backend::new(store);
+        crate::app::backend_runtime().block_on(async {
+            let run = async |sql: &str| {
+                let reply = service::query_run(&backend, "pg", sql).await;
+                assert_eq!(reply["ok"], json!(true), "{sql}\n{reply}");
+                reply
+            };
+            let connected = service::connection_connect(&backend, "pg").await;
+            assert_eq!(connected["ok"], json!(true), "{connected}");
+            run("DROP TABLE IF EXISTS rollback_types").await;
+            run(
+                r#"CREATE TABLE rollback_types (id bigint PRIMARY KEY, tags text[], nums int[],
+                docs jsonb[], grid int[], plain json, word jsonb, list jsonb, obj jsonb,
+                span interval, raw bytea, note text)"#,
+            )
+            .await;
+            run(r#"INSERT INTO rollback_types VALUES (9007199254740993,
+                ARRAY['a,b', 'say "hi"', 'back\slash', '', 'NULL', NULL, 'it''s', '{x}'],
+                '{1,NULL,3}', ARRAY['{"a": 1}'::jsonb, '"s"'::jsonb], '{{1,2},{3,4}}',
+                '"text"', '"just text"', '[1, "two"]', '{"k": "v"}',
+                '1 year 2 days 03:00:00', '\x00ff', 'plain')"#)
+            .await;
+            let everything = "SELECT rollback_types::text AS row FROM rollback_types";
+            let before = run(everything).await["rows"].clone();
+            let read = run("SELECT * FROM rollback_types").await;
+            let mut entry = deletion();
+            entry.table = "rollback_types".to_string();
+            entry.row = read["rows"][0].as_object().unwrap().clone();
+            entry.fields = serde_json::from_value(read["fields"].clone()).unwrap();
+            run("DELETE FROM rollback_types").await;
+            run(&rollback_insert_sql(Driver::Postgres, &entry)).await;
+            assert_eq!(run(everything).await["rows"], before);
+            run("DROP TABLE rollback_types").await;
+        });
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn rollback_of_a_table_rename_moves_the_table_back() {
+        let entry = RenameHistoryEntry {
+            id: "r1".to_string(),
+            kind: RenameKind::Table,
+            schema: "public".to_string(),
+            table: "people".to_string(),
+            old_name: "users".to_string(),
+            new_name: "people".to_string(),
+            renamed_at: 0,
+            connection_id: None,
+        };
+        let sql = rollback_rename_sql(Driver::Postgres, &entry);
+        assert!(
+            sql.contains("ALTER TABLE \"public\".\"people\" RENAME TO \"users\";"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn rollback_of_a_column_rename_moves_the_column_back() {
+        let entry = RenameHistoryEntry {
+            id: "r2".to_string(),
+            kind: RenameKind::Column,
+            schema: "public".to_string(),
+            table: "users".to_string(),
+            old_name: "name".to_string(),
+            new_name: "full_name".to_string(),
+            renamed_at: 0,
+            connection_id: None,
+        };
+        let sql = rollback_rename_sql(Driver::Postgres, &entry);
+        assert!(
+            sql.contains("RENAME COLUMN \"full_name\" TO \"name\";"),
+            "{sql}"
+        );
+    }
+}

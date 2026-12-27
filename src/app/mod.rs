@@ -1,0 +1,860 @@
+//! Application shell: the root view that owns the backend, the saved
+//! connections, the open tabs and the status line, and lays out the window.
+//! Each feature lives in its own submodule as an `impl AppView` block.
+
+mod activity_log;
+mod add_row;
+mod backup_dialog;
+mod builder;
+mod cell_view;
+mod chart_view;
+mod chat;
+mod chat_view;
+mod completion;
+mod connection_form;
+mod csv_import;
+mod designer;
+mod diagnostics;
+mod diff_dialog;
+mod explorer;
+mod filter_builder;
+mod grid;
+mod history;
+mod home;
+mod impact_form;
+mod mongo_tools;
+mod multi_env;
+mod palette;
+mod pg_forms;
+mod plan_view;
+mod profile_dialog;
+mod query_guard;
+mod query_tab;
+mod rename;
+mod schema_tools;
+mod server_monitor;
+mod settings;
+mod sidebar;
+mod snippets;
+mod table_tab;
+#[cfg(test)]
+mod tests;
+mod ui;
+
+use crate::backend::db::Driver;
+use crate::backend::prefs;
+use crate::backend::service::{self, Backend};
+use crate::backend::store::Store;
+use crate::domain::profile::Profile;
+use crate::domain::workspace::{ColorScheme, Snippet};
+use crate::i18n::{self, Language};
+use diagnostics::DiagnosticsTab;
+use explorer::Explorer;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::Disableable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use query_tab::QueryTab;
+use serde_json::Value;
+use settings::Section;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use table_tab::TableTab;
+
+actions!(
+    flashdb,
+    [NewQuery, RunQuery, CloseTab, OpenPalette, OpenSettings]
+);
+
+pub use ui::load_fonts;
+
+/// Key bindings for the window-level actions.
+pub fn bind_keys(cx: &mut App) {
+    // GPUI's `secondary-` alias needs the operating system at parse time, which
+    // `KeyBinding::new` does not have, so spell out the platform modifier.
+    let [new_query, run_query, close_tab, palette, settings] = if cfg!(target_os = "macos") {
+        ["cmd-t", "cmd-enter", "cmd-w", "cmd-k", "cmd-,"]
+    } else {
+        ["ctrl-t", "ctrl-enter", "ctrl-w", "ctrl-k", "ctrl-,"]
+    };
+    cx.bind_keys([
+        KeyBinding::new(new_query, NewQuery, Some("FlashDB")),
+        KeyBinding::new(run_query, RunQuery, Some("FlashDB")),
+        KeyBinding::new(close_tab, CloseTab, Some("FlashDB")),
+        KeyBinding::new(palette, OpenPalette, Some("FlashDB")),
+        KeyBinding::new(settings, OpenSettings, Some("FlashDB")),
+    ]);
+}
+
+/// The tokio runtime that runs the database drivers. GPUI's own executor
+/// drives the UI; database futures are blocked on this runtime from a
+/// background thread so a slow query never stalls rendering.
+pub fn backend_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("start the database runtime")
+    })
+}
+
+/// Runs a backend call off the UI thread and hands its result to `apply` on
+/// the entity's context once it completes.
+pub fn run_backend<E, T, Fut, Make, Apply>(
+    cx: &mut Context<E>,
+    backend: Arc<Backend>,
+    make: Make,
+    apply: Apply,
+) where
+    E: 'static,
+    T: Send + 'static,
+    Fut: Future<Output = T> + Send + 'static,
+    Make: FnOnce(Arc<Backend>) -> Fut + Send + 'static,
+    Apply: FnOnce(&mut E, T, &mut Context<E>) + 'static,
+{
+    cx.spawn(async move |this, cx| {
+        let value = cx
+            .background_executor()
+            .spawn(async move { backend_runtime().block_on(make(backend)) })
+            .await;
+        let _ = this.update(cx, |this, cx| apply(this, value, cx));
+    })
+    .detach();
+}
+
+/// Where the settings file lives: the same folder the Tauri build used.
+fn settings_path() -> PathBuf {
+    let root = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    let path = root.join("dev.flashdb.app").join("flashdb.json");
+    adopt_old_settings(&root.join("dev.flashpostgre.app/flashpostgre.json"), &path);
+    path
+}
+
+/// The app was renamed from FlashPostgre: copy the old settings over once. The old file is kept.
+fn adopt_old_settings(old: &std::path::Path, new: &std::path::Path) {
+    if new.exists() || !old.exists() {
+        return;
+    }
+    let copied = new
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::copy(old, new));
+    if let Err(error) = copied {
+        eprintln!("failed to copy the old settings file: {error}");
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    /// Ask in plain words.
+    #[default]
+    Chat,
+    /// The explorer, query tabs and table grids.
+    Classic,
+}
+
+pub enum TabBody {
+    Query(QueryTab),
+    Table(TableTab),
+    Diagnostics(DiagnosticsTab),
+}
+
+pub struct Tab {
+    pub id: u64,
+    pub title: SharedString,
+    pub body: TabBody,
+}
+
+pub struct AppView {
+    pub mode: Mode,
+    /// The settings page, while it covers the window.
+    pub settings: Option<settings::SettingsPage>,
+    pub chat: chat::ChatState,
+    pub backend: Arc<Backend>,
+    pub profiles: Vec<Profile>,
+    pub connected: BTreeSet<String>,
+    pub active_connection: Option<String>,
+    pub scheme: ColorScheme,
+    pub language: Language,
+    pub explorer: Explorer,
+    pub snippets: Vec<Snippet>,
+    pub show_snippets: bool,
+    pub tabs: Vec<Tab>,
+    pub active_tab: Option<u64>,
+    pub next_tab_id: u64,
+    pub status: SharedString,
+    /// Table and column names per connection, for editor completion.
+    schemas: std::collections::HashMap<String, completion::SharedSchema>,
+    filter: Entity<InputState>,
+    snippet_search: Entity<InputState>,
+    /// Snippet folders the user has collapsed.
+    closed_folders: std::collections::HashSet<String>,
+    /// Held while no input has focus, so that shortcuts still reach the window.
+    focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AppView {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let store = Store::open(settings_path())
+            .unwrap_or_else(|error| panic!("cannot open the settings file: {error}"));
+        Self::with_store(store, window, cx)
+    }
+
+    /// Builds the window over a given settings file.
+    pub fn with_store(store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let backend = Arc::new(Backend::new(store));
+        let language = prefs::language(&backend.store);
+        i18n::set_language(language);
+        let scheme = prefs::theme(&backend.store);
+        if scheme == ColorScheme::Dark {
+            Theme::change(ThemeMode::Dark, Some(window), cx);
+        }
+        ui::tune_theme(cx);
+        let profiles = prefs::connections(&backend.store);
+        let snippets = prefs::snippets(&backend.store);
+
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::t("connectionList.filterPlaceholder"))
+        });
+        let snippet_search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(i18n::t("common.searchPlaceholder")));
+        let search_events = cx.subscribe(&snippet_search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let filter_events = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+
+        let (chat, chat_events) = chat::ChatState::new(&backend.store, window, cx);
+        let mode = if prefs::flag(&backend.store, "preferences.classicMode") {
+            Mode::Classic
+        } else {
+            Mode::Chat
+        };
+
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        // Closing a tab or a dialog can remove whatever had focus.
+        let focus_lost = cx.on_focus_lost(window, |this: &mut Self, window, cx| {
+            window.focus(&this.focus, cx);
+        });
+
+        Self {
+            mode,
+            settings: None,
+            chat,
+            backend,
+            profiles,
+            connected: BTreeSet::new(),
+            active_connection: None,
+            scheme,
+            language,
+            explorer: Explorer::default(),
+            snippets,
+            show_snippets: false,
+            tabs: Vec::new(),
+            active_tab: None,
+            next_tab_id: 1,
+            schemas: Default::default(),
+            status: i18n::t("statusbar.disconnected").into(),
+            filter,
+            snippet_search,
+            closed_folders: Default::default(),
+            focus,
+            _subscriptions: vec![filter_events, search_events, focus_lost, chat_events],
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = mode;
+        self.settings = None;
+        prefs::set_flag(
+            &self.backend.store,
+            "preferences.classicMode",
+            mode == Mode::Classic,
+        );
+        match mode {
+            Mode::Chat => self
+                .chat
+                .input
+                .update(cx, |input, cx| input.focus(window, cx)),
+            Mode::Classic => window.focus(&self.focus, cx),
+        }
+        cx.notify();
+    }
+
+    pub fn set_status(&mut self, text: impl Into<SharedString>) {
+        self.status = text.into();
+    }
+
+    /// Reply error text, translated when the backend sent a known sentence.
+    pub fn reply_error(reply: &Value) -> String {
+        let message = reply["error"].as_str().unwrap_or("");
+        i18n::translate_error(message)
+    }
+
+    pub fn filter_text(&self, cx: &App) -> String {
+        self.filter
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase()
+            .to_string()
+    }
+
+    pub fn save_profiles(&self) {
+        prefs::set_connections(&self.backend.store, &self.profiles);
+    }
+
+    /// Adds a profile, or replaces the one with the same id, then persists.
+    pub fn upsert_profile(&mut self, profile: Profile, cx: &mut Context<Self>) {
+        match self
+            .profiles
+            .iter()
+            .position(|item| item.config.id == profile.config.id)
+        {
+            Some(index) => self.profiles[index] = profile,
+            None => self.profiles.push(profile),
+        }
+        self.save_profiles();
+        cx.notify();
+    }
+
+    pub fn delete_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.connected.contains(id) {
+            self.disconnect(id.to_string(), cx);
+        }
+        self.profiles.retain(|item| item.config.id != id);
+        self.save_profiles();
+        cx.notify();
+    }
+
+    pub fn profile(&self, id: &str) -> Option<&Profile> {
+        self.profiles.iter().find(|item| item.config.id == id)
+    }
+
+    pub fn connect(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(name) = self.profile(&id).map(|p| p.config.name.clone()) else {
+            return;
+        };
+        self.set_status(format!("{} {name}…", i18n::t("connectionList.connecting")));
+        cx.notify();
+        let target = id.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::connection_connect(&backend, &target).await },
+            move |this, reply, cx| {
+                if reply["ok"].as_bool() == Some(true) {
+                    this.connected.insert(id.clone());
+                    this.active_connection = Some(id.clone());
+                    this.follow_active_connection(cx);
+                    // Without the build notes some servers append.
+                    let version = reply["serverVersion"].as_str().unwrap_or("");
+                    let version = version.split(" (").next().unwrap_or("").to_string();
+                    this.set_status(format!("{name} · {version}"));
+                    this.reload_schema_cache(&id, cx);
+                    // The start page lists the tables.
+                    this.schema_cache(&id, cx);
+                    this.load_schemas(id, cx);
+                } else {
+                    let message = Self::reply_error(&reply);
+                    this.set_status(format!(
+                        "{}: {message}",
+                        i18n::t("connectionList.connectionFailed")
+                    ));
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn disconnect(&mut self, id: String, cx: &mut Context<Self>) {
+        let target = id.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::connection_disconnect(&backend, &target).await },
+            move |this, _, cx| {
+                this.connected.remove(&id);
+                if this.active_connection.as_deref() == Some(id.as_str()) {
+                    this.active_connection = None;
+                    this.explorer = Explorer::default();
+                }
+                this.follow_active_connection(cx);
+                this.set_status(i18n::t("statusbar.disconnected"));
+                cx.notify();
+            },
+        );
+    }
+
+    pub fn toggle_snippets(&mut self, cx: &mut Context<Self>) {
+        self.show_snippets = !self.show_snippets;
+        cx.notify();
+    }
+
+    pub fn toggle_scheme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scheme = self.scheme.toggled();
+        let mode = match self.scheme {
+            ColorScheme::Light => ThemeMode::Light,
+            ColorScheme::Dark => ThemeMode::Dark,
+        };
+        Theme::change(mode, Some(window), cx);
+        ui::tune_theme(cx);
+        prefs::set_theme(&self.backend.store, self.scheme);
+        cx.notify();
+    }
+
+    pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
+        self.language = match self.language {
+            Language::English => Language::Vietnamese,
+            Language::Vietnamese => Language::English,
+        };
+        i18n::set_language(self.language);
+        prefs::set_language(&self.backend.store, self.language);
+        cx.notify();
+    }
+
+    fn next_id(&mut self) -> u64 {
+        let id = self.next_tab_id;
+        self.next_tab_id += 1;
+        id
+    }
+
+    pub fn activate_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.active_tab = Some(id);
+        cx.notify();
+    }
+
+    pub fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.tabs.retain(|tab| tab.id != id);
+        if self.active_tab == Some(id) {
+            self.active_tab = self.tabs.last().map(|tab| tab.id);
+        }
+        cx.notify();
+    }
+
+    /// Opens a new query tab on the active connection, seeded with `sql`.
+    pub fn new_query_tab(
+        &mut self,
+        sql: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection_id) = self.active_connection.clone() else {
+            self.set_status(i18n::t("messages.noActiveConnection"));
+            cx.notify();
+            return;
+        };
+        self.new_query_tab_on(connection_id, sql, window, cx);
+    }
+
+    /// Opens a new query tab on a given connection, whichever one is active.
+    ///
+    /// SQL generated from a table tab, a dialog or a history entry must open
+    /// here with the connection it was generated for: the active connection
+    /// may have changed since, and Run would then hit the wrong database.
+    pub fn new_query_tab_on(
+        &mut self,
+        connection_id: String,
+        sql: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_mode(Mode::Classic, window, cx);
+        let number = self
+            .tabs
+            .iter()
+            .filter(|tab| matches!(tab.body, TabBody::Query(_)))
+            .count()
+            + 1;
+        let id = self.next_id();
+        let title = i18n::tv("tabs.queryTitle", &[("n", number.to_string())]);
+        let driver = self.table_driver(&connection_id);
+        let mut body = QueryTab::new(connection_id.clone(), driver, sql, window, cx);
+        if driver.is_sql() {
+            let cache = self.schema_cache(&connection_id, cx);
+            body.editor.update(cx, |editor, _| {
+                editor.lsp_mut().completion_provider =
+                    Some(std::rc::Rc::new(completion::SqlCompletion(cache)));
+            });
+            let changes = cx.subscribe(&body.editor, move |this, editor, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let sql = editor.read(cx).value().to_string();
+                    this.load_mentioned_columns(&connection_id, &sql, cx);
+                }
+            });
+            body._editor_changes = Some(changes);
+        }
+        // Ready to type, after whatever the editor starts with.
+        body.editor.update(cx, |editor, cx| {
+            let end = editor.value().len();
+            editor.set_selected_range(end..end, cx);
+            editor.focus(window, cx);
+        });
+        self.tabs.push(Tab {
+            id,
+            title: title.into(),
+            body: TabBody::Query(body),
+        });
+        self.active_tab = Some(id);
+        cx.notify();
+    }
+
+    /// Opens the data preview of a table (or reuses its open tab).
+    pub fn open_table(
+        &mut self,
+        schema: String,
+        table: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(connection_id) = self.active_connection.clone() else {
+            return;
+        };
+        self.set_mode(Mode::Classic, window, cx);
+        let existing = self.tabs.iter().find_map(|tab| match &tab.body {
+            TabBody::Table(view)
+                if view.schema == schema
+                    && view.table == table
+                    && view.connection_id == connection_id =>
+            {
+                Some(tab.id)
+            }
+            _ => None,
+        });
+        if let Some(id) = existing {
+            self.active_tab = Some(id);
+            cx.notify();
+            return;
+        }
+        let id = self.next_id();
+        let driver = self.table_driver(&connection_id);
+        let body = TableTab::new(id, connection_id, schema, table.clone(), driver, window, cx);
+        self.tabs.push(Tab {
+            id,
+            title: table.into(),
+            body: TabBody::Table(body),
+        });
+        self.active_tab = Some(id);
+        self.load_table(id, cx);
+        cx.notify();
+    }
+
+    /// Writes text to a file the user picks in the native save dialog.
+    pub fn save_text_file(&mut self, suggested: &str, content: String, cx: &mut Context<Self>) {
+        self.save_file(suggested, content.into_bytes(), cx);
+    }
+
+    /// Asks where to save, then writes the file.
+    pub fn save_file(&mut self, suggested: &str, content: Vec<u8>, cx: &mut Context<Self>) {
+        let directory = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let picked = cx.prompt_for_new_path(&directory, Some(suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = picked.await {
+                let result = std::fs::write(&path, &content);
+                let _ = this.update(cx, |this, cx| {
+                    let message = match result {
+                        Ok(()) => format!("{} {}", i18n::t("result.copied"), path.display()),
+                        Err(error) => error.to_string(),
+                    };
+                    this.set_status(message);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn run_active_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self
+            .active_tab
+            .filter(|_| self.mode == Mode::Classic && self.settings.is_none())
+        else {
+            return;
+        };
+        let sql = match self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| &tab.body)
+        {
+            Some(TabBody::Query(query)) => query.editor_text(cx),
+            _ => return,
+        };
+        self.request_run(id, sql, false, window, cx);
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = cx.theme().primary;
+        h_flex()
+            .h(px(40.))
+            .flex_shrink_0()
+            .px_3()
+            .gap_2()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().title_bar)
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(accent)
+                    .child("FlashDB"),
+            )
+            .child(div().flex_1())
+            .child(self.render_mode_switch(cx))
+            .child(div().flex_1())
+            .child(
+                Button::new("toolbar-activity")
+                    .ghost()
+                    .small()
+                    .label(i18n::t("activity.title"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx))),
+            )
+            .children((self.mode == Mode::Classic).then(|| {
+                Button::new("toolbar-snippets")
+                    .ghost()
+                    .small()
+                    .label(i18n::t("titlebar.snippets"))
+                    .tooltip(i18n::t("titlebar.toggleSnippets"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx)))
+            }))
+            .child(
+                Button::new("toolbar-settings")
+                    .ghost()
+                    .small()
+                    .selected(self.settings.is_some())
+                    .label(i18n::t("settings.title"))
+                    .on_click(cx.listener(|this, _, window, cx| match this.settings {
+                        Some(_) => this.close_settings(window, cx),
+                        None => this.open_settings(Section::General, window, cx),
+                    })),
+            )
+    }
+
+    fn render_mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let option = |id: &'static str, label: &str, mode: Mode| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .selected(self.mode == mode)
+                .label(i18n::t(label))
+                .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
+        };
+        h_flex()
+            .gap_1()
+            .p(px(2.))
+            .rounded_lg()
+            .bg(cx.theme().muted)
+            .child(option("mode-chat", "chat.modeChat", Mode::Chat))
+            .child(option("mode-classic", "chat.modeClassic", Mode::Classic))
+    }
+
+    fn render_tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_connection = self.active_connection.is_some();
+        let muted = cx.theme().muted_foreground;
+        h_flex()
+            .h(px(38.))
+            .flex_shrink_0()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().sidebar)
+            .overflow_x_hidden()
+            .children(self.tabs.iter().map(|tab| {
+                let id = tab.id;
+                let active = self.active_tab == Some(id);
+                let kind = match tab.body {
+                    TabBody::Query(_) => IconName::SquareTerminal,
+                    TabBody::Table(_) => IconName::Table2,
+                    TabBody::Diagnostics(_) => IconName::Activity,
+                };
+                h_flex()
+                    .id(("tab", id))
+                    .h_full()
+                    .px_3()
+                    .gap_2()
+                    .items_center()
+                    .border_r_1()
+                    .border_color(cx.theme().border)
+                    .cursor_pointer()
+                    .map(|tab| {
+                        if active {
+                            tab.bg(cx.theme().background)
+                        } else {
+                            tab.text_color(muted)
+                        }
+                    })
+                    .child(ui::icon(kind))
+                    .child(div().whitespace_nowrap().child(tab.title.clone()))
+                    .child(
+                        Button::new(("close-tab", id))
+                            .ghost()
+                            .xsmall()
+                            .icon(ui::icon(IconName::X))
+                            .tooltip(i18n::t("tabs.closeTab"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(id, cx);
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(id, cx)))
+            }))
+            .child(
+                div().px_1().child(
+                    Button::new("new-query")
+                        .ghost()
+                        .small()
+                        .icon(ui::icon(IconName::Plus))
+                        .tooltip(i18n::t("tabs.newQuery"))
+                        .disabled(!has_connection)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.new_query_tab(None, window, cx)),
+                        ),
+                ),
+            )
+    }
+
+    fn render_main(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.active_tab;
+        let body = match active.and_then(|id| self.tabs.iter().position(|tab| tab.id == id)) {
+            Some(index) => {
+                let id = self.tabs[index].id;
+                match &self.tabs[index].body {
+                    TabBody::Query(query) => query.render(id, cx).into_any_element(),
+                    TabBody::Table(table) => table.render(id, cx).into_any_element(),
+                    TabBody::Diagnostics(diag) => {
+                        let is_postgres = diag.connection_id.as_deref().is_some_and(|connection| {
+                            self.table_driver(connection) == Driver::Postgres
+                        });
+                        diag.render(id, is_postgres, cx)
+                    }
+                }
+            }
+            None => self.render_home(cx).into_any_element(),
+        };
+        v_flex()
+            .flex_1()
+            // The row around it centers its children; fill the height instead.
+            .h_full()
+            .min_w_0()
+            .min_h_0()
+            .child(self.render_tab_bar(cx))
+            .child(div().flex_1().min_h_0().min_w_0().child(body))
+    }
+
+    /// Names the connection the visible tab runs against, which can differ from
+    /// the one active in the sidebar. Without a tab it names the active one.
+    fn connection_label(&self) -> String {
+        let disconnected = i18n::t("statusbar.disconnected");
+        let Some(profile) = self
+            .active_tab
+            .and_then(|id| self.tab_connection(id))
+            .or_else(|| self.active_connection.clone())
+            .and_then(|id| self.profile(&id))
+        else {
+            return disconnected;
+        };
+        let label = format!("{} · {}", profile.config.name, profile.env_name());
+        if self.connected.contains(&profile.config.id) {
+            label
+        } else {
+            format!("{label} · {disconnected}")
+        }
+    }
+
+    fn render_statusbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let connection = self.connection_label();
+        h_flex()
+            .h(px(24.))
+            .flex_shrink_0()
+            .px_3()
+            .gap_3()
+            .items_center()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(self.status.clone()),
+            )
+            .child(div().whitespace_nowrap().child(connection))
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .key_context("FlashDB")
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .text_sm()
+            .on_action(
+                cx.listener(|this, _: &NewQuery, window, cx| match this.mode {
+                    Mode::Chat => this.new_chat(window, cx),
+                    Mode::Classic => this.new_query_tab(None, window, cx),
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &RunQuery, window, cx| this.run_active_query(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(Section::General, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                if this.settings.is_some() {
+                    this.close_settings(window, cx);
+                } else if let (Mode::Classic, Some(id)) = (this.mode, this.active_tab) {
+                    this.close_tab(id, cx);
+                }
+            }))
+            .child(self.render_toolbar(cx))
+            .map(|window| match self.mode {
+                _ if self.settings.is_some() => window.children(
+                    self.settings
+                        .as_ref()
+                        .map(|page| self.render_settings(page, cx)),
+                ),
+                Mode::Chat => window.child(self.render_chat(cx)),
+                Mode::Classic => window
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.render_sidebar(cx))
+                            .child(self.render_main(cx)),
+                    )
+                    .child(self.render_statusbar(cx)),
+            })
+    }
+}
+
+/// Accent colour `0xRRGGBB` parsed from a profile's `#rrggbb` value.
+pub fn parse_hex_color(value: &str) -> u32 {
+    let digits = value.trim().trim_start_matches('#');
+    u32::from_str_radix(digits, 16).unwrap_or(0x8b8d98)
+}

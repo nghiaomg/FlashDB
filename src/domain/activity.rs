@@ -1,0 +1,300 @@
+//! The activity log: what was run, on which connection, and how it went.
+//! Passwords and tokens are masked before an entry is stored.
+
+use crate::domain::secrets::is_secret_name;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+const MASK: &str = "•••";
+/// Longer statements are cut: a restore runs thousands of rows.
+const MAX_TEXT: usize = 1000;
+pub const LIMIT: usize = 500;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Entry {
+    pub ts: i64,
+    pub connection: String,
+    pub statement: String,
+    pub duration_ms: u64,
+    pub rows: Option<u64>,
+    pub error: Option<String>,
+}
+
+fn words(text: &str) -> impl Iterator<Item = String> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+/// Whether the statement may carry a credential anywhere among its values.
+fn is_sensitive(statement: &str) -> bool {
+    words(statement).any(|word| {
+        is_secret_name(&word)
+            || matches!(
+                word.as_str(),
+                "identified" | "auth" | "requirepass" | "masterauth" | "setuser"
+            )
+    })
+}
+
+/// Replaces every quoted or `$tag$` literal.
+fn mask_literals(text: &str, quotes: &[char]) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(|c: char| c == '$' || quotes.contains(&c)) {
+        let open = if rest[at..].starts_with('$') {
+            let tag = rest[at + 1..]
+                .find('$')
+                .filter(|end| {
+                    rest[at + 1..at + 1 + end]
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+                .map(|end| &rest[at..at + end + 2]);
+            match tag {
+                Some(tag) => tag,
+                None => {
+                    out.push_str(&rest[..=at]);
+                    rest = &rest[at + 1..];
+                    continue;
+                }
+            }
+        } else {
+            &rest[at..at + 1]
+        };
+        out.push_str(&rest[..at]);
+        out.push_str(open);
+        out.push_str(MASK);
+        let body = &rest[at + open.len()..];
+        // A doubled or escaped quote does not end the literal.
+        let mut end = None;
+        let mut skip = 0;
+        for (index, c) in body.char_indices() {
+            if index < skip {
+                continue;
+            }
+            if c == '\\' && open != "$" {
+                skip = index + 2;
+            } else if body[index..].starts_with(open) {
+                let after = index + open.len();
+                if open.len() == 1 && body[after..].starts_with(open) {
+                    skip = after + 1;
+                } else {
+                    end = Some(after);
+                    break;
+                }
+            }
+        }
+        match end {
+            Some(end) => {
+                out.push_str(open);
+                rest = &body[end..];
+            }
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn mask_json(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (name, value) in map.iter_mut() {
+                if is_secret_name(name) {
+                    *value = Value::from(MASK);
+                } else {
+                    mask_json(value);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(mask_json),
+        _ => {}
+    }
+}
+
+/// Whether the statement spells out a password. Such a statement is kept out
+/// of the query history: masked there, running it again would set the mask.
+pub fn holds_password(statement: &str) -> bool {
+    let named = words(statement).any(|word| {
+        [
+            "password",
+            "passwd",
+            "pwd",
+            "identified",
+            "requirepass",
+            "masterauth",
+        ]
+        .iter()
+        .any(|part| word.contains(part))
+            || word == "auth"
+            || word == "setuser"
+    });
+    named && !statement.contains(MASK) && mask(statement.trim()).contains(MASK)
+}
+
+fn mask(text: &str) -> String {
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut value) if value.is_object() => {
+            mask_json(&mut value);
+            value.to_string()
+        }
+        _ if is_sensitive(text) => {
+            let masked = mask_literals(text, &['\'', '"']);
+            // Redis and `\password` style values stand unquoted.
+            let command = words(text).next().unwrap_or_default();
+            if matches!(
+                command.as_str(),
+                "auth" | "acl" | "config" | "hset" | "set" | "hmset"
+            ) {
+                let keep = if command == "auth" { 1 } else { 2 };
+                let head: Vec<&str> = masked.split_whitespace().take(keep).collect();
+                format!("{} {MASK}", head.join(" "))
+            } else {
+                mask_bare_values(&masked)
+            }
+        }
+        _ => text.to_string(),
+    }
+}
+
+/// `statement` as it may be stored.
+pub fn sanitize(statement: &str) -> String {
+    let mut clean = mask(statement.trim());
+    if let Some((end, _)) = clean.char_indices().nth(MAX_TEXT) {
+        clean.truncate(end);
+        clean.push('…');
+    }
+    clean
+}
+
+/// Masks `password=value` written without quotes.
+fn mask_bare_values(text: &str) -> String {
+    text.split_inclusive(char::is_whitespace)
+        .map(|part| match part.split_once('=') {
+            Some((name, value)) if is_secret_name(name) && !value.trim().is_empty() => {
+                if value.starts_with('\'') {
+                    part.to_string()
+                } else {
+                    let space = &value[value.trim_end().len()..];
+                    format!("{name}={MASK}{space}")
+                }
+            }
+            _ => part.to_string(),
+        })
+        .collect()
+}
+
+/// An error of `statement`: servers quote values back.
+pub fn sanitize_error(error: &str, statement: &str) -> String {
+    if is_sensitive(statement) || is_sensitive(error) {
+        mask_literals(error.split("DETAIL").next().unwrap_or(""), &['\'', '"'])
+    } else {
+        error.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    All,
+    Changes,
+    Errors,
+}
+
+/// Whether the statement changed something, going by its first word.
+pub fn is_change(statement: &str) -> bool {
+    let text = statement.trim_start();
+    let first = words(text).next().unwrap_or_default();
+    !matches!(
+        first.as_str(),
+        "select" | "show" | "explain" | "with" | "describe" | "desc" | "get" | "find"
+    )
+}
+
+impl Entry {
+    pub fn matches(&self, kind: Kind, needle: &str) -> bool {
+        let kind = match kind {
+            Kind::All => true,
+            Kind::Changes => is_change(&self.statement),
+            Kind::Errors => self.error.is_some(),
+        };
+        let needle = needle.trim().to_lowercase();
+        kind && (needle.is_empty()
+            || self.statement.to_lowercase().contains(&needle)
+            || self.connection.to_lowercase().contains(&needle))
+    }
+}
+
+pub fn to_csv(entries: &[&Entry]) -> String {
+    let field = |text: &str| {
+        // A leading =, +, - or @ is run as a formula by spreadsheets.
+        let guard = if text.starts_with(['=', '+', '-', '@']) {
+            "'"
+        } else {
+            ""
+        };
+        format!("\"{guard}{}\"", text.replace('"', "\"\""))
+    };
+    let mut out = "time,connection,duration_ms,rows,statement,error\n".to_string();
+    for entry in entries {
+        let time = chrono::DateTime::from_timestamp_millis(entry.ts)
+            .map(|time| time.to_rfc3339())
+            .unwrap_or_default();
+        out += &format!(
+            "{time},{},{},{},{},{}\n",
+            field(&entry.connection),
+            entry.duration_ms,
+            entry.rows.map(|rows| rows.to_string()).unwrap_or_default(),
+            field(&entry.statement),
+            field(entry.error.as_deref().unwrap_or("")),
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credentials_are_masked_before_storing() {
+        for statement in [
+            "CREATE ROLE a PASSWORD 'hunter2'",
+            "CREATE ROLE a PASSWORD $x$hunter2$x$",
+            "CREATE USER a IDENTIFIED BY \"hunter2\"",
+            "ALTER ROLE a PASSWORD 'it''s hunter2'",
+            "INSERT INTO t (password) VALUES ('hunter2')",
+            "UPDATE t SET api_key=hunter2",
+            "AUTH hunter2",
+            "CONFIG SET requirepass hunter2",
+            r#"{"createUser":"a","pwd":"hunter2"}"#,
+        ] {
+            let clean = sanitize(statement);
+            assert!(!clean.contains("hunter2"), "{statement} -> {clean}");
+        }
+        assert_eq!(sanitize("SELECT 'x' FROM t"), "SELECT 'x' FROM t");
+        assert!(!sanitize_error("bad value \"hunter2\"", "SET password = 1").contains("hunter2"));
+    }
+
+    #[test]
+    fn only_statements_with_a_password_stay_out_of_history() {
+        assert!(holds_password("alter role a password 'hunter2'"));
+        assert!(holds_password("AUTH hunter2"));
+        assert!(holds_password(r#"{"createUser":"a","pwd":"hunter2"}"#));
+        assert!(!holds_password("SELECT password FROM users"));
+        assert!(!holds_password("SELECT * FROM tokens WHERE name = 'x'"));
+    }
+
+    #[test]
+    fn filters_and_exports() {
+        let entry = Entry {
+            statement: "=1+1".into(),
+            connection: "shop".into(),
+            ..Entry::default()
+        };
+        assert!(entry.matches(Kind::Changes, "SHOP"));
+        assert!(!entry.matches(Kind::Errors, ""));
+        assert!(to_csv(&[&entry]).contains("\"'=1+1\""));
+    }
+}
