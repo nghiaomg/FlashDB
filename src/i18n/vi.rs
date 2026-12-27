@@ -376,6 +376,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "messages.openTransaction",
         "Hãy commit hoặc rollback transaction đang mở trước.",
     ),
+    ("result.set", "Kết quả {n}"),
+    (
+        "result.partial",
+        "Đang hiện {count} dòng đầu. Xuất file và biểu đồ chỉ dùng phần đã tải.",
+    ),
+    ("result.loadMore", "Tải thêm"),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

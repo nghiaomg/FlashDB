@@ -376,6 +376,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "messages.openTransaction",
         "Commit or roll back the open transaction first.",
     ),
+    ("result.set", "Result {n}"),
+    (
+        "result.partial",
+        "Showing the first {count} rows. Export and charts use only what is loaded.",
+    ),
+    ("result.loadMore", "Load more"),
     ("classic.export", "Export"),
     (
         "classic.runHint",

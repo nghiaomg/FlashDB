@@ -182,6 +182,56 @@ pub async fn query_run(backend: &Backend, connection_id: &str, sql: &str) -> Val
     reply
 }
 
+/// [`query_run`] for the editor: every statement's result, in `results`, with
+/// unbounded reads cut to their first page.
+pub async fn query_script(backend: &Backend, connection_id: &str, sql: &str) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    let start = Instant::now();
+    let mut reply = match conn.run_script(sql).await {
+        Ok(results) => {
+            let elapsed = start.elapsed().as_millis();
+            let results: Vec<Value> = results
+                .into_iter()
+                .map(|result| {
+                    let mut value = ok_query(result.output, elapsed);
+                    value["statement"] = json!(result.statement);
+                    value["more"] = json!(result.more);
+                    value
+                })
+                .collect();
+            json!({ "ok": true, "elapsedMs": elapsed as u64, "results": results })
+        }
+        Err(error) => fail(error),
+    };
+    reply["inTransaction"] = json!(conn.in_transaction());
+    reply
+}
+
+/// The next rows of a statement [`query_script`] cut short.
+pub async fn query_page(
+    backend: &Backend,
+    connection_id: &str,
+    statement: &str,
+    offset: usize,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    let start = Instant::now();
+    match conn.run_page(statement, offset).await {
+        Ok((output, more)) => {
+            let mut reply = ok_query(output, start.elapsed().as_millis());
+            reply["more"] = json!(more);
+            reply
+        }
+        Err(error) => fail(error),
+    }
+}
+
 /// [`query_run`] for a script nobody has reviewed: the database refuses writes.
 pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) -> Value {
     let mut conn = match active_connection(backend, connection_id).await {
@@ -333,6 +383,20 @@ pub async fn run_cancellable(
     if !explain {
         record_reply(backend, connection_id, sql, start, &reply);
     }
+    reply
+}
+
+/// [`run_cancellable`] through [`query_script`].
+pub async fn script_cancellable(
+    backend: &Backend,
+    key: &str,
+    connection_id: &str,
+    sql: &str,
+) -> Value {
+    let start = Instant::now();
+    let work = query_script(backend, connection_id, sql);
+    let reply = with_cancellation(backend, key, work).await;
+    record_reply(backend, connection_id, sql, start, &reply);
     reply
 }
 
@@ -660,6 +724,44 @@ mod read_only_tests {
         assert_eq!(batch["error"], crate::backend::drivers::OPEN_TRANSACTION);
         let ended = query_run(&backend, "tx", "ROLLBACK").await;
         assert_eq!(ended["inTransaction"], false, "{ended}");
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Every statement answers, and a long read arrives a page at a time.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+    async fn a_script_keeps_every_result_and_pages_long_reads() {
+        let host = std::env::var("FLASHDB_TEST_PG").expect("FLASHDB_TEST_PG");
+        let path = std::env::temp_dir().join(format!("flashdb-page-{}.json", std::process::id()));
+        let backend = Backend::new(Store::open(path.clone()).unwrap());
+        let profile = Profile {
+            config: ConnectionConfig {
+                id: "page".into(),
+                driver: Driver::Postgres,
+                host,
+                port: 5432,
+                database: "shop".into(),
+                user: "postgres".into(),
+                password: "test".into(),
+                ..ConnectionConfig::default()
+            },
+            ..Profile::default()
+        };
+        prefs::set_connections(&backend.store, &[profile]);
+        assert_eq!(connection_connect(&backend, "page").await["ok"], true);
+
+        let series = "SELECT n FROM generate_series(1, 2500) n";
+        let reply = query_script(&backend, "page", &format!("SELECT 1; {series};")).await;
+        let results = reply["results"].as_array().expect("results");
+        assert_eq!(results.len(), 2, "{reply}");
+        assert_eq!(results[0]["more"], false);
+        assert_eq!(results[1]["rowCount"], 1000);
+        assert_eq!(results[1]["more"], true);
+
+        let statement = results[1]["statement"].as_str().unwrap().to_string();
+        let last = query_page(&backend, "page", &statement, 2000).await;
+        assert_eq!(last["rowCount"], 500, "{last}");
+        assert_eq!(last["more"], false);
         let _ = std::fs::remove_file(path);
     }
 }

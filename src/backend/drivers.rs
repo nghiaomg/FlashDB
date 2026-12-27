@@ -4,7 +4,7 @@ use crate::backend::redis_driver::{RedisSession, split_redis_commands, tokenize}
 use crate::backend::ssh_tunnel::{self, SshTunnel};
 use crate::backend::types::{SshTunnelSettings, TlsSettings};
 use crate::backend::vault;
-use crate::domain::query_guard::transaction_after;
+use crate::domain::query_guard::{page_query, transaction_after};
 use crate::domain::read_only;
 use mysql_async::prelude::Queryable;
 use serde_json::{Map, Value, json};
@@ -196,6 +196,88 @@ impl Conn {
             self.in_transaction.store(open, Ordering::Relaxed);
         }
         result
+    }
+
+    /// [`Conn::run_query`] that keeps the result of every statement and loads
+    /// only the first page of an unbounded read.
+    pub async fn run_script(&self, sql: &str) -> Result<Vec<StatementResult>, String> {
+        self.guard(sql)?;
+        if !self.driver().is_sql() {
+            let output = self.send(sql).await?;
+            return Ok(vec![StatementResult {
+                output,
+                statement: sql.to_string(),
+                more: false,
+            }]);
+        }
+        let statements = db::split_sql_statements(self.driver(), sql);
+        let pages: Vec<Option<String>> = statements
+            .iter()
+            // One row past the page tells whether there are more.
+            .map(|statement| page_query(statement, PAGE_ROWS + 1, 0))
+            .collect();
+        let sent: Vec<String> = pages
+            .iter()
+            .zip(&statements)
+            .map(|(page, statement)| page.as_ref().unwrap_or(statement).clone())
+            .collect();
+        let result = self.send_all(&sent).await;
+        let open = transaction_after(self.driver(), sql, self.in_transaction(), result.is_err());
+        self.in_transaction.store(open, Ordering::Relaxed);
+        Ok(result?
+            .into_iter()
+            .zip(statements)
+            .zip(pages)
+            .map(|((mut output, statement), page)| {
+                let more = page.is_some() && output.rows.len() > PAGE_ROWS;
+                if more {
+                    output.rows.truncate(PAGE_ROWS);
+                }
+                StatementResult {
+                    output,
+                    statement,
+                    more,
+                }
+            })
+            .collect())
+    }
+
+    /// The page of `statement` that starts after `offset` rows, and whether
+    /// another follows.
+    pub async fn run_page(
+        &self,
+        statement: &str,
+        offset: usize,
+    ) -> Result<(QueryOutput, bool), String> {
+        let paged = page_query(statement, PAGE_ROWS + 1, offset)
+            .ok_or_else(|| "This statement cannot be paged".to_string())?;
+        self.guard(&paged)?;
+        let mut output = self.send(&paged).await?;
+        let more = output.rows.len() > PAGE_ROWS;
+        output.rows.truncate(PAGE_ROWS);
+        Ok((output, more))
+    }
+
+    async fn send_all(&self, statements: &[String]) -> Result<Vec<QueryOutput>, String> {
+        match &self.inner {
+            ConnKind::Postgres(client) => run_pg_all(client, statements).await,
+            ConnKind::MySql(client) => {
+                let mut guard = client.lock().await;
+                run_mysql_all(&mut guard, statements).await
+            }
+            ConnKind::DuckDb(conn) => {
+                let (conn, statements) = (conn.clone(), statements.to_vec());
+                tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
+                    run_duckdb_all(&guard, &statements)
+                })
+                .await
+                .map_err(driver_error)?
+            }
+            ConnKind::Mongo(_) | ConnKind::Redis(_) => {
+                Err("Scripts need a SQL connection".to_string())
+            }
+        }
     }
 
     async fn send(&self, sql: &str) -> Result<QueryOutput, String> {
@@ -839,14 +921,30 @@ fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String> {
     Ok(ConnKind::DuckDb(Arc::new(StdMutex::new(connection))))
 }
 
+/// How many rows of one read a script run loads at a time.
+pub const PAGE_ROWS: usize = 1000;
+
+/// What one statement of a script gave back.
+pub struct StatementResult {
+    pub output: QueryOutput,
+    pub statement: String,
+    /// Whether the statement was cut at [`PAGE_ROWS`].
+    pub more: bool,
+}
+
 async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutput, String> {
     let statements = db::split_sql_statements(Driver::Postgres, sql);
-    if statements.is_empty() {
-        return Ok(QueryOutput::default());
-    }
+    let outputs = run_pg_all(client, &statements).await?;
+    Ok(QueryOutput::last_row_output(outputs))
+}
+
+async fn run_pg_all(
+    client: &tokio_postgres::Client,
+    statements: &[String],
+) -> Result<Vec<QueryOutput>, String> {
     let mut outputs = Vec::new();
     for statement in statements {
-        let prepared_fields: Vec<Field> = match client.prepare(&statement).await {
+        let prepared_fields: Vec<Field> = match client.prepare(statement).await {
             Ok(prepared) => prepared
                 .columns()
                 .iter()
@@ -857,10 +955,7 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutpu
                 .collect(),
             Err(_) => Vec::new(),
         };
-        let messages = client
-            .simple_query(&statement)
-            .await
-            .map_err(driver_error)?;
+        let messages = client.simple_query(statement).await.map_err(driver_error)?;
         let mut fields = prepared_fields;
         let mut rows = Vec::new();
         let mut affected = 0u64;
@@ -902,10 +997,10 @@ async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutpu
             fields,
             rows,
             affected,
-            command: db::leading_keyword(&statement).unwrap_or_default(),
+            command: db::leading_keyword(statement).unwrap_or_default(),
         });
     }
-    Ok(QueryOutput::last_row_output(outputs))
+    Ok(outputs)
 }
 
 async fn pg_transaction(
@@ -932,9 +1027,14 @@ async fn pg_transaction(
 
 async fn run_mysql_locked(conn: &mut mysql_async::Conn, sql: &str) -> Result<QueryOutput, String> {
     let statements = db::split_sql_statements(Driver::MySql, sql);
-    if statements.is_empty() {
-        return Ok(QueryOutput::default());
-    }
+    let outputs = run_mysql_all(conn, &statements).await?;
+    Ok(QueryOutput::last_row_output(outputs))
+}
+
+async fn run_mysql_all(
+    conn: &mut mysql_async::Conn,
+    statements: &[String],
+) -> Result<Vec<QueryOutput>, String> {
     let mut outputs = Vec::new();
     for statement in statements {
         let mut result = conn
@@ -970,10 +1070,10 @@ async fn run_mysql_locked(conn: &mut mysql_async::Conn, sql: &str) -> Result<Que
             fields,
             rows,
             affected,
-            command: db::leading_keyword(&statement).unwrap_or_default(),
+            command: db::leading_keyword(statement).unwrap_or_default(),
         });
     }
-    Ok(QueryOutput::last_row_output(outputs))
+    Ok(outputs)
 }
 
 /// Resolve the primary transaction outcome without letting a secondary
@@ -1110,14 +1210,18 @@ async fn duckdb_transaction(
 
 fn run_duckdb(conn: &duckdb::Connection, sql: &str) -> Result<QueryOutput, String> {
     let statements = db::split_sql_statements(Driver::DuckDb, sql);
-    if statements.is_empty() {
-        return Ok(QueryOutput::default());
-    }
-    let mut outputs = Vec::new();
-    for statement in statements {
-        outputs.push(run_duckdb_statement(conn, &statement)?);
-    }
+    let outputs = run_duckdb_all(conn, &statements)?;
     Ok(QueryOutput::last_row_output(outputs))
+}
+
+fn run_duckdb_all(
+    conn: &duckdb::Connection,
+    statements: &[String],
+) -> Result<Vec<QueryOutput>, String> {
+    statements
+        .iter()
+        .map(|statement| run_duckdb_statement(conn, statement))
+        .collect()
 }
 
 fn run_duckdb_statement(conn: &duckdb::Connection, statement: &str) -> Result<QueryOutput, String> {

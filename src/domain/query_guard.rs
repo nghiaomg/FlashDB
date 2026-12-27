@@ -303,6 +303,35 @@ pub fn count_query(driver: Driver, sql: &str) -> Option<String> {
     Some(count)
 }
 
+/// `statement` cut to `limit` rows from `offset`, when it is a plain read that
+/// sets no bounds of its own.
+pub fn page_query(statement: &str, limit: usize, offset: usize) -> Option<String> {
+    let tokens = tokenize(statement);
+    let mut depth = 0i32;
+    let mut words = Vec::new();
+    let mut body = String::new();
+    for (kind, text) in tokens {
+        match (kind, text) {
+            (Kind::Punct, "(") => depth += 1,
+            (Kind::Punct, ")") => depth -= 1,
+            (Kind::Punct, ";") if depth == 0 => continue,
+            (Kind::Word, _) if depth == 0 => words.push(text.to_ascii_lowercase()),
+            _ => {}
+        }
+        body.push_str(text);
+    }
+    let bounded = [
+        "limit", "offset", "fetch", "for", "into", "insert", "update", "delete",
+    ];
+    if !matches!(words.first()?.as_str(), "select" | "with")
+        || words.iter().any(|word| bounded.contains(&word.as_str()))
+    {
+        return None;
+    }
+    // On its own line, past any comment the statement ends with.
+    Some(format!("{}\nLIMIT {limit} OFFSET {offset}", body.trim()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,5 +416,28 @@ mod tests {
             true,
             false
         ));
+    }
+
+    #[test]
+    fn pages_only_unbounded_reads() {
+        let page = |sql| page_query(sql, 11, 20);
+        assert_eq!(
+            page("select * from a; ").as_deref(),
+            Some("select * from a\nLIMIT 11 OFFSET 20")
+        );
+        assert_eq!(
+            page("with x as (select 1 limit 1) select * from x -- all").as_deref(),
+            Some("with x as (select 1 limit 1) select * from x -- all\nLIMIT 11 OFFSET 20")
+        );
+        for sql in [
+            "select * from a limit 5",
+            "select * from a for update",
+            "select * into b from a",
+            "with x as (select 1) delete from a",
+            "update a set b = 1",
+            "show tables",
+        ] {
+            assert_eq!(page(sql), None, "{sql}");
+        }
     }
 }
