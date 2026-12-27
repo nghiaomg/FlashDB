@@ -455,13 +455,15 @@ async fn a_chat_script_after_passwords_is_never_offered(cx: &mut TestAppContext)
             )
             .unwrap();
         view.chat.current.connection_id = STAGING.to_string();
+        // On its last step, so the refusal is not sent back to a model: that
+        // request would wake the test from another thread, now and then.
+        view.chat.steps = usize::MAX - 1;
         view.receive_reply(Ok(reply), cx);
         let first = view.chat.current.items.iter().find_map(|item| match item {
             crate::domain::chat::Item::Assistant { queries, .. } => queries.first(),
             _ => None,
         });
         assert_eq!(first.map(|q| q.state.clone()), Some(crate::domain::chat::State::Failed));
-        view.stop_chat(cx);
     });
 }
 

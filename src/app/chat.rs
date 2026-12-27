@@ -37,7 +37,7 @@ pub struct ChatState {
     stop: Option<oneshot::Sender<()>>,
     /// Bumped on stop, so that late results are dropped.
     turn: u64,
-    steps: usize,
+    pub(super) steps: usize,
 }
 
 impl ChatState {
