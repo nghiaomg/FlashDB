@@ -3,7 +3,7 @@
 //! These structs keep secret material out of `Debug`/error output and centralize
 //! fail-closed validation for the bastion and certificate settings.
 
-use crate::backend::db::ConnectionConfig;
+use crate::core::model::driver::ConnectionConfig;
 use std::fmt;
 
 #[derive(Clone, Default, PartialEq, Eq)]

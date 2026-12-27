@@ -1,5 +1,6 @@
-use crate::backend::db::{self, ConnectionConfig, Field, QueryOutput};
 use crate::backend::types::TlsSettings;
+use crate::core::model::driver::ConnectionConfig;
+use crate::core::model::query::{Field, QueryOutput};
 use mongodb::bson::{Bson, Document, doc, to_bson};
 use mongodb::error::ErrorKind;
 use mongodb::options::{ClientOptions, FindOptions};
@@ -14,7 +15,7 @@ const SAMPLE_DOCS: i64 = 25;
 
 /// Redact credential-bearing text before it crosses the IPC boundary.
 fn driver_error<E: std::fmt::Display>(error: E) -> String {
-    db::redact_credentials(&error.to_string())
+    crate::core::security::redact::redact_credentials(&error.to_string())
 }
 
 pub struct MongoSession {
@@ -654,9 +655,9 @@ fn mongo_uri(
         .option("srv")
         .map(|value| value.eq_ignore_ascii_case("true") || value == "1")
         .unwrap_or(false);
-    let ssl_enabled = config.tls_policy() != crate::backend::db::TlsPolicy::Disabled;
+    let ssl_enabled = config.tls_policy() != crate::core::model::driver::TlsPolicy::Disabled;
     // Blocks TLS-downgrade options and percent-encodes all option values.
-    let mut params = db::sanitize_uri_options(config, ssl_enabled)?
+    let mut params = crate::core::engine::uri::sanitize_uri_options(config, ssl_enabled)?
         .into_iter()
         .filter(|(key, _)| !key.eq_ignore_ascii_case("srv"))
         .collect::<Vec<_>>();
@@ -668,12 +669,15 @@ fn mongo_uri(
         params.push(("tls".to_string(), "true".to_string()));
     }
     if !tls.ca_cert_path.is_empty() {
-        params.push(("tlsCAFile".to_string(), db::uri_encode(&tls.ca_cert_path)));
+        params.push((
+            "tlsCAFile".to_string(),
+            crate::core::engine::uri::uri_encode(&tls.ca_cert_path),
+        ));
     }
     if let Some(path) = bundle {
         params.push((
             "tlsCertificateKeyFile".to_string(),
-            db::uri_encode(&path.to_string_lossy()),
+            crate::core::engine::uri::uri_encode(&path.to_string_lossy()),
         ));
     }
     let mut uri = String::from(if use_srv {
@@ -682,22 +686,22 @@ fn mongo_uri(
         "mongodb://"
     });
     if !config.user.is_empty() {
-        uri.push_str(&db::uri_encode(&config.user));
+        uri.push_str(&crate::core::engine::uri::uri_encode(&config.user));
         if !config.password.is_empty() {
             uri.push(':');
-            uri.push_str(&db::uri_encode(&config.password));
+            uri.push_str(&crate::core::engine::uri::uri_encode(&config.password));
         }
         uri.push('@');
     }
     if use_srv {
-        uri.push_str(&db::uri_encode(config.host.trim()));
+        uri.push_str(&crate::core::engine::uri::uri_encode(config.host.trim()));
     } else {
         if config.host.contains(':') && !config.host.starts_with('[') {
             uri.push('[');
-            uri.push_str(&db::uri_encode(&config.host));
+            uri.push_str(&crate::core::engine::uri::uri_encode(&config.host));
             uri.push(']');
         } else {
-            uri.push_str(&db::uri_encode(&config.host));
+            uri.push_str(&crate::core::engine::uri::uri_encode(&config.host));
         }
         if config.port != 0 {
             uri.push(':');
@@ -705,7 +709,9 @@ fn mongo_uri(
         }
     }
     uri.push('/');
-    uri.push_str(&db::uri_encode(config.database.trim()));
+    uri.push_str(&crate::core::engine::uri::uri_encode(
+        config.database.trim(),
+    ));
 
     if !params.is_empty() {
         uri.push('?');
@@ -1304,13 +1310,13 @@ mod tests {
     #[test]
     fn mongo_uris_include_credentials_and_tls() {
         let config = ConnectionConfig {
-            driver: crate::backend::db::Driver::MongoDb,
+            driver: crate::core::model::driver::Driver::MongoDb,
             host: "db.local".to_string(),
             port: 27017,
             database: "app".to_string(),
             user: "user".to_string(),
             password: "p@ss".to_string(),
-            ssl: Some(crate::backend::db::SslSetting::Bool(true)),
+            ssl: Some(crate::core::model::driver::SslSetting::Bool(true)),
             ..Default::default()
         };
         let uri = mongo_uri(&config, &TlsSettings::from_config(&config), None).unwrap();
@@ -1321,10 +1327,10 @@ mod tests {
     #[test]
     fn mongo_uri_blocks_tls_downgrade_and_encodes_host() {
         let mut config = ConnectionConfig {
-            driver: crate::backend::db::Driver::MongoDb,
+            driver: crate::core::model::driver::Driver::MongoDb,
             host: "db.local?tls=false".to_string(),
             port: 27017,
-            ssl: Some(crate::backend::db::SslSetting::Bool(true)),
+            ssl: Some(crate::core::model::driver::SslSetting::Bool(true)),
             ..Default::default()
         };
         let uri = mongo_uri(&config, &TlsSettings::from_config(&config), None).unwrap();

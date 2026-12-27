@@ -1,7 +1,7 @@
 //! What depends on a PostgreSQL table or column, read before dropping or
 //! changing it.
 
-use crate::backend::db::Driver;
+use crate::core::model::driver::Driver;
 use crate::domain::dialect::{quote_ident, string_literal};
 
 /// Rows of (`kind`, `name`, `detail`, `statement`). `statement` is what has to

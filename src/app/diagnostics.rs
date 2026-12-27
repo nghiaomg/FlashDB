@@ -6,8 +6,8 @@
 
 use super::grid::{fields_from_reply, rows_from_reply};
 use super::{AppView, Tab, TabBody, run_backend};
-use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::Driver;
 use crate::domain::pg_admin::{self, Catalog};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;

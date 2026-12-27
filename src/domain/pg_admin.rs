@@ -2,7 +2,8 @@
 //! designer writes. Port of the parts of `lib/pgAdminSuite.ts` the UI uses.
 //! Scripts are opened in a query tab to be read before they run.
 
-use crate::backend::db::{Driver, string_literal};
+use crate::core::model::driver::Driver;
+use crate::core::sql::quote::string_literal;
 use crate::domain::dialect::{quote_ident, quote_qualified};
 
 /// Sizes and dead rows of user tables, worst first. A table is worth a vacuum

@@ -1,5 +1,6 @@
-use crate::backend::db::{self, ConnectionConfig, Field, QueryOutput};
 use crate::backend::types::TlsSettings;
+use crate::core::model::driver::ConnectionConfig;
+use crate::core::model::query::{Field, QueryOutput};
 use redis::aio::ConnectionManager;
 use redis::{ClientTlsConfig, TlsCertificates, Value as RedisValue, cmd};
 use serde_json::{Map, Value};
@@ -28,7 +29,7 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
 
 /// Redact credential-bearing text before it crosses the IPC boundary.
 fn driver_error<E: std::fmt::Display>(error: E) -> String {
-    db::redact_credentials(&error.to_string())
+    crate::core::security::redact::redact_credentials(&error.to_string())
 }
 
 pub struct RedisSession {
@@ -554,7 +555,7 @@ async fn scan_keys(
 }
 
 fn redis_url(config: &ConnectionConfig) -> Result<String, String> {
-    let scheme = if config.tls_policy() != crate::backend::db::TlsPolicy::Disabled {
+    let scheme = if config.tls_policy() != crate::core::model::driver::TlsPolicy::Disabled {
         "rediss"
     } else {
         "redis"
@@ -584,7 +585,7 @@ fn redis_url(config: &ConnectionConfig) -> Result<String, String> {
         url.push('/');
         url.push_str(&encode_component(database));
     }
-    let params = db::sanitize_uri_options(config, scheme == "rediss")?;
+    let params = crate::core::engine::uri::sanitize_uri_options(config, scheme == "rediss")?;
     if !params.is_empty() {
         url.push('?');
         url.push_str(
@@ -1242,7 +1243,7 @@ mod tests {
     #[test]
     fn redis_urls_include_credentials_and_tls() {
         let mut config = ConnectionConfig {
-            driver: crate::backend::db::Driver::Redis,
+            driver: crate::core::model::driver::Driver::Redis,
             host: "cache.local".to_string(),
             port: 6379,
             database: "2".to_string(),
@@ -1254,7 +1255,7 @@ mod tests {
             redis_url(&config).unwrap(),
             "redis://default:p%40ss%20word@cache.local:6379/2"
         );
-        config.ssl = Some(crate::backend::db::SslSetting::Bool(true));
+        config.ssl = Some(crate::core::model::driver::SslSetting::Bool(true));
         assert!(redis_url(&config).unwrap().starts_with("rediss://"));
         assert!(redis_url(&config).unwrap().ends_with("tls=true"));
     }
@@ -1262,10 +1263,10 @@ mod tests {
     #[test]
     fn redis_uri_blocks_tls_downgrade_and_encodes_values() {
         let mut config = ConnectionConfig {
-            driver: crate::backend::db::Driver::Redis,
+            driver: crate::core::model::driver::Driver::Redis,
             host: "cache.local".to_string(),
             port: 6379,
-            ssl: Some(crate::backend::db::SslSetting::Bool(true)),
+            ssl: Some(crate::core::model::driver::SslSetting::Bool(true)),
             ..Default::default()
         };
         config

@@ -42,11 +42,11 @@ mod table_tab;
 mod tests;
 mod ui;
 
-use crate::backend::db::Driver;
 use crate::backend::prefs;
 use crate::backend::service::{self, Backend};
 use crate::backend::store::Store;
 use crate::backend::vault::SystemVault;
+use crate::core::model::driver::Driver;
 use crate::domain::profile::Profile;
 use crate::domain::workspace::{ColorScheme, Snippet};
 use crate::i18n::{self, Language};

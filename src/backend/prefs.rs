@@ -2,9 +2,9 @@
 //! the same dotted keys (`connections`, `preferences.queryHistory`, …) are
 //! read and written through the JSON [`Store`].
 
-use crate::backend::db::ConnectionConfig;
 use crate::backend::store::Store;
 use crate::backend::vault::MARK;
+use crate::core::model::driver::ConnectionConfig;
 use crate::domain::activity::{self, Entry};
 use crate::domain::chat::Conversation;
 use crate::domain::llm::Config;

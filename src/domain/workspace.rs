@@ -48,7 +48,7 @@ pub struct DeleteHistoryEntry {
     /// Column types of `row`, so a rollback can write each value back in its
     /// column's own syntax.
     #[serde(default)]
-    pub fields: Vec<crate::backend::db::Field>,
+    pub fields: Vec<crate::core::model::query::Field>,
     pub deleted_at: i64,
     pub connection_id: String,
     pub sql_used: String,

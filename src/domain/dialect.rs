@@ -1,7 +1,7 @@
 //! Per-engine SQL dialect rules used by the UI (quoting, casts, operators,
 //! default schema). Port of the former `src/lib/dialect.ts`.
 
-use crate::backend::db::Driver;
+use crate::core::model::driver::Driver;
 
 pub fn driver_label(driver: Driver) -> &'static str {
     match driver {
@@ -73,5 +73,5 @@ pub fn json_cast(driver: Driver, literal: &str) -> String {
 }
 
 pub fn uuid_expr(driver: Driver) -> &'static str {
-    crate::backend::db::uuid_expr(driver)
+    crate::core::sql::quote::uuid_expr(driver)
 }

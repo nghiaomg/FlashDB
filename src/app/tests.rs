@@ -7,10 +7,10 @@
 use super::grid::GridField;
 use super::history::HistoryTab;
 use super::{AppView, TabBody};
-use crate::backend::db::{ConnectionConfig, Driver};
 use crate::backend::prefs;
 use crate::backend::snapshot::ForeignKey;
 use crate::backend::store::Store;
+use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::domain::profile::Profile;
 use crate::domain::session::SavedTab;
 use crate::domain::sql_builders::ColumnInfo;

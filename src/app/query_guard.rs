@@ -3,9 +3,9 @@
 
 use super::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
 use super::{AppView, run_backend};
-use crate::backend::db::Driver;
 use crate::backend::drivers::OPEN_TRANSACTION;
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::Driver;
 use crate::domain::dry_run;
 use crate::domain::query_guard::{bind_params, extract_params, risks};
 use crate::i18n;

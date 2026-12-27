@@ -82,7 +82,7 @@ fn redacted(secret: &Option<String>) -> &'static str {
 
 /// Strip secrets from free-form process output before it crosses IPC.
 pub fn redact_output(text: &str, secrets: &[String]) -> String {
-    let mut output = crate::backend::db::redact_credentials(text);
+    let mut output = crate::core::security::redact::redact_credentials(text);
     for secret in secrets.iter().filter(|value| !value.is_empty()) {
         output = output.replace(secret.as_str(), "[REDACTED]");
     }

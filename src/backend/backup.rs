@@ -2,10 +2,11 @@
 //! PostgreSQL client tools. The table definitions come from the engine itself,
 //! so types, defaults and constraints survive. Replaces `src/lib/backup.ts`.
 
-use crate::backend::db::{ConnectionConfig, Driver, split_sql_statements};
 use crate::backend::native_ops::{NativeCliRequest, run_native_db_cli};
 use crate::backend::service::{self, Backend};
 use crate::backend::snapshot::{self, TableInfo};
+use crate::core::model::driver::{ConnectionConfig, Driver};
+use crate::core::sql::split::split_sql_statements;
 use crate::domain::backup_file::{self, Problem};
 use crate::domain::dialect::{quote_ident, quote_qualified, string_literal};
 use crate::domain::sql_builders::value_to_sql_literal;

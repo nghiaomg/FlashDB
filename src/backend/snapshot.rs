@@ -1,8 +1,8 @@
 //! Reads the tables of a SQL database with their keys, indexes and row
 //! estimates, for the ER diagram and the schema check.
 
-use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::Driver;
 use crate::domain::dialect::string_literal;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -198,8 +198,8 @@ pub async fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::db::ConnectionConfig;
     use crate::backend::store::Store;
+    use crate::core::model::driver::ConnectionConfig;
 
     #[test]
     fn index_definitions_give_their_first_column() {

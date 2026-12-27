@@ -5,8 +5,10 @@
 //! masked. A name check cannot see through a view or function that already
 //! exists in the database; a login with few rights is what closes that.
 
-use crate::backend::db::{ConnectionConfig, Driver, redact_credentials, split_sql_statements};
-use crate::domain::query_guard::{Kind, tokenize};
+use crate::core::model::driver::{ConnectionConfig, Driver};
+use crate::core::security::redact::redact_credentials;
+use crate::core::sql::lexer::{Kind, tokenize};
+use crate::core::sql::split::split_sql_statements;
 use serde_json::{Map, Value};
 
 pub const HIDDEN: &str = "[hidden]";
@@ -451,7 +453,7 @@ mod tests {
 #[cfg(test)]
 mod comment_tests {
     use super::reaches_credentials;
-    use crate::backend::db::Driver;
+    use crate::core::model::driver::Driver;
 
     #[test]
     fn a_comment_does_not_hide_what_a_statement_does() {

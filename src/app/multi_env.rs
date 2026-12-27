@@ -4,8 +4,8 @@
 
 use super::grid::{fields_from_reply, rows_from_reply};
 use super::{AppView, run_backend};
-use crate::backend::db::split_sql_statements;
 use crate::backend::service::{self, Backend};
+use crate::core::sql::split::split_sql_statements;
 use crate::domain::benchmark::is_read_only;
 use crate::domain::multi_env::{EnvResult, Verdict, compare};
 use crate::i18n;

@@ -1,7 +1,7 @@
 //! Compares two row sets by primary key and writes the SQL turning the target
 //! rows into the source rows. Port of `src/lib/dataDiff.ts`.
 
-use crate::backend::db::Driver;
+use crate::core::model::driver::Driver;
 use crate::domain::dialect::{quote_ident, quote_qualified};
 use crate::domain::schema_diff::Step;
 use crate::domain::sql_builders::value_to_sql_literal;

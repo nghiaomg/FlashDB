@@ -1,7 +1,8 @@
 //! SQL for the point-and-click query builder. Port of `visualQueryBuilder.ts`.
 //! Table 0 is the `FROM` table and join `i` attaches table `i + 1`.
 
-use crate::backend::db::{Driver, quote_ident, quote_qualified, string_literal};
+use crate::core::model::driver::Driver;
+use crate::core::sql::quote::{quote_ident, quote_qualified, string_literal};
 
 pub const JOIN_KINDS: [&str; 4] = ["INNER", "LEFT", "RIGHT", "FULL"];
 pub const OPERATORS: [&str; 10] = [

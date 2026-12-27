@@ -6,6 +6,7 @@
 
 mod app;
 mod backend;
+mod core;
 mod domain;
 mod i18n;
 

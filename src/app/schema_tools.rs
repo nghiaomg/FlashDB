@@ -2,8 +2,8 @@
 //! and the lint tab of `SeedLintDrawer.svelte`.
 
 use super::{AppView, TabBody, run_backend};
-use crate::backend::db::Driver;
 use crate::backend::snapshot::{self, Snapshot, TableInfo};
+use crate::core::model::driver::Driver;
 use crate::domain::er_diagram::{Diagram, HEADER_HEIGHT, NODE_WIDTH, ROW_HEIGHT, layout};
 use crate::domain::schema_lint::{Finding, Severity, lint};
 use crate::i18n;

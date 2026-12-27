@@ -1,9 +1,10 @@
 //! Latency percentiles and the comparison of two runs. Port of
 //! `src/lib/queryBenchmark.ts`.
 
-use crate::backend::db::{Driver, split_sql_statements};
+use crate::core::model::driver::Driver;
+use crate::core::sql::lexer::{Kind, tokenize};
+use crate::core::sql::split::split_sql_statements;
 use crate::domain::data_profile::percentile;
-use crate::domain::query_guard::{Kind, tokenize};
 use crate::domain::read_only::sql_allowed;
 
 #[derive(Debug, Clone, Default, PartialEq)]

@@ -3,7 +3,6 @@
 //! profile/preference store and the service layer the UI calls into.
 
 pub mod backup;
-pub mod db;
 pub mod diagnose;
 pub mod drivers;
 pub mod llm_client;

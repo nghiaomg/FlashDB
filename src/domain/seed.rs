@@ -1,7 +1,7 @@
 //! Made-up rows for trying a table out. Port of `lib/seedGenerator.ts`.
 //! The same columns, count and seed always give the same rows.
 
-use crate::backend::db::Driver;
+use crate::core::model::driver::Driver;
 use crate::domain::sql_builders::{ColumnInfo, build_insert_sql};
 use std::collections::HashMap;
 

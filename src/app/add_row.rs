@@ -2,8 +2,8 @@
 //! runs it and reloads the table. Port of `AddRowDialog.svelte`.
 
 use super::{AppView, run_backend};
-use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::Driver;
 use crate::domain::sql_builders::{ColumnInfo, build_insert_sql};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;

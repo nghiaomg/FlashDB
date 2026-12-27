@@ -2,8 +2,8 @@
 //! recent queries of the active connection, or the saved connections.
 
 use super::{AppView, parse_hex_color, ui};
-use crate::backend::db::Driver;
 use crate::backend::prefs;
+use crate::core::model::driver::Driver;
 use crate::domain::dialect::driver_label;
 use crate::i18n;
 use gpui_kit::assets::IconName;

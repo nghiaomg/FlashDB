@@ -1,9 +1,10 @@
-use crate::backend::db::{self, ConnectionConfig, Driver, Field, QueryOutput, SslSetting};
 use crate::backend::mongo::{MongoSession, split_json_statements};
 use crate::backend::redis_driver::{RedisSession, split_redis_commands, tokenize};
 use crate::backend::ssh_tunnel::{self, SshTunnel};
 use crate::backend::types::{SshTunnelSettings, TlsSettings};
 use crate::backend::vault;
+use crate::core::model::driver::{ConnectionConfig, Driver, SslSetting};
+use crate::core::model::query::{Field, QueryOutput};
 use crate::domain::dialect::string_literal;
 use crate::domain::dry_run::Plan;
 use crate::domain::query_guard::{page_query, transaction_after};
@@ -24,7 +25,7 @@ pub(crate) fn driver_error<E: std::fmt::Display + 'static>(error: E) -> String {
         Some(error) => postgres_error(error),
         None => error.to_string(),
     };
-    db::redact_credentials(&text)
+    crate::core::security::redact::redact_credentials(&text)
 }
 
 /// `tokio_postgres` prints a server error as just "db error": take the message
@@ -237,12 +238,18 @@ impl Conn {
                     settings.push(format!("SELECT set_config('search_path', {path}, false)"));
                 }
                 if let Some(role) = role.filter(|role| *role != "none") {
-                    settings.push(format!("SET ROLE {}", db::quote_ident(driver, role)));
+                    settings.push(format!(
+                        "SET ROLE {}",
+                        crate::core::sql::quote::quote_ident(driver, role)
+                    ));
                 }
             }
             (_, database, mode) => {
                 if let Some(database) = database {
-                    settings.push(format!("USE {}", db::quote_ident(driver, database)));
+                    settings.push(format!(
+                        "USE {}",
+                        crate::core::sql::quote::quote_ident(driver, database)
+                    ));
                 }
                 if let Some(mode) = mode {
                     let mode = string_literal(driver, mode);
@@ -374,7 +381,7 @@ impl Conn {
                 more: false,
             }]);
         }
-        let statements = db::split_sql_statements(self.driver(), sql);
+        let statements = crate::core::sql::split::split_sql_statements(self.driver(), sql);
         let pages: Vec<Option<String>> = statements
             .iter()
             // One row past the page tells whether there are more.
@@ -520,7 +527,7 @@ impl Conn {
 
     async fn send(&self, sql: &str) -> Result<QueryOutput, String> {
         if self.read_only && self.driver().is_sql() {
-            let statements = db::split_sql_statements(self.driver(), sql);
+            let statements = crate::core::sql::split::split_sql_statements(self.driver(), sql);
             let outputs = self.send_read_only(&statements).await?;
             return Ok(QueryOutput::last_row_output(outputs));
         }
@@ -549,7 +556,7 @@ impl Conn {
             return Err(read_only::REFUSED.to_string());
         }
         self.require_no_transaction()?;
-        let statements = db::split_sql_statements(self.driver(), sql);
+        let statements = crate::core::sql::split::split_sql_statements(self.driver(), sql);
         let outputs = self.send_read_only(&statements).await?;
         Ok(QueryOutput::last_row_output(outputs))
     }
@@ -633,7 +640,7 @@ impl Conn {
         // `EXPLAIN` covers the first statement only: the rest would run for real.
         let driver = self.driver();
         if driver.is_sql() {
-            let statements = db::split_sql_statements(driver, sql);
+            let statements = crate::core::sql::split::split_sql_statements(driver, sql);
             let [statement] = statements.as_slice() else {
                 return Err(EXPLAIN_ONE.to_string());
             };
@@ -722,7 +729,7 @@ impl Conn {
             .join(", ");
         let sql = format!(
             "SELECT {columns} FROM information_schema.tables WHERE table_schema = {} ORDER BY table_type, table_name",
-            db::string_literal(driver, schema)
+            crate::core::sql::quote::string_literal(driver, schema)
         );
         let out = self.run_query(&sql).await?;
         Ok(out.rows)
@@ -753,8 +760,8 @@ impl Conn {
         .join(", ");
         let sql = format!(
             "SELECT {columns} FROM information_schema.columns WHERE table_schema = {} AND table_name = {} ORDER BY ordinal_position",
-            db::string_literal(driver, schema),
-            db::string_literal(driver, table)
+            crate::core::sql::quote::string_literal(driver, schema),
+            crate::core::sql::quote::string_literal(driver, table)
         );
         let out = self.run_query(&sql).await?;
         Ok(out.rows)
@@ -774,22 +781,22 @@ impl Conn {
         let sql = match driver {
             Driver::Postgres => format!(
                 "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = {} AND tablename = {} ORDER BY indexname",
-                db::string_literal(driver, schema),
-                db::string_literal(driver, table)
+                crate::core::sql::quote::string_literal(driver, schema),
+                crate::core::sql::quote::string_literal(driver, table)
             ),
             Driver::MySql => format!(
                 "SELECT index_name AS {}, CONCAT('CREATE ', IF(non_unique = 0, 'UNIQUE ', ''), 'INDEX ', index_name, ' ON ', table_name, ' (', GROUP_CONCAT(column_name ORDER BY seq_in_index SEPARATOR ', '), ')') AS {} FROM information_schema.statistics WHERE table_schema = {} AND table_name = {} GROUP BY index_name, non_unique, table_name ORDER BY index_name",
-                db::quote_ident(driver, "indexname"),
-                db::quote_ident(driver, "indexdef"),
-                db::string_literal(driver, schema),
-                db::string_literal(driver, table)
+                crate::core::sql::quote::quote_ident(driver, "indexname"),
+                crate::core::sql::quote::quote_ident(driver, "indexdef"),
+                crate::core::sql::quote::string_literal(driver, schema),
+                crate::core::sql::quote::string_literal(driver, table)
             ),
             Driver::DuckDb => format!(
                 "SELECT index_name AS {}, sql AS {} FROM duckdb_indexes() WHERE schema_name = {} AND table_name = {} ORDER BY index_name",
-                db::quote_ident(driver, "indexname"),
-                db::quote_ident(driver, "indexdef"),
-                db::string_literal(driver, schema),
-                db::string_literal(driver, table)
+                crate::core::sql::quote::quote_ident(driver, "indexname"),
+                crate::core::sql::quote::quote_ident(driver, "indexdef"),
+                crate::core::sql::quote::string_literal(driver, schema),
+                crate::core::sql::quote::string_literal(driver, table)
             ),
             Driver::MongoDb | Driver::Redis => unreachable!(),
         };
@@ -813,17 +820,17 @@ impl Conn {
         let driver = self.driver();
         let sql = format!(
             "SELECT kcu.column_name AS {} FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema AND tc.table_name = kcu.table_name WHERE tc.constraint_type = 'PRIMARY KEY' AND tc.table_schema = {} AND tc.table_name = {} ORDER BY kcu.ordinal_position",
-            db::quote_ident(driver, "column_name"),
-            db::string_literal(driver, schema),
-            db::string_literal(driver, table)
+            crate::core::sql::quote::quote_ident(driver, "column_name"),
+            crate::core::sql::quote::string_literal(driver, schema),
+            crate::core::sql::quote::string_literal(driver, table)
         );
         let mut rows = self.run_query(&sql).await?.rows;
         if rows.is_empty() && driver == Driver::Postgres {
             let type_sql = format!(
                 "SELECT table_type AS {} FROM information_schema.tables WHERE table_schema = {} AND table_name = {}",
-                db::quote_ident(driver, "table_type"),
-                db::string_literal(driver, schema),
-                db::string_literal(driver, table)
+                crate::core::sql::quote::quote_ident(driver, "table_type"),
+                crate::core::sql::quote::string_literal(driver, schema),
+                crate::core::sql::quote::string_literal(driver, table)
             );
             if let Ok(out) = self.run_query(&type_sql).await {
                 let table_type = out
@@ -867,15 +874,15 @@ impl Conn {
         let filter = where_suffix(where_clause)?;
         let sql = format!(
             "SELECT COUNT(*) AS {} FROM {}{join}{filter}",
-            db::quote_ident(driver, "total"),
-            db::quote_qualified(driver, &[schema, table])
+            crate::core::sql::quote::quote_ident(driver, "total"),
+            crate::core::sql::quote::quote_qualified(driver, &[schema, table])
         );
         let out = self.run_query(&sql).await?;
         Ok(out
             .rows
             .first()
             .and_then(|row| row.get("total").or_else(|| row.values().next()))
-            .map(db::parse_pg_count)
+            .map(crate::core::pg_values::parse_pg_count)
             .unwrap_or(0))
     }
 
@@ -934,11 +941,11 @@ impl Conn {
                         let parts: Vec<&str> = field.split('.').collect();
                         format!(
                             "{} AS {}",
-                            db::quote_qualified(driver, &parts),
-                            db::quote_ident(driver, field)
+                            crate::core::sql::quote::quote_qualified(driver, &parts),
+                            crate::core::sql::quote::quote_ident(driver, field)
                         )
                     } else {
-                        db::quote_ident(driver, field)
+                        crate::core::sql::quote::quote_ident(driver, field)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -947,12 +954,13 @@ impl Conn {
         };
         let join = clause(join_clause)?;
         let filter = where_suffix(where_clause)?;
-        let order = db::order_by_clause(driver, order_by, order_dir).unwrap_or_default();
+        let order = crate::core::sql::quote::order_by_clause(driver, order_by, order_dir)
+            .unwrap_or_default();
         let safe_limit = limit.clamp(1, 1000);
         let safe_offset = offset.max(0);
         let sql = format!(
             "SELECT {select_clause} FROM {}{join}{filter}{order} LIMIT {safe_limit} OFFSET {safe_offset}",
-            db::quote_qualified(driver, &[schema, table])
+            crate::core::sql::quote::quote_qualified(driver, &[schema, table])
         );
         let mut out = self.run_query(&sql).await?;
         out.fields.retain(|field| field.name != "ctid");
@@ -979,18 +987,21 @@ fn json_candidate(row: &Map<String, Value>) -> Option<Value> {
 }
 
 fn aliased(driver: Driver, name: &str) -> String {
-    format!("{name} AS {}", db::quote_ident(driver, name))
+    format!(
+        "{name} AS {}",
+        crate::core::sql::quote::quote_ident(driver, name)
+    )
 }
 
 fn clause(value: Option<&str>) -> Result<String, String> {
-    match db::validate_sql_fragment("joinClause", value)? {
+    match crate::core::sql::quote::validate_sql_fragment("joinClause", value)? {
         Some(text) => Ok(format!(" {text}")),
         None => Ok(String::new()),
     }
 }
 
 fn where_suffix(value: Option<&str>) -> Result<String, String> {
-    match db::validate_sql_fragment("whereClause", value)? {
+    match crate::core::sql::quote::validate_sql_fragment("whereClause", value)? {
         Some(text) => Ok(format!(" WHERE {text}")),
         None => Ok(String::new()),
     }
@@ -1027,7 +1038,7 @@ async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind, String> {
     ));
 
     let policy = config.tls_policy();
-    let client = if policy != db::TlsPolicy::Disabled {
+    let client = if policy != crate::core::model::driver::TlsPolicy::Disabled {
         pg.ssl_mode(tokio_postgres::config::SslMode::Require);
         let verification = policy.verification();
         let mut builder = native_tls::TlsConnector::builder();
@@ -1075,7 +1086,7 @@ async fn open_postgres(config: &ConnectionConfig) -> Result<ConnKind, String> {
 fn mysql_ssl_opts(config: &ConnectionConfig) -> Result<Option<mysql_async::SslOpts>, String> {
     let tls = TlsSettings::from_config(config);
     let policy = config.tls_policy();
-    if policy == db::TlsPolicy::Disabled {
+    if policy == crate::core::model::driver::TlsPolicy::Disabled {
         return Ok(None);
     }
     let verification = policy.verification();
@@ -1115,12 +1126,14 @@ async fn open_mysql(config: &ConnectionConfig) -> Result<ConnKind, String> {
     if !config.database.is_empty() {
         builder = builder.db_name(Some(config.database.clone()));
     }
-    if config.tls_policy() != db::TlsPolicy::Disabled {
+    if config.tls_policy() != crate::core::model::driver::TlsPolicy::Disabled {
         builder = builder.ssl_opts(mysql_ssl_opts(config)?);
     }
     let opts: mysql_async::Opts = builder.into();
     // Fail closed: if TLS was requested, never fall back to a plaintext session.
-    if config.tls_policy() != db::TlsPolicy::Disabled && opts.ssl_opts().is_none() {
+    if config.tls_policy() != crate::core::model::driver::TlsPolicy::Disabled
+        && opts.ssl_opts().is_none()
+    {
         return Err("TLS requested but this build has no MySQL TLS support".to_string());
     }
     let conn = tokio::time::timeout(timeout, mysql_async::Conn::new(opts))
@@ -1131,9 +1144,9 @@ async fn open_mysql(config: &ConnectionConfig) -> Result<ConnKind, String> {
 }
 
 fn open_duckdb(config: &ConnectionConfig) -> Result<ConnKind, String> {
-    let connection = match db::duckdb_target(&config.database)? {
-        db::DuckDbTarget::Memory => duckdb::Connection::open_in_memory(),
-        db::DuckDbTarget::File(path) => {
+    let connection = match crate::core::engine::duckdb::duckdb_target(&config.database)? {
+        crate::core::engine::duckdb::DuckDbTarget::Memory => duckdb::Connection::open_in_memory(),
+        crate::core::engine::duckdb::DuckDbTarget::File(path) => {
             if let Some(parent) = path.parent() {
                 if !parent.as_os_str().is_empty() {
                     std::fs::create_dir_all(parent).map_err(driver_error)?;
@@ -1177,7 +1190,7 @@ impl DryRun {
 }
 
 fn has_returning(statement: &str) -> bool {
-    crate::domain::query_guard::tokenize(Driver::Postgres, statement)
+    crate::core::sql::lexer::tokenize(Driver::Postgres, statement)
         .iter()
         .any(|(_, text)| text.eq_ignore_ascii_case("returning"))
 }
@@ -1203,7 +1216,7 @@ async fn mysql_rolls_back(conn: &mut mysql_async::Conn, plan: &Plan) -> Result<b
 }
 
 async fn run_pg(client: &tokio_postgres::Client, sql: &str) -> Result<QueryOutput, String> {
-    let statements = db::split_sql_statements(Driver::Postgres, sql);
+    let statements = crate::core::sql::split::split_sql_statements(Driver::Postgres, sql);
     let outputs = run_pg_all(client, &statements).await?;
     Ok(QueryOutput::last_row_output(outputs))
 }
@@ -1254,7 +1267,7 @@ async fn run_pg_all(
                                     .get(index)
                                     .map(|field| field.data_type_id.max(0) as u32)
                                     .unwrap_or(0);
-                                db::decode_pg_text(oid, text)
+                                crate::core::pg_values::decode_pg_text(oid, text)
                             }
                             None => Value::Null,
                         };
@@ -1270,7 +1283,7 @@ async fn run_pg_all(
             fields,
             rows,
             affected,
-            command: db::leading_keyword(statement).unwrap_or_default(),
+            command: crate::core::sql::split::leading_keyword(statement).unwrap_or_default(),
         });
     }
     Ok(outputs)
@@ -1309,7 +1322,7 @@ async fn one_mysql_statement(conn: &mut mysql_async::Conn, statement: &str) -> R
 }
 
 async fn run_mysql_locked(conn: &mut mysql_async::Conn, sql: &str) -> Result<QueryOutput, String> {
-    let statements = db::split_sql_statements(Driver::MySql, sql);
+    let statements = crate::core::sql::split::split_sql_statements(Driver::MySql, sql);
     let outputs = run_mysql_all(conn, &statements).await?;
     Ok(QueryOutput::last_row_output(outputs))
 }
@@ -1353,7 +1366,7 @@ async fn run_mysql_all(
             fields,
             rows,
             affected,
-            command: db::leading_keyword(statement).unwrap_or_default(),
+            command: crate::core::sql::split::leading_keyword(statement).unwrap_or_default(),
         });
     }
     Ok(outputs)
@@ -1492,7 +1505,7 @@ async fn duckdb_transaction(
 }
 
 fn run_duckdb(conn: &duckdb::Connection, sql: &str) -> Result<QueryOutput, String> {
-    let statements = db::split_sql_statements(Driver::DuckDb, sql);
+    let statements = crate::core::sql::split::split_sql_statements(Driver::DuckDb, sql);
     let outputs = run_duckdb_all(conn, &statements)?;
     Ok(QueryOutput::last_row_output(outputs))
 }
@@ -1508,7 +1521,7 @@ fn run_duckdb_all(
 }
 
 fn run_duckdb_statement(conn: &duckdb::Connection, statement: &str) -> Result<QueryOutput, String> {
-    let keyword = db::leading_keyword(statement).unwrap_or_default();
+    let keyword = crate::core::sql::split::leading_keyword(statement).unwrap_or_default();
     let row_returning = matches!(
         keyword.as_str(),
         "SELECT"
@@ -1584,19 +1597,21 @@ fn decode_duckdb_value(value: &duckdb::types::ValueRef<'_>) -> Value {
             .map(Value::Number)
             .unwrap_or(Value::Null),
         ValueRef::Decimal(v) => Value::String(v.to_string()),
-        ValueRef::Timestamp(unit, v) => {
-            Value::String(db::format_timestamp_micros(unit_micros(*unit, *v)))
-        }
-        ValueRef::Time64(unit, v) => Value::String(db::format_time_micros(unit_micros(*unit, *v))),
-        ValueRef::Date32(v) => Value::String(db::format_date_days(*v)),
+        ValueRef::Timestamp(unit, v) => Value::String(
+            crate::core::pg_values::format_timestamp_micros(unit_micros(*unit, *v)),
+        ),
+        ValueRef::Time64(unit, v) => Value::String(crate::core::pg_values::format_time_micros(
+            unit_micros(*unit, *v),
+        )),
+        ValueRef::Date32(v) => Value::String(crate::core::pg_values::format_date_days(*v)),
         ValueRef::Interval {
             months,
             days,
             nanos,
-        } => db::interval_json(*months as i64, *days as i64, *nanos / 1000),
+        } => crate::core::pg_values::interval_json(*months as i64, *days as i64, *nanos / 1000),
         ValueRef::Text(bytes) => Value::String(String::from_utf8_lossy(bytes).to_string()),
-        ValueRef::Blob(bytes) => Value::String(db::hex_bytes(bytes)),
-        ValueRef::Geometry(bytes) => Value::String(db::hex_bytes(bytes)),
+        ValueRef::Blob(bytes) => Value::String(crate::core::pg_values::hex_bytes(bytes)),
+        ValueRef::Geometry(bytes) => Value::String(crate::core::pg_values::hex_bytes(bytes)),
         other => Value::String(format!("{other:?}")),
     }
 }
@@ -2068,7 +2083,7 @@ mod tests {
         assert!(mysql_ssl_opts(&plain).unwrap().is_none());
 
         let mut secure = ConnectionConfig {
-            ssl: Some(db::SslSetting::Bool(true)),
+            ssl: Some(crate::core::model::driver::SslSetting::Bool(true)),
             ..Default::default()
         };
         let opts = mysql_ssl_opts(&secure)

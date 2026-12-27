@@ -4,8 +4,8 @@
 
 use super::ui;
 use super::{AppView, TabBody, run_backend};
-use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::Driver;
 use crate::domain::dialect;
 use crate::domain::import_formats::{CsvData, read_table};
 use crate::domain::sql_builders::{ColumnInfo, format_column_value, is_auto_uuid_column};
@@ -663,7 +663,7 @@ impl AppView {
 #[cfg(test)]
 mod tests {
     use super::{build_statements, initial_mapping};
-    use crate::backend::db::Driver;
+    use crate::core::model::driver::Driver;
     use crate::domain::dialect;
     use crate::domain::import_formats::{CsvData, parse_delimited};
     use crate::domain::sql_builders::ColumnInfo;

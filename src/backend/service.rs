@@ -3,11 +3,12 @@
 //! commands returned (`{ ok, … }`), so the UI logic that consumes those replies
 //! stays unchanged.
 
-use crate::backend::db::Driver;
-use crate::backend::db::{ConnectionConfig, QueryOutput};
 use crate::backend::drivers::Conn;
 use crate::backend::prefs;
 use crate::backend::store::Store;
+use crate::core::model::driver::ConnectionConfig;
+use crate::core::model::driver::Driver;
+use crate::core::model::query::QueryOutput;
 use crate::domain::activity;
 use crate::domain::dry_run;
 use crate::domain::read_only;
@@ -706,7 +707,7 @@ mod tests {
 #[cfg(test)]
 mod read_only_tests {
     use super::*;
-    use crate::backend::db::ConnectionConfig;
+    use crate::core::model::driver::ConnectionConfig;
     use crate::domain::profile::{Environment, Profile};
 
     /// A production profile connects read-only, and the database agrees.
@@ -905,7 +906,7 @@ mod read_only_tests {
 #[cfg(test)]
 mod attack_tests {
     use super::*;
-    use crate::backend::db::ConnectionConfig;
+    use crate::core::model::driver::ConnectionConfig;
     use crate::domain::profile::{Environment, Profile};
     use crate::domain::read_only::REFUSED;
 

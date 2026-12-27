@@ -3,8 +3,8 @@
 
 use super::{AppView, run_backend};
 use crate::backend::backup::{self, Mode, Options};
-use crate::backend::db::{ConnectionConfig, Driver};
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::domain::backup_file::{self, Problem};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;

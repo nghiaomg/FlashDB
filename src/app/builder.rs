@@ -2,8 +2,8 @@
 //! runs from here.
 
 use super::{AppView, run_backend, ui};
-use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::Driver;
 use crate::domain::query_builder::{
     AGGREGATES, Column, Filter, JOIN_KINDS, Join, OPERATORS, Pick, Spec, Table,
 };

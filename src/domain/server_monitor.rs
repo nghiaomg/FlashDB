@@ -1,7 +1,7 @@
 //! Session list and kill commands for the server monitor. Port of
 //! `src/lib/serverMonitor.ts`.
 
-use crate::backend::db::Driver;
+use crate::core::model::driver::Driver;
 use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -185,8 +185,8 @@ mod tests {
 #[cfg(test)]
 mod live_tests {
     use super::*;
-    use crate::backend::db::ConnectionConfig;
     use crate::backend::drivers::Conn;
+    use crate::core::model::driver::ConnectionConfig;
 
     #[tokio::test]
     #[ignore = "needs a PostgreSQL server"]

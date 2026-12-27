@@ -1,8 +1,8 @@
 //! Keyword, table and column suggestions for the SQL editor. Port of
 //! `src/lib/sqlAutocomplete.ts`.
 
-use super::query_guard::{Kind, tokenize};
-use crate::backend::db::Driver;
+use crate::core::model::driver::Driver;
+use crate::core::sql::lexer::{Kind, tokenize};
 use std::collections::HashMap;
 
 const MAX_ITEMS: usize = 12;

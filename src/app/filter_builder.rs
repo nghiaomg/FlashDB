@@ -8,8 +8,9 @@
 use super::add_row::columns_from_reply;
 use super::grid::SortOrder;
 use super::{AppView, TabBody, run_backend};
-use crate::backend::db::{Driver, supports_ilike};
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::Driver;
+use crate::core::sql::quote::supports_ilike;
 use crate::domain::sql_builders::{FilterGroup, FilterRule, JoinConfig, RULE_OPERATORS};
 use crate::i18n;
 use gpui_kit::base::{Disableable as _, IndexPath};

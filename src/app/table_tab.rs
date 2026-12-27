@@ -5,12 +5,14 @@
 use super::add_row::columns_from_reply;
 use super::grid::{RowsDelegate, TableLink, fields_from_reply, primary_key_names, rows_from_reply};
 use super::{AppView, TabBody, run_backend, ui};
-use crate::backend::db::{
-    Driver, Field, quote_ident, quote_qualified, string_literal, supports_ilike, text_cast,
-};
 use crate::backend::prefs;
 use crate::backend::service::{self, PreviewRequest};
 use crate::backend::snapshot;
+use crate::core::model::driver::Driver;
+use crate::core::model::query::Field;
+use crate::core::sql::quote::{
+    quote_ident, quote_qualified, string_literal, supports_ilike, text_cast,
+};
 use crate::domain::export::{rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::domain::format::display_text;
 use crate::domain::seed::insert_script;

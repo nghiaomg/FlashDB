@@ -4,8 +4,9 @@
 //! version, so entries carry over between the two builds.
 
 use super::{AppView, TabBody, ui};
-use crate::backend::db::{Driver, quote_ident, quote_qualified};
 use crate::backend::prefs;
+use crate::core::model::driver::Driver;
+use crate::core::sql::quote::{quote_ident, quote_qualified};
 use crate::domain::format::format_relative_time;
 use crate::domain::sql_builders::stored_value_literal;
 use crate::domain::workspace::{

@@ -2,8 +2,9 @@
 //! statement it does not recognise is refused. PostgreSQL and MySQL sessions
 //! are also set read-only by the database itself.
 
-use crate::backend::db::{Driver, is_executable_comment, split_sql_statements};
-use crate::domain::query_guard::{Kind, tokenize};
+use crate::core::model::driver::Driver;
+use crate::core::sql::lexer::{Kind, tokenize};
+use crate::core::sql::split::{is_executable_comment, split_sql_statements};
 use serde_json::Value;
 
 pub const REFUSED: &str = "This connection is read-only";

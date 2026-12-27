@@ -1,7 +1,8 @@
 //! Schema and query anti-patterns. Port of `src/lib/schemaLinter.ts`.
 
-use crate::backend::db::{Driver, split_sql_statements};
 use crate::backend::snapshot::TableInfo;
+use crate::core::model::driver::Driver;
+use crate::core::sql::split::split_sql_statements;
 use crate::domain::dialect::{quote_ident, quote_qualified};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

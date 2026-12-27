@@ -3,7 +3,7 @@
 //! `ConnectionList.svelte` and `SidebarTree.svelte`.
 
 use super::{AppView, TabBody, parse_hex_color, ui};
-use crate::backend::db::Driver;
+use crate::core::model::driver::Driver;
 use crate::domain::dialect::driver_label;
 use crate::domain::profile::Environment;
 use crate::i18n;
@@ -135,7 +135,7 @@ impl AppView {
         let subtitle = format!(
             "{} · {}",
             driver_label(profile.config.driver),
-            if profile.config.driver == crate::backend::db::Driver::DuckDb {
+            if profile.config.driver == crate::core::model::driver::Driver::DuckDb {
                 profile.config.database.clone()
             } else {
                 format!("{}:{}", profile.config.host, profile.config.port)

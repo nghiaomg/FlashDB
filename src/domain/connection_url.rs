@@ -5,7 +5,7 @@
 //! Parsing follows the WHATWG URL rules through the `url` crate, which is what
 //! the browser-side `URL` did in the original.
 
-use crate::backend::db::{ConnectionConfig, Driver, SslSetting};
+use crate::core::model::driver::{ConnectionConfig, Driver, SslSetting};
 use crate::domain::profile::{Environment, Profile};
 use percent_encoding::percent_decode_str;
 use std::collections::BTreeMap;

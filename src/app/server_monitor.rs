@@ -2,8 +2,8 @@
 //! a session. Port of `ServerMonitorDialog.svelte`.
 
 use super::{AppView, run_backend};
-use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::Driver;
 use crate::domain::server_monitor::{ServerSession, activity_query, kill_command, parse_sessions};
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

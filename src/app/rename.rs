@@ -4,8 +4,9 @@
 //! Port of the rename actions in `SidebarTree.svelte` and `TableTab.svelte`.
 
 use super::{AppView, TabBody};
-use crate::backend::db::{Driver, quote_ident, quote_qualified};
 use crate::backend::prefs;
+use crate::core::model::driver::Driver;
+use crate::core::sql::quote::{quote_ident, quote_qualified};
 use crate::domain::workspace::{RenameHistoryEntry, RenameKind, now_millis};
 use crate::i18n;
 use gpui_kit::base::IndexPath;

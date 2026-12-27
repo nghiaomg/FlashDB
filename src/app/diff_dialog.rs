@@ -2,8 +2,8 @@
 //! run it on the active connection. Port of `DiffCompareDialog.svelte`.
 
 use super::{AppView, run_backend};
-use crate::backend::db::Driver;
 use crate::backend::service::{self, Backend};
+use crate::core::model::driver::Driver;
 use crate::domain::data_diff::diff_rows;
 use crate::domain::schema_diff::{DiffTable, Step, diff_schemas};
 use crate::i18n;

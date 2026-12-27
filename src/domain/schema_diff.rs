@@ -1,7 +1,7 @@
 //! Compares two schema descriptions and writes the SQL turning the first into
 //! the second. Port of `src/lib/schemaDiff.ts`.
 
-use crate::backend::db::Driver;
+use crate::core::model::driver::Driver;
 use crate::domain::dialect::{quote_ident, quote_qualified, string_literal};
 use serde::Deserialize;
 use serde_json::Value;

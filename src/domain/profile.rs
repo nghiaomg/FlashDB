@@ -2,7 +2,7 @@
 //! (environment group, custom label, colour) the sidebar shows. Port of the
 //! `ConnectionConfig` UI fields and `src/lib/env.ts`.
 
-use crate::backend::db::ConnectionConfig;
+use crate::core::model::driver::ConnectionConfig;
 use crate::i18n;
 use serde::{Deserialize, Serialize};
 
