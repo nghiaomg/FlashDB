@@ -3,6 +3,7 @@
 
 pub mod cell_view;
 pub mod grid;
+pub mod markdown;
 pub mod masking;
 pub mod pg_types;
 

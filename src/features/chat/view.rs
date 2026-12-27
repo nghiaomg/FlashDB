@@ -10,13 +10,13 @@ use crate::features::query::chart_view::{ChartTarget, ChatCard, render_chart};
 use crate::features::settings::page::Section;
 use crate::i18n;
 use crate::ui;
+use crate::ui::markdown;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -555,7 +555,7 @@ impl AppView {
                             .py_2()
                             .rounded_xl()
                             .bg(bubble)
-                            .child(TextView::markdown(("user", index), text.clone())),
+                            .child(markdown::view(("user", index), text.clone())),
                     ),
                 ),
                 Item::Assistant { text, queries, .. } => {
@@ -569,8 +569,7 @@ impl AppView {
                             .gap_3()
                             .when(!text.is_empty(), |reply| {
                                 reply.child(
-                                    TextView::markdown(("reply", index), text.clone())
-                                        .selectable(true),
+                                    markdown::view(("reply", index), text.clone()).selectable(true),
                                 )
                             })
                             .children(cards),
@@ -584,7 +583,7 @@ impl AppView {
                     .text_color(cx.theme().muted_foreground)
                     .child(i18n::t("chat.thinking"))
             } else {
-                div().child(TextView::markdown("streaming", text.clone()))
+                div().child(markdown::view("streaming", text.clone()))
             });
         }
         column.when_some(self.chat.error.clone(), |column, error| {

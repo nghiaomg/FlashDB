@@ -467,6 +467,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("classic.search", "Tìm lệnh, bảng…"),
     ("chat.save", "Lưu"),
     ("common.cancel", "Hủy"),
+    ("link.title", "Mở liên kết này?"),
+    ("link.refused", "Không mở liên kết"),
+    (
+        "link.check",
+        "Hãy xem kỹ địa chỉ. Nó do người viết đoạn văn này đặt, không phải FlashDB.",
+    ),
+    (
+        "link.webOnly",
+        "Ở đây chỉ mở được địa chỉ web (http và https).",
+    ),
+    ("link.open", "Mở bằng trình duyệt"),
+    ("link.copy", "Sao chép địa chỉ"),
     ("common.close", "Đóng"),
     ("common.saveChanges", "Lưu thay đổi"),
     ("common.refresh", "Làm mới"),

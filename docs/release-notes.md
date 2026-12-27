@@ -34,6 +34,8 @@ result rows are not unless you turn on *AI sees results*.
   SSH password and the traffic. The first key is now saved and a different one is
   refused; *Forget saved key* in the connection's SSH settings is for a server
   whose key was really changed.
+- **A link in an AI answer opened whatever it named**, a program or a file
+  included. A link now shows its address first, and only web addresses open.
 - **MariaDB and MySQL errors did not reach the model**, so neither the chat nor
   *Explain and fix* could tell what was wrong with a statement.
 - **The app closed on accented text**, such as a chat question in Vietnamese,

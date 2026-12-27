@@ -467,6 +467,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("classic.search", "Search commands and tables…"),
     ("chat.save", "Save"),
     ("common.cancel", "Cancel"),
+    ("link.title", "Open this link?"),
+    ("link.refused", "Link not opened"),
+    (
+        "link.check",
+        "Check the address. It was written by whoever wrote this text, not by FlashDB.",
+    ),
+    (
+        "link.webOnly",
+        "Only web addresses (http and https) are opened from here.",
+    ),
+    ("link.open", "Open in browser"),
+    ("link.copy", "Copy address"),
     ("common.close", "Close"),
     ("common.saveChanges", "Save changes"),
     ("common.refresh", "Refresh"),

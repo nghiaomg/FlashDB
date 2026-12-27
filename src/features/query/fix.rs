@@ -15,9 +15,9 @@ use crate::features::chat::prompt::schema_lines;
 use crate::features::settings::page::Section;
 use crate::i18n;
 use crate::ui;
+use crate::ui::markdown;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -254,9 +254,7 @@ pub(crate) fn render_fix(
                     .id(("fix-why", id))
                     .max_h(px(120.))
                     .overflow_y_scroll()
-                    .child(
-                        TextView::markdown(("fix-text", id), explanation.clone()).selectable(true),
-                    ),
+                    .child(markdown::view(("fix-text", id), explanation.clone()).selectable(true)),
             )
             .children(changes)
             .children(
