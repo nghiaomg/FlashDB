@@ -303,7 +303,7 @@ fn js_number_from_text(text: &str) -> Option<f64> {
 /// search for a different number without any error.
 fn numeric_literal(text: &str) -> Option<String> {
     let trimmed = text.trim();
-    let n = js_number_from_text(trimmed)?;
+    let n = js_number_from_text(trimmed).filter(|n| n.is_finite())?;
     let unsigned = trimmed.strip_prefix('-').unwrap_or(trimmed);
     let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
     let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
@@ -550,7 +550,62 @@ pub fn is_auto_uuid_column(column: &ColumnInfo) -> bool {
         || kind.contains("string")
 }
 
-/// SQL expression for one typed form value (blank or NULL becomes NULL).
+/// Whether a column of this type holds one number. The whole name has to
+/// match: `interval`, `point`, `enum` and `INTEGER[]` only look alike.
+pub fn is_number_type(data_type: &str) -> bool {
+    const NUMBERS: &[&str] = &[
+        "tinyint",
+        "smallint",
+        "mediumint",
+        "int",
+        "integer",
+        "bigint",
+        "hugeint",
+        "utinyint",
+        "usmallint",
+        "uinteger",
+        "ubigint",
+        "uhugeint",
+        "int2",
+        "int4",
+        "int8",
+        "smallserial",
+        "serial",
+        "bigserial",
+        "decimal",
+        "numeric",
+        "dec",
+        "float",
+        "float4",
+        "float8",
+        "real",
+        "double",
+        "double precision",
+        "bignum",
+        "varint",
+    ];
+    let kind = data_type.trim().to_ascii_lowercase();
+    // MySQL's full names, such as "int(11) unsigned zerofill".
+    let kind = kind.strip_suffix(" zerofill").unwrap_or(&kind);
+    let kind = kind.strip_suffix(" unsigned").unwrap_or(kind);
+    // "decimal(10,2)", but not "decimal(10,2)[]".
+    let name = match kind.split_once('(') {
+        Some((name, size)) if size.ends_with(')') => name,
+        Some(_) => return false,
+        None => kind,
+    };
+    NUMBERS.contains(&name.trim())
+}
+
+/// Whether a column of this type holds one yes-or-no.
+pub fn is_bool_type(data_type: &str) -> bool {
+    let kind = data_type.trim();
+    kind.eq_ignore_ascii_case("boolean") || kind.eq_ignore_ascii_case("bool")
+}
+
+/// SQL expression for one typed form value (blank or NULL becomes NULL). Text
+/// that does not fit the column's type is quoted, for the database to convert
+/// or to refuse; it is never replaced.
 pub fn format_column_value(driver: Driver, value: &str, column: &ColumnInfo) -> String {
     let trimmed = value.trim();
     let kind = column.data_type.to_ascii_lowercase();
@@ -563,24 +618,21 @@ pub fn format_column_value(driver: Driver, value: &str, column: &ColumnInfo) -> 
             "NULL".to_string()
         };
     }
-    if kind.contains("bool") {
-        let truthy = trimmed == "1"
-            || matches!(
-                trimmed.to_ascii_lowercase().as_str(),
-                "true" | "t" | "y" | "yes"
-            );
-        return if truthy { "TRUE" } else { "FALSE" }.to_string();
+    let as_text = || dialect::string_literal(driver, trimmed);
+    if is_bool_type(&kind) {
+        return match trimmed.to_ascii_lowercase().as_str() {
+            "1" | "true" | "t" | "y" | "yes" | "on" => "TRUE".to_string(),
+            "0" | "false" | "f" | "n" | "no" | "off" => "FALSE".to_string(),
+            _ => as_text(),
+        };
     }
-    if ["int", "num", "double", "float", "dec", "real"]
-        .iter()
-        .any(|part| kind.contains(part))
-    {
-        return numeric_literal(trimmed).unwrap_or_else(|| "NULL".to_string());
+    if is_number_type(&kind) {
+        return numeric_literal(trimmed).unwrap_or_else(as_text);
     }
-    if kind.contains("json") {
-        return dialect::json_cast(driver, &dialect::string_literal(driver, trimmed));
+    if kind == "json" || kind == "jsonb" {
+        return dialect::json_cast(driver, &as_text());
     }
-    dialect::string_literal(driver, trimmed)
+    as_text()
 }
 
 /// Builds an INSERT for the add-row form. `enabled` marks the columns the user
@@ -692,5 +744,74 @@ mod tests {
         assert_eq!(numeric_literal("12a"), None);
         // Long, but not a plain number: never passed through as SQL text.
         assert_eq!(numeric_literal("1234567890123456; DROP"), None);
+    }
+
+    fn typed(driver: Driver, text: &str, kind: &str) -> String {
+        let column = ColumnInfo {
+            column_name: "c".to_string(),
+            data_type: kind.to_string(),
+            ..Default::default()
+        };
+        format_column_value(driver, text, &column)
+    }
+
+    #[test]
+    fn a_typed_value_is_never_swapped_for_another() {
+        // Types whose names only happen to hold "int", "dec" or "bool".
+        for (text, kind) in [
+            ("1 day", "interval"),
+            ("(1,2)", "point"),
+            ("[1, 2]", "INTEGER[]"),
+            ("[1.5]", "DECIMAL(4,2)[]"),
+            ("{'a': 1}", "STRUCT(a INTEGER)"),
+            ("{k=1}", "MAP(VARCHAR, INTEGER)"),
+            ("[true, false]", "BOOLEAN[]"),
+            ("{'a': true}", "STRUCT(a BOOLEAN)"),
+            ("{'a': '1'}", "STRUCT(a JSON)"),
+            ("[1,5)", "int4range"),
+            ("shipped", "enum"),
+            ("shipped", "ENUM('new', 'shipped')"),
+        ] {
+            let quoted = dialect::string_literal(Driver::DuckDb, text);
+            assert_eq!(typed(Driver::DuckDb, text, kind), quoted, "{kind}");
+        }
+        // What is no number, or no yes-or-no, is left for the database to refuse.
+        for (text, kind) in [
+            ("abc", "integer"),
+            ("1,5", "numeric"),
+            ("inf", "double precision"),
+            ("NaN", "real"),
+            ("maybe", "boolean"),
+        ] {
+            let quoted = dialect::string_literal(Driver::Postgres, text);
+            assert_eq!(typed(Driver::Postgres, text, kind), quoted, "{kind}");
+        }
+        for kind in [
+            "smallint",
+            "integer",
+            "bigint",
+            "numeric",
+            "decimal(10,2)",
+            "real",
+            "double precision",
+            "int(11) unsigned",
+            "mediumint",
+            "DECIMAL(18,3)",
+            "UBIGINT",
+            "HUGEINT",
+            "FLOAT",
+        ] {
+            assert_eq!(typed(Driver::DuckDb, " 42 ", kind), "42", "{kind}");
+        }
+        for (text, expected) in [
+            ("yes", "TRUE"),
+            ("1", "TRUE"),
+            ("f", "FALSE"),
+            ("0", "FALSE"),
+        ] {
+            assert_eq!(typed(Driver::Postgres, text, "boolean"), expected);
+        }
+        assert_eq!(typed(Driver::Postgres, "", "integer"), "NULL");
+        assert_eq!(typed(Driver::Postgres, "null", "interval"), "NULL");
     }
 }

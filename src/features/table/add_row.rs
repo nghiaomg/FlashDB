@@ -4,7 +4,7 @@
 use crate::app::{AppView, run_backend};
 use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
-use crate::core::sql::sql_builders::{ColumnInfo, build_insert_sql};
+use crate::core::sql::sql_builders::{ColumnInfo, build_insert_sql, is_bool_type, is_number_type};
 use crate::i18n;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -33,17 +33,6 @@ pub struct AddRowTarget {
     pub schema: String,
     pub table: String,
     pub columns: Vec<ColumnInfo>,
-}
-
-pub fn is_bool_type(data_type: &str) -> bool {
-    data_type.to_ascii_lowercase().contains("bool")
-}
-
-pub fn is_numeric_type(data_type: &str) -> bool {
-    let kind = data_type.to_ascii_lowercase();
-    ["int", "num", "double", "float", "real", "dec"]
-        .iter()
-        .any(|part| kind.contains(part))
 }
 
 /// A column has a default when the database supplies one or it is a serial.
@@ -118,7 +107,7 @@ pub fn json_template(columns: &[ColumnInfo]) -> String {
     for column in columns.iter().filter(|column| !has_default(column)) {
         let value = if is_bool_type(&column.data_type) {
             Value::Bool(true)
-        } else if is_numeric_type(&column.data_type) {
+        } else if is_number_type(&column.data_type) {
             Value::Null
         } else {
             Value::String(String::new())
