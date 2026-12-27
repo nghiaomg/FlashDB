@@ -11,7 +11,7 @@ use crate::core::security::secrets::{Secrets, reaches_credentials};
 use crate::core::service;
 use crate::core::snapshot;
 use crate::core::storage::prefs;
-use crate::domain::chat::{report, system_prompt};
+use crate::features::chat::prompt::{report, system_prompt};
 use crate::i18n;
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
@@ -40,7 +40,7 @@ pub struct ChatState {
     stop: Option<oneshot::Sender<()>>,
     /// Bumped on stop, so that late results are dropped.
     turn: u64,
-    pub(super) steps: usize,
+    pub(crate) steps: usize,
 }
 
 impl ChatState {

@@ -31,7 +31,7 @@ fn cell(value: Option<&Value>) -> String {
 }
 
 impl AppView {
-    pub(super) fn render_chat(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_chat(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .flex_1()
             .min_h_0()

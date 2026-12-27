@@ -2,5 +2,6 @@
 //! features need lives in `core` or `ui`.
 
 pub mod activity;
+pub mod chat;
 pub mod mongo;
 pub mod settings;
