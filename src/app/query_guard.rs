@@ -3,13 +3,14 @@
 
 use super::{AppView, run_backend};
 use crate::backend::db::Driver;
-use crate::backend::service;
+use crate::backend::service::{self, Backend};
 use crate::domain::query_guard::{bind_params, count_query, extract_params, risks};
 use crate::i18n;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
+use std::sync::Arc;
 
 struct GuardForm {
     app: WeakEntity<AppView>,
@@ -20,6 +21,9 @@ struct GuardForm {
     reasons: Vec<&'static str>,
     params: Vec<(String, Entity<InputState>)>,
     countable: bool,
+    /// Held here: the app cannot be read while it is opening this dialog.
+    connection_id: String,
+    backend: Arc<Backend>,
     /// What an `UPDATE` or `DELETE` would touch, once counted.
     affected: Option<SharedString>,
 }
@@ -39,13 +43,7 @@ impl GuardForm {
         let Some(count) = count_query(self.driver, &self.bound_sql(cx)) else {
             return;
         };
-        let Some(app) = self.app.upgrade() else {
-            return;
-        };
-        let Some(connection) = app.read(cx).tab_connection(self.tab_id) else {
-            return;
-        };
-        let backend = app.read(cx).backend.clone();
+        let (connection, backend) = (self.connection_id.clone(), self.backend.clone());
         self.affected = Some(i18n::t("guard.counting").into());
         run_backend(
             cx,
@@ -157,6 +155,7 @@ impl AppView {
             return;
         }
         let app = cx.weak_entity();
+        let backend = self.backend.clone();
         let form = cx.new(|cx| GuardForm {
             app,
             tab_id,
@@ -169,6 +168,8 @@ impl AppView {
                 .map(|name| (name, cx.new(|cx| InputState::new(window, cx))))
                 .collect(),
             countable,
+            connection_id,
+            backend,
             affected: None,
         });
         form.update(cx, |form, cx| {

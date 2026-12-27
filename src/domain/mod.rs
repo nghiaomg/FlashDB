@@ -7,6 +7,7 @@ pub mod backup_file;
 pub mod benchmark;
 pub mod chart;
 pub mod chat;
+pub mod connection_hint;
 pub mod connection_url;
 pub mod data_diff;
 pub mod data_profile;

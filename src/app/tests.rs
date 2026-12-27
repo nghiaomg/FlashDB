@@ -579,3 +579,16 @@ async fn a_foreign_key_cell_opens_the_referenced_row(cx: &mut TestAppContext) {
         assert_eq!(table.filter_groups[0].rules[0].column, "account_id");
     });
 }
+
+/// Running a DELETE opens the dialog that counts its rows, instead of running it.
+#[gpui_kit::test]
+async fn a_delete_is_counted_before_it_runs(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt as _;
+    let app = TestApp::open(cx).await;
+    app.update(cx, |view, window, cx| {
+        view.new_query_tab_on(PRODUCTION.to_string(), None, window, cx);
+        let tab = view.active_tab.expect("a query tab");
+        view.request_run(tab, "delete from a where b = 1".into(), false, window, cx);
+    });
+    assert!(app.in_window(cx, |window, cx| window.has_active_dialog(cx)));
+}

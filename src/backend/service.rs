@@ -71,16 +71,6 @@ async fn active_connection(backend: &Backend, connection_id: &str) -> Result<Arc
         .ok_or_else(|| fail("No active connection. Connect first."))
 }
 
-pub async fn connection_test(config: ConnectionConfig) -> Value {
-    match Conn::open(&config).await {
-        Ok(conn) => match conn.server_version().await {
-            Ok(version) => json!({ "ok": true, "serverVersion": version }),
-            Err(error) => fail(error),
-        },
-        Err(error) => fail(error),
-    }
-}
-
 fn stored_config(backend: &Backend, id: &str) -> Option<ConnectionConfig> {
     prefs::connections(&backend.store)
         .into_iter()
@@ -98,10 +88,12 @@ pub async fn connection_connect(backend: &Backend, id: &str) -> Value {
         Ok(conn) => conn,
         Err(error) => return fail(error),
     };
+    let asked = Instant::now();
     let version = match conn.server_version().await {
         Ok(version) => version,
         Err(error) => return fail(error),
     };
+    let latency = asked.elapsed().as_millis() as u64;
     let read_only = prefs::connections(&backend.store)
         .iter()
         .any(|profile| profile.config.id == id && profile.is_read_only());
@@ -117,7 +109,7 @@ pub async fn connection_connect(backend: &Backend, id: &str) -> Value {
     if let Err(error) = backend.store.set("activeConnectionId", json!(id)) {
         return fail(error);
     }
-    json!({ "ok": true, "serverVersion": version })
+    json!({ "ok": true, "latencyMs": latency, "serverVersion": version })
 }
 
 pub async fn connection_disconnect(backend: &Backend, id: &str) -> bool {

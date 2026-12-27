@@ -589,6 +589,11 @@ impl AppView {
                 query.error = None;
                 query.message = SharedString::from("EXPLAIN");
                 summary = "EXPLAIN".to_string();
+            } else if ok && matches!(sql.as_str(), "BEGIN" | "COMMIT" | "ROLLBACK") {
+                // Ending or starting a transaction leaves the rows on screen.
+                query.error = None;
+                query.message = sql.clone().into();
+                summary = sql.clone();
             } else if ok {
                 let results: Vec<ResultSet> = reply["results"]
                     .as_array()

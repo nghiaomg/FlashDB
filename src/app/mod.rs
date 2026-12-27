@@ -402,7 +402,8 @@ impl AppView {
                     // Without the build notes some servers append.
                     let version = reply["serverVersion"].as_str().unwrap_or("");
                     let version = version.split(" (").next().unwrap_or("").to_string();
-                    this.set_status(format!("{name} · {version}"));
+                    let latency = reply["latencyMs"].as_u64().unwrap_or(0);
+                    this.set_status(format!("{name} · {version} · {latency} ms"));
                     this.reload_schema_cache(&id, cx);
                     // The start page lists the tables.
                     this.schema_cache(&id, cx);

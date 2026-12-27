@@ -383,6 +383,31 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("result.loadMore", "Tải thêm"),
     ("data.openReference", "Mở dòng được tham chiếu"),
+    ("diagnose.dns", "Tra tên máy chủ"),
+    ("diagnose.tcp", "Kết nối tới cổng"),
+    ("diagnose.login", "Đăng nhập"),
+    ("diagnose.query", "Độ trễ truy vấn"),
+    (
+        "diagnose.hint.tls",
+        "Hãy kiểm tra chế độ SSL và các file chứng chỉ.",
+    ),
+    (
+        "diagnose.hint.auth",
+        "Hãy kiểm tra tên đăng nhập, mật khẩu và quyền kết nối từ địa chỉ của bạn.",
+    ),
+    ("diagnose.hint.database", "Hãy kiểm tra tên cơ sở dữ liệu."),
+    (
+        "diagnose.hint.refused",
+        "Không có gì lắng nghe ở đó. Hãy kiểm tra cổng và máy chủ đã chạy chưa.",
+    ),
+    (
+        "diagnose.hint.timeout",
+        "Không có phản hồi. Hãy kiểm tra tường lửa, VPN hoặc đường hầm SSH.",
+    ),
+    (
+        "diagnose.hint.host",
+        "Không phân giải được tên máy chủ. Hãy kiểm tra chính tả.",
+    ),
     ("classic.export", "Xuất"),
     (
         "classic.runHint",

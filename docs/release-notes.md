@@ -1,21 +1,29 @@
-# FlashDB 0.1.3
+# FlashDB 0.1.7
 
-The first release of FlashDB rewritten in Rust with GPUI. It replaces the Tauri
-and Svelte app and reads its existing connection profiles.
+Safer work on real data, and fewer steps in daily use.
 
-## Highlights
+## Data safety
 
-- **Chat mode**: ask in plain words, review the SQL, run it. The AI agent is not
-  given database accounts or passwords.
-- **Classic mode**: explorer, query editor, table grids, charts, import and
-  export.
-- **PostgreSQL**: table and index forms, `ALTER TABLE`, grants, roles,
-  maintenance and impact analysis.
-- **MongoDB**: documents, schema, indexes, validation rules, explain and
-  aggregation builder.
-- **Data safety**: backups with a checksum (SQL, `pg_dump`, MongoDB and Redis as
-  JSON) and an activity log with passwords masked.
-- English and Vietnamese, light and dark.
+- **Passwords and the API key** move to the system keychain. Where there is none,
+  they stay in the settings file as before.
+- **Read-only connections**, on by default for *Production*.
+- **Transactions**: begin, commit and roll back from the editor, with a banner
+  while one is open.
+- **Row count before `UPDATE` / `DELETE`**, for single-table statements.
+
+## Daily work
+
+- Tabs, unfinished queries and the connection come back after a restart.
+- A script shows one result per statement, and long reads load 1000 rows at a
+  time with *Load more*.
+- Foreign-key cells in a table open the referenced row (PostgreSQL and MySQL).
+- *Test connection* shows each step, its time, and what to check when it fails.
+- Chat mode: the sidebar buttons are aligned again.
+
+## Upgrading
+
+Passwords moved to the keychain cannot be read by an older version: after going
+back to 0.1.3, type them again.
 
 ## Downloads
 
@@ -30,7 +38,8 @@ README for how to start them.
 
 ## Known limits
 
-- Passwords of saved connections are stored in the settings file in plain text.
+- Unsigned builds: macOS may ask again for keychain access after an update.
+- Read-only for DuckDB, MongoDB and Redis is checked by the app, not the server.
 - The Windows executable has no icon yet.
 - Some features of the Tauri build are not ported yet, among them JSON backups
   of SQL databases and copying tables between two kinds of database.

@@ -383,6 +383,31 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("result.loadMore", "Load more"),
     ("data.openReference", "Open the referenced row"),
+    ("diagnose.dns", "Name lookup"),
+    ("diagnose.tcp", "Reach the port"),
+    ("diagnose.login", "Sign in"),
+    ("diagnose.query", "Query latency"),
+    (
+        "diagnose.hint.tls",
+        "Check the SSL mode and the certificate files.",
+    ),
+    (
+        "diagnose.hint.auth",
+        "Check the user name and password, and that this user may connect from your address.",
+    ),
+    ("diagnose.hint.database", "Check the database name."),
+    (
+        "diagnose.hint.refused",
+        "Nothing is listening there. Check the port and that the server is running.",
+    ),
+    (
+        "diagnose.hint.timeout",
+        "No answer. Check the firewall, the VPN or the SSH tunnel.",
+    ),
+    (
+        "diagnose.hint.host",
+        "The host name did not resolve. Check its spelling.",
+    ),
     ("classic.export", "Export"),
     (
         "classic.runHint",
