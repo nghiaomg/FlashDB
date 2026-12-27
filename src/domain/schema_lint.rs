@@ -1,7 +1,7 @@
 //! Schema and query anti-patterns. Port of `src/lib/schemaLinter.ts`.
 
-use crate::backend::snapshot::TableInfo;
 use crate::core::model::driver::Driver;
+use crate::core::model::snapshot::TableInfo;
 use crate::core::sql::split::split_sql_statements;
 use crate::domain::dialect::{quote_ident, quote_qualified};
 
@@ -153,7 +153,7 @@ pub fn lint(driver: Driver, tables: &[TableInfo], sql: &str) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::snapshot::ForeignKey;
+    use crate::core::model::snapshot::ForeignKey;
 
     fn codes(findings: &[Finding]) -> Vec<&str> {
         findings.iter().map(|f| f.code).collect()

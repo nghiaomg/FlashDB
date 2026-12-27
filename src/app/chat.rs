@@ -4,9 +4,10 @@
 use super::{AppView, Mode, backend_runtime, run_backend};
 use crate::backend::service;
 use crate::backend::{llm_client, prefs, snapshot};
-use crate::domain::benchmark::is_read_only;
-use crate::domain::chat::{Conversation, Item, Query, State, report, system_prompt};
+use crate::core::model::conversation::{Conversation, Item, Query, State};
+use crate::domain::chat::{report, system_prompt};
 use crate::domain::llm::{Config, Message, Reply, TOOL};
+use crate::domain::read_only::is_read_only;
 use crate::domain::secrets::{Secrets, reaches_credentials};
 use crate::domain::workspace::now_millis;
 use crate::i18n;

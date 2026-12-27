@@ -462,30 +462,6 @@ impl QueryTab {
 }
 
 impl AppView {
-    /// Connection that a tab (query or table) runs against.
-    pub fn tab_connection(&self, tab_id: u64) -> Option<String> {
-        self.tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .and_then(|tab| match &tab.body {
-                TabBody::Query(query) => Some(query.connection_id.clone()),
-                TabBody::Table(table) => Some(table.connection_id.clone()),
-                TabBody::Diagnostics(diag) => diag.connection_id.clone(),
-            })
-    }
-
-    pub fn tab_sql(&self, tab_id: u64, cx: &App) -> String {
-        match self
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .map(|tab| &tab.body)
-        {
-            Some(TabBody::Query(query)) => query.editor_text(cx),
-            _ => String::new(),
-        }
-    }
-
     pub fn format_tab_sql(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(TabBody::Query(query)) = self
             .tabs

@@ -8,9 +8,9 @@ use super::grid::GridField;
 use super::history::HistoryTab;
 use super::{AppView, TabBody};
 use crate::backend::prefs;
-use crate::backend::snapshot::ForeignKey;
 use crate::backend::store::Store;
 use crate::core::model::driver::{ConnectionConfig, Driver};
+use crate::core::model::snapshot::ForeignKey;
 use crate::domain::profile::Profile;
 use crate::domain::session::SavedTab;
 use crate::domain::sql_builders::ColumnInfo;
@@ -436,9 +436,9 @@ async fn a_chat_script_waits_for_the_user_and_can_be_declined(cx: &mut TestAppCo
         view.receive_reply(Ok(reply), cx);
         let state = |view: &AppView| view.chat.current.open_queries()[0].state.clone();
         // A script that writes never runs on its own.
-        assert_eq!(state(view), crate::domain::chat::State::Waiting);
+        assert_eq!(state(view), crate::core::model::conversation::State::Waiting);
         view.decline_chat_query("a", cx);
-        assert_eq!(state(view), crate::domain::chat::State::Declined);
+        assert_eq!(state(view), crate::core::model::conversation::State::Declined);
         assert!(view.chat.streaming.is_none());
     });
 }
@@ -460,10 +460,10 @@ async fn a_chat_script_after_passwords_is_never_offered(cx: &mut TestAppContext)
         view.chat.steps = usize::MAX - 1;
         view.receive_reply(Ok(reply), cx);
         let first = view.chat.current.items.iter().find_map(|item| match item {
-            crate::domain::chat::Item::Assistant { queries, .. } => queries.first(),
+            crate::core::model::conversation::Item::Assistant { queries, .. } => queries.first(),
             _ => None,
         });
-        assert_eq!(first.map(|q| q.state.clone()), Some(crate::domain::chat::State::Failed));
+        assert_eq!(first.map(|q| q.state.clone()), Some(crate::core::model::conversation::State::Failed));
     });
 }
 

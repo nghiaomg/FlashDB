@@ -4,9 +4,8 @@
 //! double-click a cell, type, and press Enter (or click away) to stage the
 //! change. Staged changes are written only when the user applies them.
 
-use super::AppView;
 use super::ui;
-use crate::backend::snapshot::ForeignKey;
+use crate::core::model::snapshot::ForeignKey;
 use crate::domain::format::display_text;
 use crate::domain::masking;
 use crate::domain::pg_types;
@@ -20,6 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 /// One result column: its name and PostgreSQL type OID (0 when unknown).
 #[derive(Clone, Debug, PartialEq)]
@@ -37,12 +37,22 @@ pub struct CellEditor {
     _events: Subscription,
 }
 
-/// Ties a table tab's grid back to its tab, so header clicks and the row
-/// delete button can reach the app. Result grids have no link and stay read-only.
+/// What a grid does with a row, given its index.
+pub type RowAction = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+/// What a grid does with a cell, given its row and column.
+pub type CellAction = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
+
+/// Ties a table tab's grid back to its tab, so header clicks, the row delete
+/// button and foreign-key arrows can reach it. Result grids have no link and
+/// stay read-only.
 #[derive(Clone)]
 pub struct TableLink {
-    pub app: WeakEntity<AppView>,
-    pub tab_id: u64,
+    /// Delete the row at this index.
+    pub delete: RowAction,
+    /// Open the row that the cell at `(row, column)` refers to.
+    pub follow: CellAction,
+    /// The sort order changed.
+    pub sorted: Rc<dyn Fn(&mut App)>,
 }
 
 /// Server-side sort of a table tab, set by clicking a column header.
@@ -229,10 +239,7 @@ fn row_action_button(link: Option<TableLink>, row_ix: usize) -> impl IntoElement
             .tooltip(i18n::t("data.deleteRow"))
             .on_click(move |_, window, cx| {
                 if let Some(link) = &link {
-                    let tab_id = link.tab_id;
-                    let _ = link.app.update(cx, |view, cx| {
-                        view.delete_table_row(tab_id, row_ix, window, cx)
-                    });
+                    (link.delete)(row_ix, window, cx);
                 }
             }),
     )
@@ -418,12 +425,7 @@ impl TableDelegate for RowsDelegate {
             .xsmall()
             .icon(super::ui::icon(gpui_kit::assets::IconName::ArrowRight))
             .tooltip(i18n::t("data.openReference"))
-            .on_click(move |_, window, cx| {
-                let tab_id = link.tab_id;
-                let _ = link.app.update(cx, |view, cx| {
-                    view.follow_reference(tab_id, row_ix, col_ix, window, cx)
-                });
-            });
+            .on_click(move |_, window, cx| (link.follow)(row_ix, col_ix, window, cx));
         h_flex()
             .size_full()
             .items_center()
@@ -456,13 +458,8 @@ impl TableDelegate for RowsDelegate {
             }),
             ColumnSort::Default => None,
         };
-        let tab_id = link.tab_id;
         // Deferred: the reload reads this grid, which is still being updated here.
-        cx.defer(move |cx| {
-            let _ = link
-                .app
-                .update(cx, |view, cx| view.table_sort_changed(tab_id, cx));
-        });
+        cx.defer(move |cx| (link.sorted)(cx));
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {

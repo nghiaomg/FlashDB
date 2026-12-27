@@ -4,8 +4,9 @@
 
 use crate::backend::native_ops::{NativeCliRequest, run_native_db_cli};
 use crate::backend::service::{self, Backend};
-use crate::backend::snapshot::{self, TableInfo};
+use crate::backend::snapshot;
 use crate::core::model::driver::{ConnectionConfig, Driver};
+use crate::core::model::snapshot::TableInfo;
 use crate::core::sql::split::split_sql_statements;
 use crate::domain::backup_file::{self, Problem};
 use crate::domain::dialect::{quote_ident, quote_qualified, string_literal};
@@ -655,8 +656,8 @@ pub async fn pg_restore(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::snapshot::ForeignKey;
     use crate::backend::store::Store;
+    use crate::core::model::snapshot::ForeignKey;
     use serde_json::json;
 
     async fn connect(tag: &str, config: &ConnectionConfig) -> Backend {

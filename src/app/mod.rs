@@ -321,6 +321,36 @@ impl AppView {
         cx.notify();
     }
 
+    pub(crate) fn table_driver(&self, connection_id: &str) -> Driver {
+        self.profile(connection_id)
+            .map(|profile| profile.config.driver)
+            .unwrap_or(Driver::Postgres)
+    }
+
+    /// Connection that a tab (query or table) runs against.
+    pub fn tab_connection(&self, tab_id: u64) -> Option<String> {
+        self.tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &tab.body {
+                TabBody::Query(query) => Some(query.connection_id.clone()),
+                TabBody::Table(table) => Some(table.connection_id.clone()),
+                TabBody::Diagnostics(diag) => diag.connection_id.clone(),
+            })
+    }
+
+    pub fn tab_sql(&self, tab_id: u64, cx: &App) -> String {
+        match self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        {
+            Some(TabBody::Query(query)) => query.editor_text(cx),
+            _ => String::new(),
+        }
+    }
+
     pub fn set_status(&mut self, text: impl Into<SharedString>) {
         self.status = text.into();
     }

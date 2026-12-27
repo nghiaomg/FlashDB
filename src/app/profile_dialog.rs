@@ -3,8 +3,9 @@
 
 use super::{AppView, TabBody, run_backend};
 use crate::backend::service::{self, Backend};
-use crate::domain::benchmark::{Summary, delta, is_read_only, summarize};
+use crate::domain::benchmark::{Summary, delta, summarize};
 use crate::domain::data_profile::{ColumnProfile, profile};
+use crate::domain::read_only::is_read_only;
 use crate::i18n;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};

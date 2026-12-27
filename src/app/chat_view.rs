@@ -3,7 +3,7 @@
 
 use super::settings::Section;
 use super::{AppView, parse_hex_color, ui};
-use crate::domain::chat::{Item, Query, State};
+use crate::core::model::conversation::{Item, Query, State};
 use crate::i18n;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;

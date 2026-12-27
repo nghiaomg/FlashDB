@@ -34,6 +34,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 pub const PAGE_SIZE: i64 = 100;
 
@@ -85,9 +86,25 @@ impl TableTab {
             },
         );
         let mut delegate = RowsDelegate::new(Vec::new(), Vec::new());
+        let app = cx.weak_entity();
         delegate.link = Some(TableLink {
-            app: cx.weak_entity(),
-            tab_id: id,
+            delete: Rc::new({
+                let app = app.clone();
+                move |row, window, cx| {
+                    let _ = app.update(cx, |view, cx| view.delete_table_row(id, row, window, cx));
+                }
+            }),
+            follow: Rc::new({
+                let app = app.clone();
+                move |row, col, window, cx| {
+                    let _ = app.update(cx, |view, cx| {
+                        view.follow_reference(id, row, col, window, cx)
+                    });
+                }
+            }),
+            sorted: Rc::new(move |cx| {
+                let _ = app.update(cx, |view, cx| view.table_sort_changed(id, cx));
+            }),
         });
         let grid = cx.new(|cx| TableState::new(delegate, window, cx));
         Self {
@@ -557,12 +574,6 @@ pub fn quick_filter_expr(driver: Driver, expressions: &[String], term: &str) -> 
 }
 
 impl AppView {
-    pub(crate) fn table_driver(&self, connection_id: &str) -> Driver {
-        self.profile(connection_id)
-            .map(|profile| profile.config.driver)
-            .unwrap_or(Driver::Postgres)
-    }
-
     /// Loads the current page (and the total row count) of a table tab.
     ///
     /// For SQL tables it first reads the key and column metadata, because the

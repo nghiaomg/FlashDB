@@ -1,6 +1,5 @@
 //! Small pieces shared by the classic views.
 
-use super::AppView;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -11,15 +10,15 @@ pub fn icon(name: IconName) -> Icon {
     Icon::new(name).small()
 }
 
-/// A dropdown entry that acts on the app.
-pub fn menu_item(
-    app: &Entity<AppView>,
+/// A dropdown entry that acts on a view.
+pub fn menu_item<T: 'static>(
+    view: &Entity<T>,
     label: String,
-    run: impl Fn(&mut AppView, &mut Window, &mut Context<AppView>) + 'static,
+    run: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
 ) -> PopupMenuItem {
-    let app = app.clone();
+    let view = view.clone();
     PopupMenuItem::new(label).on_click(move |_, window, cx| {
-        app.update(cx, |this, cx| run(this, window, cx));
+        view.update(cx, |this, cx| run(this, window, cx));
     })
 }
 

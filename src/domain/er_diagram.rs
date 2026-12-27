@@ -1,7 +1,7 @@
 //! Places tables on a grid and finds the lines between them. Port of
 //! `src/lib/erDiagram.ts`.
 
-use crate::backend::snapshot::TableInfo;
+use crate::core::model::snapshot::TableInfo;
 
 pub const NODE_WIDTH: f32 = 240.;
 pub const ROW_HEIGHT: f32 = 20.;
@@ -138,7 +138,7 @@ pub fn layout(tables: &[TableInfo]) -> Diagram {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::snapshot::ForeignKey;
+    use crate::core::model::snapshot::ForeignKey;
 
     fn table(name: &str, columns: &[&str]) -> TableInfo {
         TableInfo {

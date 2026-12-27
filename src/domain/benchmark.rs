@@ -1,11 +1,7 @@
 //! Latency percentiles and the comparison of two runs. Port of
 //! `src/lib/queryBenchmark.ts`.
 
-use crate::core::model::driver::Driver;
-use crate::core::sql::lexer::{Kind, tokenize};
-use crate::core::sql::split::split_sql_statements;
 use crate::domain::data_profile::percentile;
-use crate::domain::read_only::sql_allowed;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Summary {
@@ -45,23 +41,6 @@ pub fn delta(baseline: &Summary, candidate: &Summary) -> f64 {
     }
 }
 
-/// A benchmark runs its script many times, so only reading is allowed.
-pub fn is_read_only(driver: Driver, sql: &str) -> bool {
-    let statements = split_sql_statements(driver, sql);
-    !statements.is_empty()
-        && statements.iter().all(|statement| {
-            let first = tokenize(driver, statement)
-                .into_iter()
-                .find(|(kind, _)| *kind == Kind::Word)
-                .map(|(_, text)| text.to_ascii_lowercase());
-            matches!(
-                first.as_deref(),
-                Some("select" | "with" | "show" | "values" | "table")
-            )
-        })
-        && sql_allowed(driver, sql)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,26 +54,5 @@ mod tests {
         );
         assert_eq!(delta(&base, &summarize(&[10.])), -50.);
         assert_eq!(summarize(&[]), Summary::default());
-    }
-
-    #[test]
-    fn only_reading_scripts_may_be_repeated() {
-        for sql in [
-            "select 1",
-            "with a as (select 1) select * from a; show x",
-            "select 'delete'",
-        ] {
-            assert!(is_read_only(Driver::Postgres, sql), "{sql}");
-        }
-        for sql in [
-            "",
-            "delete from t",
-            "select 1; drop table t",
-            "with a as (delete from t returning *) select * from a",
-            "select * into u from t",
-            "select nextval('s')",
-        ] {
-            assert!(!is_read_only(Driver::Postgres, sql), "{sql}");
-        }
     }
 }

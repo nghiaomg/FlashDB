@@ -3,38 +3,12 @@
 
 use crate::backend::service::{self, Backend};
 use crate::core::model::driver::Driver;
+use crate::core::model::snapshot::ForeignKey;
+use crate::core::model::snapshot::Snapshot;
+use crate::core::model::snapshot::TableInfo;
 use crate::domain::dialect::string_literal;
 use serde_json::Value;
 use std::collections::BTreeSet;
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ForeignKey {
-    pub column: String,
-    pub ref_schema: String,
-    pub ref_table: String,
-    pub ref_column: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct TableInfo {
-    pub schema: String,
-    pub name: String,
-    /// `(name, data type)` in table order.
-    pub columns: Vec<(String, String)>,
-    pub primary_key: Vec<String>,
-    /// The first column of every index.
-    pub indexed: Vec<String>,
-    pub foreign_keys: Vec<ForeignKey>,
-    /// The engine's estimate; `None` when the table was never analyzed.
-    pub rows: Option<i64>,
-}
-
-#[derive(Debug, Default)]
-pub struct Snapshot {
-    pub tables: Vec<TableInfo>,
-    /// Set when there were more tables than asked for.
-    pub truncated: bool,
-}
 
 const POSTGRES_KEYS: &str = "SELECT n.nspname AS \"schema\", c.relname AS \"table\", \
     a.attname AS \"column\", fn.nspname AS ref_schema, f.relname AS ref_table, \

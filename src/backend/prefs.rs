@@ -4,9 +4,9 @@
 
 use crate::backend::store::Store;
 use crate::backend::vault::MARK;
+use crate::core::model::conversation::Conversation;
 use crate::core::model::driver::ConnectionConfig;
 use crate::domain::activity::{self, Entry};
-use crate::domain::chat::Conversation;
 use crate::domain::llm::Config;
 use crate::domain::profile::Profile;
 use crate::domain::session::SavedSession;
