@@ -99,8 +99,8 @@ Chat is the default mode, for SQL connections. Set it up under
 | Redis             | `redis` 1.x (tokio, connection manager)  | Key browsing via the schema explorer. |
 
 Every engine is reached through one `Conn` enum in
-`src/backend/drivers.rs`, so the UI never branches on driver specifics beyond
-the dialect helpers in `src/domain/dialect.rs`.
+`src/core/engine/drivers/`, so the UI never branches on driver specifics beyond
+the dialect helpers in `src/core/sql/dialect.rs`.
 
 ## Under the hood
 
@@ -110,24 +110,30 @@ the dialect helpers in `src/domain/dialect.rs`.
 ```
 src/
   main.rs              GPUI entry point
-  app/                 GPUI views: window shell, sidebar, query and table tabs,
-                       connection dialog, snippets, grid delegate
-  backend/             Database access (async, tokio runtime)
-    db.rs              Shared types, identifier quoting, value decoding
-    drivers.rs         Per-engine connection enum
-    service.rs         Command layer returning JSON-shaped replies
-    store.rs           JSON settings store with dotted keys
-    prefs.rs           Typed accessors over the store
-    mongo.rs, redis_driver.rs
-  domain/              Pure logic, unit tested
-    connection_url.rs  URL parsing and formatting
-    profile.rs         Connection profiles and environments
-    sql_builders.rs    UPDATE/INSERT/DELETE and filter SQL
-    sql_format.rs      SQL formatting (sqlformat crate)
-    pg_types.rs        PostgreSQL OID type families
-    format.rs          Display formatting (intervals, dates, numbers)
-    export.rs          CSV and JSON export
-    workspace.rs       Snippets, history, theme, and layout records
+  app/                 Window shell: sidebar, home, command palette, tabs,
+                       session restore
+  core/                What features share and that draws nothing
+    model/             Drivers, profiles, snapshots and other saved types
+    engine/            PostgreSQL, MySQL, DuckDB, MongoDB, Redis, SSH tunnel
+      drivers/         One connection type over the five engines
+    sql/               Lexer, statement splitting, quoting, builders, dry run
+    security/          Read-only rules and secret masking
+    storage/           Settings file and system keychain
+    llm/               Wire format and client of the model APIs
+    service/           The calls the views make, answering in JSON
+  ui/                  Data grid, cell view, value masking, shared widgets
+  features/            One folder per feature, views and logic together
+    connections/       Connection form, URL parsing, connection check
+    query/             Editor, history, snippets, builder, charts, plans
+    table/             Browse, filter, edit, add and rename
+    chat/              Chat mode
+    schema/            ER diagram, checks, comparison, impact
+    admin/             PostgreSQL administration, server monitor
+    mongo/             MongoDB tools
+    transfer/          CSV import, backup and restore
+    analyze/           Data profile, latency, many environments
+    activity/          Activity log
+    settings/          Settings page
   i18n/                en.rs and vi.rs catalogs; t / tv / tp lookups
 build.rs               Static C++ runtime for Windows GNU cross-builds
 assets/icons/          Application icons
