@@ -244,6 +244,11 @@ impl AppView {
             return;
         };
         let config = page.config(cx);
+        if config.leaks_key() {
+            page.status = Status::Failed(i18n::t("chat.plainHttp"));
+            cx.notify();
+            return;
+        }
         page.status = Status::Saved;
         prefs::set_llm(&self.backend.store, &config);
         self.chat.config = config;

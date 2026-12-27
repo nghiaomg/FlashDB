@@ -1,7 +1,7 @@
 //! What a dry run of one `INSERT`, `UPDATE` or `DELETE` asks the database, and
 //! how its rows are turned into a before-and-after preview.
 
-use crate::backend::db::{Driver, split_sql_statements};
+use crate::backend::db::{Driver, is_executable_comment, split_sql_statements};
 use crate::domain::format::display_text;
 use crate::domain::query_guard::{Kind, tokenize};
 use serde_json::{Map, Value};
@@ -37,7 +37,7 @@ pub fn plan(driver: Driver, sql: &str) -> Option<Plan> {
     let [statement] = statements.as_slice() else {
         return None;
     };
-    let tokens = tokenize(statement);
+    let tokens = tokenize(driver, statement);
     // The depth of every token, and the words outside all parentheses.
     let mut depth = 0i32;
     let mut depths = Vec::with_capacity(tokens.len());
@@ -67,7 +67,8 @@ pub fn plan(driver: Driver, sql: &str) -> Option<Plan> {
         return None;
     }
     let mut plan = Plan {
-        statement: text(0..tokens.len()),
+        // As written, so that what is tried is what Apply runs.
+        statement: statement.clone(),
         select: None,
         changed: Vec::new(),
         table: None,
@@ -108,7 +109,12 @@ pub fn plan(driver: Driver, sql: &str) -> Option<Plan> {
         let skip = usize::from(verb == "delete" && *name == "from");
         words.iter().filter(|(_, w)| w == name).count() > skip
     });
-    if complex {
+    // A comment MySQL runs may change which rows are meant.
+    let executable = driver == Driver::MySql
+        && tokens
+            .iter()
+            .any(|(kind, text)| *kind == Kind::Comment && is_executable_comment(text));
+    if complex || executable {
         return Some(plan);
     }
     let end = at("returning").unwrap_or(tokens.len());
@@ -209,6 +215,14 @@ pub fn merge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_comment_mysql_runs_stays_and_rules_out_reading_the_rows() {
+        let sql = "UPDATE t SET a = 1 /*! WHERE id = 1 */";
+        let plan = plan(Driver::MySql, sql).unwrap();
+        assert_eq!(plan.statement, sql);
+        assert_eq!(plan.select, None);
+    }
     use serde_json::json;
 
     fn select(sql: &str) -> Option<String> {

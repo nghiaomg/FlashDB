@@ -77,7 +77,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.defaultUrl", "Empty means {url}"),
     (
         "chat.plainHttp",
-        "The key would cross the network unencrypted. Use https.",
+        "The API key is not sent over unencrypted HTTP. Use https, or a server on this computer.",
     ),
     (
         "chat.privacy",
@@ -416,6 +416,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "No preview while a transaction is open. Run it, check, then commit or roll back.",
     ),
     ("guard.preview", "Preview"),
+    (
+        "guard.irreversible",
+        "Not tried: the statement calls a function whose effect cannot be undone. Nothing has been written.",
+    ),
+    (
+        "guard.sideEffects",
+        "A trial run does not give back the sequence numbers it took, nor undo what a trigger does outside the database.",
+    ),
     ("guard.apply", "Apply"),
     ("classic.export", "Export"),
     (

@@ -27,6 +27,9 @@ enum Preview {
         summary: SharedString,
         rows: bool,
     },
+    /// Nothing to show, for a reason the statement can still run under.
+    Unavailable(SharedString),
+    /// The statement did not work: there is nothing to apply.
     Failed(SharedString),
 }
 
@@ -55,7 +58,7 @@ impl GuardForm {
             .iter()
             .map(|(name, input)| (name.clone(), input.read(cx).value().to_string()))
             .collect();
-        bind_params(&self.sql, &values, self.driver == Driver::MySql)
+        bind_params(self.driver, &self.sql, &values)
     }
 
     /// Tries the statement with the values typed so far.
@@ -79,12 +82,18 @@ impl GuardForm {
     }
 
     fn show_preview(&mut self, reply: &Value, cx: &mut Context<Self>) {
+        let unavailable = if reply["error"].as_str() == Some(OPEN_TRANSACTION) {
+            Some("guard.inTransaction")
+        } else {
+            (reply["skipped"].as_bool() == Some(true)).then_some("guard.irreversible")
+        };
+        if let Some(reason) = unavailable {
+            self.preview = Preview::Unavailable(i18n::t(reason).into());
+            cx.notify();
+            return;
+        }
         if reply["ok"].as_bool() != Some(true) {
-            let message = match reply["error"].as_str() {
-                Some(OPEN_TRANSACTION) => i18n::t("guard.inTransaction"),
-                _ => AppView::reply_error(reply),
-            };
-            self.preview = Preview::Failed(message.into());
+            self.preview = Preview::Failed(AppView::reply_error(reply).into());
             cx.notify();
             return;
         }
@@ -154,6 +163,9 @@ impl Render for GuardForm {
             .children(match &self.preview {
                 Preview::Missing => None,
                 Preview::Loading => Some(div().child(i18n::t("guard.trying")).into_any_element()),
+                Preview::Unavailable(reason) => {
+                    Some(div().child(reason.clone()).into_any_element())
+                }
                 Preview::Failed(error) => Some(
                     div()
                         .text_color(cx.theme().danger)
@@ -165,6 +177,12 @@ impl Render for GuardForm {
                         .gap_2()
                         .child(div().child(summary.clone()))
                         .children(rows.then(|| div().h(px(280.)).child(DataTable::new(&self.grid))))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(i18n::t("guard.sideEffects")),
+                        )
                         .into_any_element(),
                 ),
             })
@@ -172,12 +190,17 @@ impl Render for GuardForm {
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .children((self.previewable && !self.params.is_empty()).then(|| {
-                        Button::new("guard-preview")
-                            .ghost()
-                            .label(i18n::t("guard.preview"))
-                            .on_click(cx.listener(|this, _, _, cx| this.try_out(cx)))
-                    }))
+                    .children(
+                        (self.previewable
+                            && (!self.params.is_empty()
+                                || matches!(self.preview, Preview::Failed(_))))
+                        .then(|| {
+                            Button::new("guard-preview")
+                                .ghost()
+                                .label(i18n::t("guard.preview"))
+                                .on_click(cx.listener(|this, _, _, cx| this.try_out(cx)))
+                        }),
+                    )
                     .child(
                         Button::new("guard-cancel")
                             .outline()
@@ -188,13 +211,18 @@ impl Render for GuardForm {
                         Button::new("guard-run")
                             .primary()
                             .label(match self.previewable {
-                                true => i18n::t("guard.apply"),
-                                false => i18n::t("query.run"),
+                                true if !matches!(self.preview, Preview::Unavailable(_)) => {
+                                    i18n::t("guard.apply")
+                                }
+                                _ => i18n::t("query.run"),
                             })
-                            // Nothing is applied that has not been seen.
+                            // Nothing is applied that has not been seen to work.
                             .disabled(
                                 self.previewable
-                                    && matches!(self.preview, Preview::Missing | Preview::Loading),
+                                    && matches!(
+                                        self.preview,
+                                        Preview::Missing | Preview::Loading | Preview::Failed(_)
+                                    ),
                             )
                             .on_click(cx.listener(|this, _, window, cx| this.run(window, cx))),
                     ),
@@ -218,9 +246,13 @@ impl AppView {
         };
         let driver = self.table_driver(&connection_id);
         let mut names = Vec::new();
-        let mut reasons = if explain { Vec::new() } else { risks(&sql) };
+        let mut reasons = if explain {
+            Vec::new()
+        } else {
+            risks(driver, &sql)
+        };
         if driver.is_sql() {
-            names = extract_params(&sql);
+            names = extract_params(driver, &sql);
         } else {
             // Key names and documents are not SQL: only Redis's flush commands count.
             reasons.retain(|reason| *reason == "flush");

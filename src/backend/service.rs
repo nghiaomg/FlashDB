@@ -10,6 +10,7 @@ use crate::backend::prefs;
 use crate::backend::store::Store;
 use crate::domain::activity;
 use crate::domain::dry_run;
+use crate::domain::read_only;
 use crate::domain::secrets::Secrets;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -227,6 +228,7 @@ pub async fn query_page(
 
 /// Tries one `INSERT`, `UPDATE` or `DELETE` and undoes it. `rows` are the rows
 /// it would change, new values shown as `old → new` in the `changed` columns.
+/// `skipped` says the statement does what undoing cannot take back.
 pub async fn query_dry_run(backend: &Backend, connection_id: &str, sql: &str) -> Value {
     let mut conn = match active_connection(backend, connection_id).await {
         Ok(conn) => conn,
@@ -238,15 +240,29 @@ pub async fn query_dry_run(backend: &Backend, connection_id: &str, sql: &str) ->
     let Some(plan) = dry_run::plan(conn.driver(), sql) else {
         return fail("This statement cannot be tried out");
     };
+    if read_only::irreversible(conn.driver(), sql) {
+        return json!({ "ok": true, "affected": null, "skipped": true });
+    }
     // A session of its own: no other tab's statement lands in the transaction.
     if conn.driver() != Driver::DuckDb {
         let Some(config) = stored_config(backend, connection_id) else {
             return fail("Connection profile not found");
         };
-        conn = match Conn::open(&config).await {
-            Ok(own) => Arc::new(own),
+        // It reads the statement the way the tab's session would.
+        let settings = match conn.session_settings().await {
+            Ok(settings) => settings,
             Err(error) => return fail(error),
         };
+        let own = match Conn::open(&config).await {
+            Ok(own) => own,
+            Err(error) => return fail(error),
+        };
+        for setting in settings {
+            if let Err(error) = own.run_query(&setting).await {
+                return fail(error);
+            }
+        }
+        conn = Arc::new(own);
     }
     let outcome = match conn.dry_run(&plan).await {
         Ok(outcome) => outcome,
@@ -268,17 +284,25 @@ pub async fn query_dry_run(backend: &Backend, connection_id: &str, sql: &str) ->
     reply
 }
 
+/// A read-only session of its own for a stored profile.
+async fn open_read_only(config: &ConnectionConfig) -> Result<Conn, String> {
+    let mut conn = Conn::open(config).await?;
+    conn.make_read_only().await?;
+    Ok(conn)
+}
+
 /// [`query_run`] for a script nobody has reviewed: the database refuses writes.
 pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) -> Value {
     let mut conn = match active_connection(backend, connection_id).await {
         Ok(conn) => conn,
         Err(error) => return error,
     };
-    if conn.driver() == Driver::Postgres {
+    // A DuckDB file opens once; the others get a session no other tab uses.
+    if matches!(conn.driver(), Driver::Postgres | Driver::MySql) {
         let Some(config) = stored_config(backend, connection_id) else {
             return fail("Connection profile not found");
         };
-        conn = match Conn::open(&config).await {
+        conn = match open_read_only(&config).await {
             Ok(own) => Arc::new(own),
             Err(error) => return fail(error),
         };
@@ -296,7 +320,7 @@ pub async fn query_once_read_only(backend: &Backend, connection_id: &str, sql: &
     let Some(config) = stored_config(backend, connection_id) else {
         return fail("Connection profile not found");
     };
-    let conn = match Conn::open(&config).await {
+    let conn = match open_read_only(&config).await {
         Ok(conn) => conn,
         Err(error) => return fail(error),
     };
@@ -720,7 +744,7 @@ mod read_only_tests {
         }
         let reply = query_transaction(&backend, "ro", &["DELETE FROM users".to_string()]).await;
         assert_eq!(reply["error"], crate::domain::read_only::REFUSED);
-        // A function that writes gets past the word check, not past the session.
+        // Large objects are written by functions, which are refused too.
         let reply = query_run(&backend, "ro", "SELECT lo_create(0)").await;
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(
@@ -873,5 +897,194 @@ mod read_only_tests {
         }
         query_run(&backend, "my", "DROP TABLE dry_run").await;
         let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Ways found to write through a read-only connection, or to run what only
+/// looked commented out or only explained.
+#[cfg(test)]
+mod attack_tests {
+    use super::*;
+    use crate::backend::db::ConnectionConfig;
+    use crate::domain::profile::{Environment, Profile};
+    use crate::domain::read_only::REFUSED;
+
+    async fn connect(tag: &str, driver: Driver, env: Environment) -> Backend {
+        let (variable, port, user, database) = match driver {
+            Driver::Postgres => ("FLASHDB_TEST_PG", 5432, "postgres", "shop"),
+            Driver::MySql => ("FLASHDB_TEST_MYSQL", 3306, "flash", "shop"),
+            _ => ("", 0, "", ":memory:"),
+        };
+        let path =
+            std::env::temp_dir().join(format!("flashdb-atk-{tag}-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let backend = Backend::new(Store::open(path).unwrap());
+        let profile = Profile {
+            config: ConnectionConfig {
+                id: "a".into(),
+                driver,
+                host: std::env::var(variable).unwrap_or_default(),
+                port,
+                user: user.into(),
+                password: "test".into(),
+                database: database.into(),
+                ..ConnectionConfig::default()
+            },
+            env,
+            ..Profile::default()
+        };
+        prefs::set_connections(&backend.store, &[profile]);
+        let reply = connection_connect(&backend, "a").await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        backend
+    }
+
+    async fn run(backend: &Backend, sql: &str) -> Value {
+        let reply = query_run(backend, "a", sql).await;
+        assert_eq!(reply["ok"], true, "{sql}: {reply}");
+        reply
+    }
+
+    async fn count(backend: &Backend, table: &str) -> String {
+        let reply = run(backend, &format!("SELECT count(*) AS c FROM {table}")).await;
+        reply["rows"][0]["c"]
+            .to_string()
+            .trim_matches('"')
+            .to_string()
+    }
+
+    #[tokio::test]
+    async fn explain_runs_nothing_behind_it() {
+        let backend = connect("duck", Driver::DuckDb, Environment::Dev).await;
+        run(&backend, "CREATE TABLE t (n INTEGER)").await;
+        run(&backend, "INSERT INTO t VALUES (1)").await;
+        let reply = query_explain(&backend, "a", "SELECT 1; DELETE FROM t").await;
+        assert_eq!(reply["error"], crate::backend::drivers::EXPLAIN_ONE);
+        run(&backend, "SELECT 1 /* /* */ ; DELETE FROM t; */").await;
+        assert_eq!(count(&backend, "t").await, "1");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+    async fn postgres_production_cannot_be_talked_into_writing() {
+        let admin = connect("pg-admin", Driver::Postgres, Environment::Dev).await;
+        run(&admin, "DROP TABLE IF EXISTS atk").await;
+        run(&admin, "CREATE TABLE atk (n int)").await;
+        run(
+            &admin,
+            "CREATE OR REPLACE FUNCTION atk_unlock() RETURNS text LANGUAGE sql AS \
+             $$ SELECT set_config('default_transaction_read_only', 'off', false) $$",
+        )
+        .await;
+        run(
+            &admin,
+            "CREATE OR REPLACE FUNCTION atk_write() RETURNS void LANGUAGE sql AS \
+             $$ INSERT INTO atk VALUES (1) $$",
+        )
+        .await;
+        let prod = connect("pg-prod", Driver::Postgres, Environment::Prod).await;
+
+        for sql in [
+            r#"SELECT "set_config"('default_transaction_read_only', 'off', false)"#,
+            "SELECT $q$'$q$, set_config('default_transaction_read_only','off',false), '1'",
+            "SELECT 1 /* /* */ ' */ , set_config('default_transaction_read_only','off',false) --'",
+            "SELECT lo_from_bytea(0, 'x')",
+            "SELECT pg_terminate_backend(-1)",
+        ] {
+            let reply = query_run(&prod, "a", sql).await;
+            assert_eq!(reply["error"], REFUSED, "{sql}");
+        }
+        // Past the name check, the session still gives nothing away.
+        run(&prod, "SELECT atk_unlock()").await;
+        for sql in ["SELECT atk_write()", "BEGIN; SELECT atk_write()"] {
+            let reply = query_script(&prod, "a", sql).await;
+            assert_eq!(reply["ok"], false, "{sql}: {reply}");
+            assert_eq!(reply["inTransaction"], false, "{reply}");
+        }
+        for sql in [
+            "COMMIT; CREATE TABLE atk_made (n int)",
+            "SELECT 1; COMMIT; CREATE TABLE atk_made (n int)",
+            "END; CREATE TABLE atk_made (n int)",
+        ] {
+            let reply = query_read_only(&prod, "a", sql).await;
+            assert_eq!(reply["error"], REFUSED, "{sql}");
+            let reply = query_once_read_only(&admin, "a", sql).await;
+            assert_eq!(reply["error"], REFUSED, "{sql}");
+        }
+        assert_eq!(count(&admin, "atk").await, "0");
+
+        // The real error, not "current transaction is aborted".
+        run(&admin, "BEGIN").await;
+        let reply = query_run(&admin, "a", "SELECT nope FROM atk").await;
+        assert!(reply["error"].as_str().unwrap().contains("nope"), "{reply}");
+        run(&admin, "ROLLBACK").await;
+
+        run(&admin, "DROP FUNCTION atk_unlock(), atk_write()").await;
+        run(&admin, "DROP TABLE atk").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+    async fn a_preview_sees_what_the_tab_sees_and_keeps_what_it_cannot_undo() {
+        let backend = connect("pg-preview", Driver::Postgres, Environment::Dev).await;
+        run(&backend, "DROP SCHEMA IF EXISTS atk_side CASCADE").await;
+        run(&backend, "DROP TABLE IF EXISTS atk_view").await;
+        run(&backend, "CREATE TABLE atk_view (n int)").await;
+        run(&backend, "CREATE SCHEMA atk_side").await;
+        run(&backend, "CREATE TABLE atk_side.atk_view (n int)").await;
+        run(&backend, "INSERT INTO atk_side.atk_view VALUES (1), (2)").await;
+        run(&backend, "SET search_path = atk_side").await;
+
+        let reply = query_dry_run(&backend, "a", "UPDATE atk_view SET n = 9").await;
+        assert_eq!(reply["affected"], 2, "{reply}");
+
+        let reply = query_dry_run(
+            &backend,
+            "a",
+            "DELETE FROM atk_view WHERE pg_terminate_backend(-1)",
+        )
+        .await;
+        assert_eq!(reply["skipped"], true, "{reply}");
+
+        run(&backend, "RESET search_path").await;
+        run(&backend, "DROP SCHEMA atk_side CASCADE").await;
+        run(&backend, "DROP TABLE atk_view").await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs MySQL: set FLASHDB_TEST_MYSQL"]
+    async fn mysql_production_cannot_be_talked_into_writing() {
+        let admin = connect("my-admin", Driver::MySql, Environment::Dev).await;
+        run(&admin, "DROP TABLE IF EXISTS atk").await;
+        run(&admin, "CREATE TABLE atk (n int)").await;
+        run(&admin, "INSERT INTO atk VALUES (100)").await;
+        // What is commented out stays so.
+        run(&admin, "SELECT 1 # ; DELETE FROM atk").await;
+        assert_eq!(count(&admin, "atk").await, "1");
+
+        let prod = connect("my-prod", Driver::MySql, Environment::Prod).await;
+        for sql in [
+            "SELECT 1--1; SET SESSION TRANSACTION READ WRITE",
+            "SELECT 1--1; INSERT INTO atk VALUES (1)",
+            "/*! SET SESSION TRANSACTION READ WRITE */",
+            "/*! INSERT INTO atk VALUES (2) */",
+            r#"SELECT "a\"", 1; SET SESSION TRANSACTION READ WRITE; SELECT """#,
+        ] {
+            let reply = query_run(&prod, "a", sql).await;
+            assert_eq!(reply["error"], REFUSED, "{sql}");
+        }
+        for sql in [
+            "SELECT * FROM atk",
+            "SHOW TABLES",
+            "DESCRIBE atk",
+            "EXPLAIN SELECT * FROM atk",
+            "BEGIN; SELECT 1; COMMIT",
+        ] {
+            run(&prod, sql).await;
+        }
+        let reply = query_read_only(&admin, "a", "SELECT count(*) AS c FROM atk").await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(count(&admin, "atk").await, "1");
+        run(&admin, "DROP TABLE atk").await;
     }
 }

@@ -77,7 +77,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.defaultUrl", "Để trống là dùng {url}"),
     (
         "chat.plainHttp",
-        "Key sẽ đi qua mạng mà không được mã hóa. Hãy dùng https.",
+        "Không gửi API key qua HTTP chưa mã hóa. Hãy dùng https, hoặc máy chủ chạy trên máy này.",
     ),
     (
         "chat.privacy",
@@ -419,6 +419,14 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Không xem trước được khi đang mở transaction. Hãy chạy, kiểm tra rồi commit hoặc rollback.",
     ),
     ("guard.preview", "Xem trước"),
+    (
+        "guard.irreversible",
+        "Không chạy thử: câu lệnh gọi hàm có tác dụng không hoàn tác được. Chưa có gì được ghi.",
+    ),
+    (
+        "guard.sideEffects",
+        "Chạy thử không trả lại số tự tăng đã cấp, và không hoàn tác được việc trigger làm bên ngoài database.",
+    ),
     ("guard.apply", "Áp dụng"),
     ("classic.export", "Xuất"),
     (

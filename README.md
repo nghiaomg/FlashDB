@@ -184,7 +184,13 @@ Running a single `INSERT`, `UPDATE` or `DELETE` first tries it in a transaction
 that is rolled back, and shows the rows it would change (`old → new`, the first
 100) and how many. Nothing is written until you press *Apply*.
 
+- *Apply* stays off when the trial fails.
 - Scripts with several statements are not previewed.
+- Statements that call what cannot be undone (ending another session, `dblink`,
+  `setval`, advisory locks, …) are not tried.
+- The trial runs in a session of its own, with the tab's `search_path` and role
+  (PostgreSQL) or current database (MySQL). Other session settings and
+  temporary tables are not carried over.
 - `UPDATE` and `DELETE` with joins or `LIMIT` show the count only.
 - MySQL tables that are not InnoDB cannot roll back, so they are never tried.
 - A trial run still takes locks briefly and can consume sequence numbers, and
@@ -194,9 +200,12 @@ that is rolled back, and shows the rows it would change (`old → new`, the firs
 ## Read-only connections and transactions
 
 A connection marked read-only, the default for the *Production* environment,
-refuses statements that write. PostgreSQL and MySQL enforce this in the session
-too. For DuckDB, MongoDB and Redis it rests on the app's own list of allowed
-commands, so use a database login without write rights where it matters.
+refuses statements that write. PostgreSQL and MySQL also run every statement,
+one at a time, in a read-only transaction that is rolled back. Functions that act
+outside a transaction, such as `pg_terminate_backend`, are refused by name, but
+a name list cannot know your own functions. For DuckDB, MongoDB and Redis the
+check rests on the app. Where it matters, use a database login without write
+rights.
 
 A transaction belongs to the connection, so it covers every tab that uses it.
 While one is open the app refuses its own batches (grid edits, imports), which

@@ -1,3 +1,4 @@
+use crate::domain::query_guard::{Kind, tokenize};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -577,85 +578,35 @@ pub fn leading_keyword(sql: &str) -> Option<String> {
 }
 
 pub fn split_sql_statements(driver: Driver, sql: &str) -> Vec<String> {
-    let chars: Vec<char> = sql.chars().collect();
     let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\'' || c == '"' {
-            let quote = c;
-            // Only MySQL, and PostgreSQL's E'…' strings, escape with `\`.
-            let escaped = quote == '\''
-                && (driver == Driver::MySql
-                    || (i > 0
-                        && matches!(chars[i - 1], 'e' | 'E')
-                        && (i < 2 || !(chars[i - 2].is_alphanumeric() || chars[i - 2] == '_'))));
-            i += 1;
-            while i < chars.len() {
-                if chars[i] == '\\' && escaped {
-                    i += 2;
-                    continue;
-                }
-                if chars[i] == quote {
-                    if i + 1 < chars.len() && chars[i + 1] == quote {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                    break;
-                }
-                i += 1;
+    let mut statement = String::new();
+    // Comments alone are no statement. MySQL runs the text of `/*! … */`.
+    let mut code = false;
+    for (kind, text) in tokenize(driver, sql)
+        .into_iter()
+        .chain([(Kind::Punct, ";")])
+    {
+        if (kind, text) == (Kind::Punct, ";") {
+            if code {
+                out.push(statement.trim().to_string());
             }
-        } else if c == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
-            i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
-            }
-            i = (i + 2).min(chars.len());
-        } else if c == '$' {
-            let mut j = i + 1;
-            while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
-                j += 1;
-            }
-            if j < chars.len() && chars[j] == '$' {
-                let tag: Vec<char> = chars[i..=j].to_vec();
-                let mut k = j + 1;
-                let mut end = None;
-                while k + tag.len() <= chars.len() {
-                    if chars[k..k + tag.len()] == tag[..] {
-                        end = Some(k);
-                        break;
-                    }
-                    k += 1;
-                }
-                i = match end {
-                    Some(k) => k + tag.len(),
-                    None => j + 1,
-                };
-            } else {
-                i += 1;
-            }
-        } else if c == ';' {
-            let stmt: String = chars[start..i].iter().collect();
-            if !stmt.trim().is_empty() {
-                out.push(stmt.trim().to_string());
-            }
-            i += 1;
-            start = i;
-        } else {
-            i += 1;
+            statement.clear();
+            code = false;
+            continue;
         }
-    }
-    let tail: String = chars[start..].iter().collect();
-    if !tail.trim().is_empty() {
-        out.push(tail.trim().to_string());
+        code |= match kind {
+            Kind::Space => false,
+            Kind::Comment => driver == Driver::MySql && is_executable_comment(text),
+            _ => true,
+        };
+        statement.push_str(text);
     }
     out
+}
+
+/// A comment MySQL or MariaDB runs as SQL.
+pub fn is_executable_comment(comment: &str) -> bool {
+    comment.starts_with("/*!") || comment.starts_with("/*M!")
 }
 
 pub enum DuckDbTarget {

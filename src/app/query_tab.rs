@@ -138,6 +138,7 @@ impl QueryTab {
         &self,
         id: u64,
         in_transaction: bool,
+        read_only: bool,
         cx: &mut Context<AppView>,
     ) -> impl IntoElement {
         let running = self.running;
@@ -240,7 +241,8 @@ impl QueryTab {
                         "Ctrl + Enter"
                     }),
             )
-            .children((is_sql && !in_transaction).then(|| {
+            // A read-only connection gives every statement its own transaction.
+            .children((is_sql && !in_transaction && !read_only).then(|| {
                 Button::new(("begin", id))
                     .ghost()
                     .small()

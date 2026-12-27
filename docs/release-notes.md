@@ -13,6 +13,19 @@ Safer work on real data, and fewer steps in daily use.
   rolled back, the changed rows are shown as `old → new`, and nothing is written
   until you press *Apply*.
 
+## Fixed since 0.1.3
+
+- *Explain* on a script of several statements ran the later ones for real. It
+  now takes one statement.
+- MySQL: a statement commented out with `#` still ran, and `1--1` was read as a
+  comment.
+- Chat mode: a comment in front of `COPY`, `DO`, `CALL` and similar statements
+  got them past the check that guards accounts and passwords.
+- CSV export: cells that a spreadsheet would run as a formula now start with
+  `'`, which FlashDB removes again on import.
+- The API key is no longer sent over plain HTTP, except to this computer.
+- A `LIKE` filter finds values that contain a quote.
+
 ## Daily work
 
 - Tabs, unfinished queries and the connection come back after a restart.

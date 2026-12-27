@@ -2,32 +2,190 @@
 //! statement it does not recognise is refused. PostgreSQL and MySQL sessions
 //! are also set read-only by the database itself.
 
-use crate::backend::db::{Driver, split_sql_statements};
+use crate::backend::db::{Driver, is_executable_comment, split_sql_statements};
 use crate::domain::query_guard::{Kind, tokenize};
 use serde_json::Value;
 
 pub const REFUSED: &str = "This connection is read-only";
 
 /// Words that make an SQL statement write, or lift the session's protection.
-const WRITES: [&str; 17] = [
-    "insert",
-    "update",
-    "delete",
-    "merge",
-    "drop",
-    "create",
-    "alter",
-    "truncate",
-    "grant",
-    "revoke",
-    "call",
-    "copy",
-    "into",
-    "nextval",
-    "setval",
-    "set_config",
-    "vacuum",
+const WRITES: [&str; 14] = [
+    "insert", "update", "delete", "merge", "drop", "create", "alter", "truncate", "grant",
+    "revoke", "call", "copy", "into", "vacuum",
 ];
+
+/// Functions whose effect a rolled-back transaction does not take back: they
+/// act on other sessions, server files, locks or other servers, or run SQL
+/// text of their own that could.
+const IRREVERSIBLE: &[&str] = &[
+    "pg_terminate_backend",
+    "pg_cancel_backend",
+    "pg_reload_conf",
+    "pg_rotate_logfile",
+    "pg_log_backend_memory_contexts",
+    "pg_switch_wal",
+    "pg_create_restore_point",
+    "pg_promote",
+    "pg_wal_replay_pause",
+    "pg_wal_replay_resume",
+    "pg_backup_start",
+    "pg_backup_stop",
+    "pg_start_backup",
+    "pg_stop_backup",
+    "pg_create_physical_replication_slot",
+    "pg_create_logical_replication_slot",
+    "pg_copy_physical_replication_slot",
+    "pg_copy_logical_replication_slot",
+    "pg_drop_replication_slot",
+    "pg_replication_slot_advance",
+    "pg_logical_slot_get_changes",
+    "pg_logical_slot_get_binary_changes",
+    "pg_replication_origin_create",
+    "pg_replication_origin_drop",
+    "pg_replication_origin_advance",
+    "pg_stat_reset",
+    "pg_stat_reset_shared",
+    "pg_stat_reset_slru",
+    "pg_stat_reset_single_table_counters",
+    "pg_stat_reset_single_function_counters",
+    "pg_stat_reset_replication_slot",
+    "pg_stat_reset_subscription_stats",
+    "pg_stat_statements_reset",
+    "pg_advisory_lock",
+    "pg_advisory_lock_shared",
+    "pg_try_advisory_lock",
+    "pg_try_advisory_lock_shared",
+    "pg_advisory_unlock",
+    "pg_advisory_unlock_shared",
+    "pg_advisory_unlock_all",
+    "pg_file_write",
+    "pg_file_rename",
+    "pg_file_unlink",
+    "pg_file_sync",
+    "lo_export",
+    "setval",
+    "dblink",
+    "dblink_exec",
+    "dblink_open",
+    "dblink_fetch",
+    "dblink_close",
+    "dblink_send_query",
+    "dblink_connect",
+    "dblink_connect_u",
+    "dblink_disconnect",
+    "query_to_xml",
+    "query_to_xmlschema",
+    "query_to_xml_and_xmlschema",
+    "ts_stat",
+    "ts_rewrite",
+    "crosstab",
+    "crosstab2",
+    "crosstab3",
+    "crosstab4",
+    "connectby",
+    "get_lock",
+    "release_lock",
+    "release_all_locks",
+    "sys_exec",
+    "sys_eval",
+    "sys_set",
+];
+
+/// Functions that write, though a rollback would undo them.
+const WRITING: &[&str] = &[
+    "set_config",
+    "nextval",
+    "lo_create",
+    "lo_creat",
+    "lo_from_bytea",
+    "lo_import",
+    "lo_put",
+    "lowrite",
+    "lo_truncate",
+    "lo_truncate64",
+    "lo_unlink",
+    "pg_notify",
+    "pg_logical_emit_message",
+];
+
+/// The names `tokens` call as functions, quoted or not, in lower case.
+fn calls<'a>(tokens: &'a [(Kind, &str)]) -> impl Iterator<Item = String> + 'a {
+    let code: Vec<&(Kind, &str)> = tokens
+        .iter()
+        .filter(|(kind, _)| !matches!(kind, Kind::Space | Kind::Comment))
+        .collect();
+    let names: Vec<String> = code
+        .windows(2)
+        .filter(|pair| pair[1].1 == "(")
+        .filter_map(|pair| match pair[0] {
+            (Kind::Word, name) => Some(name.to_ascii_lowercase()),
+            (Kind::Quoted, name) => Some(unquoted(name).to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    names.into_iter()
+}
+
+fn unquoted(name: &str) -> String {
+    let Some(quote) = name.chars().next() else {
+        return String::new();
+    };
+    let inner = name.strip_prefix(quote).unwrap_or(name);
+    let inner = inner.strip_suffix(quote).unwrap_or(inner);
+    inner.replace(&format!("{quote}{quote}"), &quote.to_string())
+}
+
+/// Whether one statement only reads.
+fn statement_reads(driver: Driver, statement: &str) -> bool {
+    let tokens = tokenize(driver, statement);
+    // MySQL runs what such a comment holds.
+    let hidden = driver == Driver::MySql
+        && tokens
+            .iter()
+            .any(|(kind, text)| *kind == Kind::Comment && is_executable_comment(text));
+    // A Unicode escape in `U&"…"` can spell any name.
+    let escaped = tokens.windows(3).any(|three| {
+        three[0].1.eq_ignore_ascii_case("u") && three[1].1 == "&" && three[2].0 == Kind::Quoted
+    });
+    if hidden
+        || escaped
+        || calls(&tokens)
+            .any(|name| IRREVERSIBLE.contains(&name.as_str()) || WRITING.contains(&name.as_str()))
+    {
+        return false;
+    }
+    let words: Vec<String> = tokens
+        .iter()
+        .filter(|(kind, _)| *kind == Kind::Word)
+        .map(|(_, text)| text.to_ascii_lowercase())
+        .collect();
+    matches!(
+        words.first().map(String::as_str),
+        None | Some(
+            "select"
+                | "with"
+                | "show"
+                | "values"
+                | "table"
+                | "explain"
+                | "describe"
+                | "desc"
+                | "begin"
+                | "commit"
+                | "rollback"
+        )
+    ) && !words.iter().any(|word| {
+        // `BEGIN READ WRITE` would undo the session's setting.
+        WRITES.contains(&word.as_str()) || word == "write"
+    })
+}
+
+/// Whether trying `sql` and rolling it back could still change something.
+pub fn irreversible(driver: Driver, sql: &str) -> bool {
+    split_sql_statements(driver, sql).iter().any(|statement| {
+        calls(&tokenize(driver, statement)).any(|name| IRREVERSIBLE.contains(&name.as_str()))
+    })
+}
 
 const REDIS_READS: [&str; 44] = [
     "bitcount",
@@ -100,33 +258,7 @@ const MONGO_READS: [&str; 16] = [
 pub fn sql_allowed(driver: Driver, script: &str) -> bool {
     split_sql_statements(driver, script)
         .iter()
-        .all(|statement| {
-            let words: Vec<String> = tokenize(statement)
-                .iter()
-                .filter(|(kind, _)| *kind == Kind::Word)
-                .map(|(_, text)| text.to_ascii_lowercase())
-                .collect();
-            let first = words.first().map(String::as_str);
-            matches!(
-                first,
-                None | Some(
-                    "select"
-                        | "with"
-                        | "show"
-                        | "values"
-                        | "table"
-                        | "explain"
-                        | "describe"
-                        | "desc"
-                        | "begin"
-                        | "commit"
-                        | "rollback"
-                )
-            ) && !words.iter().any(|word| {
-                // `BEGIN READ WRITE` would undo the session's setting.
-                WRITES.contains(&word.as_str()) || word == "write"
-            })
-        })
+        .all(|statement| statement_reads(driver, statement))
 }
 
 /// Whether one Redis command, split into words, only reads.
@@ -200,6 +332,37 @@ mod tests {
             "begin read write",
         ] {
             assert!(!sql_allowed(Driver::Postgres, sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn disguised_writes_do_not_pass() {
+        for sql in [
+            r#"select "set_config"('default_transaction_read_only', 'off', false)"#,
+            "select pg_catalog.\"pg_terminate_backend\" /* x */ (1)",
+            r#"select U&"set\005Fconfig"('a', 'b', false)"#,
+            "select $q$'$q$, set_config('a', 'off', false), '1'",
+            "select 1 /* /* */ ' */ , set_config('a', 'off', false) --'",
+            "select query_to_xml('select 1', true, false, '')",
+            "select lo_from_bytea(0, 'x')",
+        ] {
+            assert!(!sql_allowed(Driver::Postgres, sql), "{sql}");
+        }
+        for sql in [
+            "select 1--1; set session transaction read write",
+            "/*! set session transaction read write */",
+            "select 1 /*M! into outfile '/tmp/x' */",
+            "select `get_lock`('a', 1)",
+            r#"select "a\"", 1; set @x = 1; select """#,
+        ] {
+            assert!(!sql_allowed(Driver::MySql, sql), "{sql}");
+        }
+        // Names that are only written about, or are columns.
+        for sql in [
+            r#"select "update", lo_price, 'set_config(' from t"#,
+            "select 1 -- pg_terminate_backend(1)",
+        ] {
+            assert!(sql_allowed(Driver::Postgres, sql), "{sql}");
         }
     }
 

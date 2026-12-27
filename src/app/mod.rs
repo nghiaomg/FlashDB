@@ -796,9 +796,13 @@ impl AppView {
             Some(index) => {
                 let id = self.tabs[index].id;
                 match &self.tabs[index].body {
-                    TabBody::Query(query) => query
-                        .render(id, self.transactions.contains(&query.connection_id), cx)
-                        .into_any_element(),
+                    TabBody::Query(query) => {
+                        let read_only = self
+                            .profile(&query.connection_id)
+                            .is_some_and(|profile| profile.is_read_only());
+                        let open = self.transactions.contains(&query.connection_id);
+                        query.render(id, open, read_only, cx).into_any_element()
+                    }
                     TabBody::Table(table) => table.render(id, cx).into_any_element(),
                     TabBody::Diagnostics(diag) => {
                         let is_postgres = diag.connection_id.as_deref().is_some_and(|connection| {
