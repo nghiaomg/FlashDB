@@ -13,6 +13,11 @@ use serde_json::{Value, json};
 pub struct Explorer {
     pub connection: Option<String>,
     pub schemas: Option<Vec<SchemaNode>>,
+    /// The database the connection uses now, once the server has said.
+    pub database: Option<String>,
+    /// Every database the server holds, once the menu has been opened.
+    pub databases: Option<Vec<String>>,
+    pub database_menu: bool,
 }
 
 pub struct SchemaNode {
@@ -79,10 +84,83 @@ impl AppView {
         }
     }
 
+    /// Opens or closes the list of databases on the server, and loads it the first time.
+    pub fn toggle_database_menu(&mut self, cx: &mut Context<Self>) {
+        self.explorer.database_menu = !self.explorer.database_menu;
+        if self.explorer.database_menu
+            && self.explorer.databases.is_none()
+            && let Some(id) = self.active_connection.clone()
+        {
+            self.load_databases(id, cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the databases the server holds and the one the connection uses now.
+    pub fn load_databases(&mut self, connection_id: String, cx: &mut Context<Self>) {
+        let target = connection_id.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::connection_databases(&backend, &target).await },
+            move |this, reply, cx| {
+                if this.explorer.connection.as_deref() != Some(connection_id.as_str()) {
+                    return;
+                }
+                if reply["ok"].as_bool() == Some(true) {
+                    this.explorer.databases = Some(names(&reply["databases"]));
+                    this.explorer.database = reply["current"].as_str().map(str::to_string);
+                } else {
+                    this.explorer.database_menu = false;
+                    this.set_status(Self::reply_error(&reply));
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Points the active connection at another database on its server, and reloads the schemas.
+    pub fn switch_database(&mut self, name: String, cx: &mut Context<Self>) {
+        let Some(id) = self.active_connection.clone() else {
+            return;
+        };
+        self.explorer.database_menu = false;
+        self.set_status(i18n::tv(
+            "sidebar.switchingDatabase",
+            &[("name", name.clone())],
+        ));
+        cx.notify();
+        let target = id.clone();
+        let picked = name.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move {
+                service::connection_switch_database(&backend, &target, &picked).await
+            },
+            move |this, reply, cx| {
+                if reply["ok"].as_bool() == Some(true) {
+                    this.explorer.database = Some(name.clone());
+                    this.set_status(i18n::tv("sidebar.databaseSwitched", &[("name", name)]));
+                    this.load_schemas(id, cx);
+                } else {
+                    this.set_status(Self::reply_error(&reply));
+                }
+                cx.notify();
+            },
+        );
+    }
+
     pub fn load_schemas(&mut self, connection_id: String, cx: &mut Context<Self>) {
+        // The database choice belongs to the connection, so it survives a reload of its schemas.
+        let same = self.explorer.connection.as_deref() == Some(connection_id.as_str());
+        let previous = std::mem::take(&mut self.explorer);
         self.explorer = Explorer {
             connection: Some(connection_id.clone()),
             schemas: None,
+            database: if same { previous.database } else { None },
+            databases: if same { previous.databases } else { None },
+            database_menu: false,
         };
         let target = connection_id.clone();
         run_backend(

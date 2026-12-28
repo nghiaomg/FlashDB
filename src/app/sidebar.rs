@@ -565,6 +565,60 @@ impl AppView {
             .into_any_element()
     }
 
+    /// The database the active SQL connection uses, which opens a list of the
+    /// others on its server. Other kinds of connection have no such choice.
+    fn render_database_switch(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let connection = self.active_connection.as_deref()?;
+        if !matches!(
+            self.table_driver(connection),
+            Driver::Postgres | Driver::MySql
+        ) {
+            return None;
+        }
+        let current = self.explorer.database.clone();
+        let label = current
+            .clone()
+            .unwrap_or_else(|| i18n::t("sidebar.chooseDatabase").to_string());
+        let button = Button::new("sidebar-database")
+            .ghost()
+            .xsmall()
+            .icon(ui::icon(IconName::Database))
+            .label(label)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_database_menu(cx)));
+        let mut column = v_flex().items_start().child(button);
+        if self.explorer.database_menu {
+            let muted = cx.theme().muted_foreground;
+            let list = match &self.explorer.databases {
+                None => div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(i18n::t("connectionList.connecting"))
+                    .into_any_element(),
+                Some(names) => v_flex()
+                    .id("sidebar-databases")
+                    .max_h(px(180.))
+                    .overflow_y_scroll()
+                    .children(names.iter().enumerate().map(|(index, name)| {
+                        let picked = name.clone();
+                        let chosen = current.as_deref() == Some(name.as_str());
+                        Button::new(("sidebar-database-row", index))
+                            .ghost()
+                            .xsmall()
+                            .label(name.clone())
+                            .when(chosen, |row| row.primary())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.switch_database(picked.clone(), cx);
+                            }))
+                    }))
+                    .into_any_element(),
+            };
+            column = column.child(list);
+        }
+        Some(column.into_any_element())
+    }
+
     fn render_explorer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows: Vec<AnyElement> = Vec::new();
         let muted = cx.theme().muted_foreground;
@@ -734,7 +788,8 @@ impl AppView {
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .child(name)
-                            })),
+                            }))
+                            .children(self.render_database_switch(cx)),
                     )
                     .children(monitor),
             )

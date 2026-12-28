@@ -193,3 +193,40 @@ async fn service_tables(
         .filter_map(|row| row.as_object().cloned())
         .collect()
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+async fn a_connection_switches_database_on_the_same_server_and_keeps_its_profile() {
+    let backend = connected("switch").await;
+    let listed = connection_databases(&backend, "a").await;
+    assert_eq!(listed["ok"], true, "{listed}");
+    assert_eq!(listed["current"], "shop", "{listed}");
+    let names: Vec<&str> = listed["databases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|name| name.as_str())
+        .collect();
+    assert!(names.contains(&"shop"), "{listed}");
+    assert!(!names.contains(&"template0"), "{listed}");
+
+    let switched = connection_switch_database(&backend, "a", "postgres").await;
+    assert_eq!(switched["ok"], true, "{switched}");
+    let now = query_run(&backend, &tab_session("a", 1), "SELECT current_database()").await;
+    assert_eq!(now["rows"][0]["current_database"], "postgres", "{now}");
+    let after = connection_databases(&backend, "a").await;
+    assert_eq!(after["current"], "postgres", "{after}");
+    let stored = stored_config(&backend, "a").unwrap();
+    assert_eq!(
+        stored.database, "shop",
+        "the saved profile keeps its database"
+    );
+
+    let missing = connection_switch_database(&backend, "a", "no_such_database").await;
+    assert_eq!(missing["ok"], false, "{missing}");
+    let still = connection_databases(&backend, "a").await;
+    assert_eq!(
+        still["current"], "postgres",
+        "a failed switch keeps the last database"
+    );
+}

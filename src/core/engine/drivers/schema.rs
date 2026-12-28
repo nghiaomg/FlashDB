@@ -55,6 +55,31 @@ impl Conn {
         Ok(single_column_strings(&out))
     }
 
+    /// The databases the server holds. Each one can be opened on the same server.
+    pub async fn databases(&self) -> Result<Vec<String>, String> {
+        match &self.inner {
+            ConnKind::Mongo(session) => return session.databases().await,
+            ConnKind::Redis(session) => return session.databases().await,
+            _ => {}
+        }
+        let sql = match self.driver() {
+            Driver::Postgres => {
+                "SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn ORDER BY datname"
+            }
+            Driver::MySql => {
+                "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') ORDER BY schema_name"
+            }
+            // A DuckDB connection is one file: there is no server to switch databases on.
+            Driver::DuckDb => return Err(
+                "DuckDB opens one file per connection, so it has no other databases to switch to"
+                    .to_string(),
+            ),
+            Driver::MongoDb | Driver::Redis => unreachable!(),
+        };
+        let out = self.run_query(sql).await?;
+        Ok(single_column_strings(&out))
+    }
+
     pub async fn tables(&self, schema: &str) -> Result<Vec<Map<String, Value>>, String> {
         match &self.inner {
             ConnKind::Mongo(session) => return session.tables(schema).await,

@@ -672,6 +672,11 @@ impl AppView {
                     this.reload_schema_cache(&id, cx);
                     // The start page lists the tables.
                     this.schema_cache(&id, cx);
+                    let sql_server =
+                        matches!(this.table_driver(&id), Driver::Postgres | Driver::MySql);
+                    if sql_server {
+                        this.load_databases(id.clone(), cx);
+                    }
                     this.load_schemas(id, cx);
                 } else {
                     let message = Self::reply_error(&reply);

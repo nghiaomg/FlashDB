@@ -38,6 +38,9 @@ pub struct Backend {
     /// Cancel senders of the runs that can be stopped, by run key: (generation, sender).
     cancellations: Mutex<HashMap<String, (u64, oneshot::Sender<()>)>>,
     cancel_seq: AtomicU64,
+    /// The database a connection was switched to on its server, by connection id.
+    /// The profile keeps the database it was saved with.
+    picked_databases: Mutex<HashMap<String, String>>,
 }
 
 fn fail(error: impl Into<String>) -> Value {
@@ -114,7 +117,10 @@ pub async fn tab_session_close(backend: &Backend, session: &str) -> bool {
 
 /// Opens a session for a stored profile, read-only when the profile is.
 async fn open_session(backend: &Backend, id: &str) -> Result<Conn, String> {
-    let config = stored_config(backend, id).ok_or("Connection profile not found")?;
+    let mut config = stored_config(backend, id).ok_or("Connection profile not found")?;
+    if let Some(database) = backend.picked_databases.lock().await.get(id) {
+        config.database = database.clone();
+    }
     let mut conn = Conn::open(&config).await?;
     let read_only = prefs::connections(&backend.store)
         .iter()
@@ -159,6 +165,7 @@ pub async fn connection_connect(backend: &Backend, id: &str) -> Value {
 }
 
 pub async fn connection_disconnect(backend: &Backend, id: &str) -> bool {
+    backend.picked_databases.lock().await.remove(id);
     let removed = drop_sessions(backend, id).await;
     drop(removed);
     if backend.store.get("activeConnectionId").as_str() == Some(id) {
@@ -176,6 +183,59 @@ async fn drop_sessions(backend: &Backend, id: &str) -> Vec<Arc<Conn>> {
         .cloned()
         .collect();
     keys.iter().filter_map(|key| conns.remove(key)).collect()
+}
+
+/// The databases the server of a connection holds, and the one it uses now.
+pub async fn connection_databases(backend: &Backend, id: &str) -> Value {
+    let conn = match active_connection(backend, id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    let databases = match conn.databases().await {
+        Ok(databases) => databases,
+        Err(error) => return fail(error),
+    };
+    let current = current_database(backend, id).await;
+    json!({ "ok": true, "databases": databases, "current": current })
+}
+
+/// Points a connection at another database on the same server. The session
+/// of every tab of that connection is replaced, and the profile is unchanged.
+pub async fn connection_switch_database(backend: &Backend, id: &str, database: &str) -> Value {
+    let database = database.trim();
+    if database.is_empty() {
+        return fail("Pick a database to switch to");
+    }
+    let before = backend
+        .picked_databases
+        .lock()
+        .await
+        .insert(id.to_string(), database.to_string());
+    let conn = match open_session(backend, id).await {
+        Ok(conn) => conn,
+        Err(error) => {
+            let mut picked = backend.picked_databases.lock().await;
+            match before {
+                Some(previous) => picked.insert(id.to_string(), previous),
+                None => picked.remove(id),
+            };
+            return fail(error);
+        }
+    };
+    {
+        let mut connections = backend.conns.lock().await;
+        connections.retain(|key, _| connection_of(key) != id);
+        connections.insert(id.to_string(), Arc::new(conn));
+    }
+    json!({ "ok": true, "current": database })
+}
+
+/// The database a connection uses now: the one it was switched to, or the saved one.
+async fn current_database(backend: &Backend, id: &str) -> Option<String> {
+    if let Some(database) = backend.picked_databases.lock().await.get(id) {
+        return Some(database.clone());
+    }
+    stored_config(backend, id).map(|config| config.database)
 }
 
 /// Checks that a connection still answers: its tabs' sessions first, then
@@ -228,6 +288,7 @@ impl Backend {
             conns: Mutex::new(HashMap::new()),
             cancellations: Mutex::default(),
             cancel_seq: AtomicU64::new(0),
+            picked_databases: Mutex::default(),
         }
     }
 }

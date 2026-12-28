@@ -636,6 +636,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "connections.importFailed",
         "This file holds no connections the app reads.",
     ),
+    ("sidebar.chooseDatabase", "Choose database"),
+    ("sidebar.switchingDatabase", "Switching to {name}…"),
+    ("sidebar.databaseSwitched", "Now on {name}"),
     ("connectionDialog.sshAgent", "SSH agent"),
     (
         "connectionDialog.sshJump",

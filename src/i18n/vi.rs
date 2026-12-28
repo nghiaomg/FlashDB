@@ -639,6 +639,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "connections.importFailed",
         "Tệp này không chứa kết nối nào ứng dụng đọc được.",
     ),
+    ("sidebar.chooseDatabase", "Chọn database"),
+    ("sidebar.switchingDatabase", "Đang chuyển sang {name}…"),
+    ("sidebar.databaseSwitched", "Đang dùng {name}"),
     ("connectionDialog.sshAgent", "SSH agent"),
     (
         "connectionDialog.sshJump",
