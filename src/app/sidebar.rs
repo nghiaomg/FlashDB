@@ -622,9 +622,18 @@ impl AppView {
             return None;
         }
         let current = self.explorer.database.clone();
-        let label = current
+        let database = current
             .clone()
             .unwrap_or_else(|| i18n::t("sidebar.chooseDatabase").to_string());
+        let connection_name = self
+            .profile(connection)
+            .map(|profile| profile.config.name.clone())
+            .unwrap_or_default();
+        let label = if connection_name.is_empty() {
+            database
+        } else {
+            format!("{connection_name} • {database}")
+        };
         let button = Button::new("sidebar-database")
             .ghost()
             .xsmall()
