@@ -549,6 +549,66 @@ impl AppView {
         prefs::set_connections(&self.backend.store, &self.profiles);
     }
 
+    /// Asks for a connections file of another tool or of this app, and adds
+    /// the connections it holds. Passwords that the file lacks are typed later.
+    pub fn import_connections(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, _window, cx| {
+                let found = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|text| crate::features::connections::import::read(&text));
+                let message = match found {
+                    Some(found) => {
+                        let imported = found.profiles.len();
+                        let without = found.without_passwords();
+                        let skipped = found.skipped.len();
+                        this.profiles.extend(found.profiles);
+                        this.save_profiles();
+                        let mut parts = vec![i18n::tv(
+                            "connections.imported",
+                            &[("count", imported.to_string())],
+                        )];
+                        if without > 0 {
+                            parts.push(i18n::tv(
+                                "connections.withoutPasswords",
+                                &[("count", without.to_string())],
+                            ));
+                        }
+                        if skipped > 0 {
+                            parts.push(i18n::tv(
+                                "connections.skipped",
+                                &[("count", skipped.to_string())],
+                            ));
+                        }
+                        parts.join(" · ")
+                    }
+                    None => i18n::t("connections.importFailed"),
+                };
+                this.set_status(message);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Saves every connection to a file for a team, with no passwords in it.
+    pub fn export_connections(&mut self, cx: &mut Context<Self>) {
+        let content = crate::features::connections::import::team_file(&self.profiles);
+        self.save_text_file("flashdb-connections.json", content, cx);
+    }
+
     /// Adds a profile, or replaces the one with the same id, then persists.
     pub fn upsert_profile(&mut self, profile: Profile, cx: &mut Context<Self>) {
         match self

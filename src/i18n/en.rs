@@ -627,6 +627,15 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("chat.cancelEdit", "Cancel"),
     ("chat.regenerate", "Regenerate"),
+    ("connections.import", "Import connections"),
+    ("connections.export", "Export for team"),
+    ("connections.imported", "Imported {count} connections"),
+    ("connections.withoutPasswords", "{count} need a password"),
+    ("connections.skipped", "{count} skipped"),
+    (
+        "connections.importFailed",
+        "This file holds no connections the app reads.",
+    ),
     ("connectionDialog.notes", "Notes for the AI"),
     (
         "connectionDialog.notesHint",

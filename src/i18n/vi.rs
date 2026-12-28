@@ -627,6 +627,18 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("chat.cancelEdit", "Hủy"),
     ("chat.regenerate", "Tạo lại"),
+    ("connections.import", "Nhập kết nối"),
+    ("connections.export", "Xuất cho nhóm"),
+    ("connections.imported", "Đã nhập {count} kết nối"),
+    (
+        "connections.withoutPasswords",
+        "{count} kết nối cần nhập mật khẩu",
+    ),
+    ("connections.skipped", "{count} kết nối bỏ qua"),
+    (
+        "connections.importFailed",
+        "Tệp này không chứa kết nối nào ứng dụng đọc được.",
+    ),
     ("connectionDialog.notes", "Ghi chú cho AI"),
     (
         "connectionDialog.notesHint",

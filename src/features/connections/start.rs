@@ -10,6 +10,7 @@ use crate::i18n;
 use crate::ui;
 use crate::ui::logo::{driver_card, driver_logo};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
@@ -167,16 +168,39 @@ impl AppView {
                     )
                     .child(h_flex().gap_2().children(kinds))
                     .child(
-                        h_flex().child(
-                            Button::new("start-url")
-                                .ghost()
-                                .small()
-                                .icon(ui::icon(IconName::Link))
-                                .label(i18n::t("start.url"))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_new_connection(Driver::Postgres, true, window, cx)
-                                })),
-                        ),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                Button::new("start-url")
+                                    .ghost()
+                                    .small()
+                                    .icon(ui::icon(IconName::Link))
+                                    .label(i18n::t("start.url"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_new_connection(Driver::Postgres, true, window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("start-import")
+                                    .ghost()
+                                    .small()
+                                    .icon(ui::icon(IconName::Folder))
+                                    .label(i18n::t("connections.import"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.import_connections(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("start-export")
+                                    .ghost()
+                                    .small()
+                                    .icon(ui::icon(IconName::Save))
+                                    .label(i18n::t("connections.export"))
+                                    .disabled(self.profiles.is_empty())
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.export_connections(cx)),
+                                    ),
+                            ),
                     ),
             );
         div()
