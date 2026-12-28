@@ -635,6 +635,11 @@ impl AppView {
             cx,
             self.backend.clone(),
             move |backend| async move {
+                if let Some(refused) =
+                    service::backup::before_run(&backend, &run_key, &target, &statement).await
+                {
+                    return refused;
+                }
                 match explain {
                     true => {
                         service::run_cancellable(&backend, &run_key, &target, &statement, true)

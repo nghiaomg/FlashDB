@@ -3,12 +3,14 @@
 //! `QueryTab.svelte`. It reads and writes the same stored lists as the Svelte
 //! version, so entries carry over between the two builds.
 
-use crate::app::{AppView, TabBody};
+use crate::app::{AppView, TabBody, run_backend};
+use crate::core::backup;
 use crate::core::format::format_relative_time;
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::{
     DeleteHistoryEntry, QueryHistoryEntry, RenameHistoryEntry, RenameKind,
 };
+use crate::core::service;
 use crate::core::sql::quote::{quote_ident, quote_qualified};
 use crate::core::sql::sql_builders::stored_value_literal;
 use crate::core::storage::prefs;
@@ -29,6 +31,7 @@ pub enum HistoryTab {
     Queries,
     Deletions,
     Renames,
+    Backups,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +47,11 @@ pub struct HistoryPanel {
     pub queries: Vec<QueryHistoryEntry>,
     pub deletions: Vec<DeleteHistoryEntry>,
     pub renames: Vec<RenameHistoryEntry>,
+    pub backups: Vec<backup::Entry>,
+    /// The backup whose restore waits for a yes.
+    pub confirming: Option<String>,
+    /// The backup being put back now.
+    pub restoring: Option<String>,
     /// Show only pinned or only failed queries.
     pub only: Option<Only>,
     _search_events: Subscription,
@@ -65,6 +73,9 @@ impl HistoryPanel {
             queries: Vec::new(),
             deletions: Vec::new(),
             renames: Vec::new(),
+            backups: Vec::new(),
+            confirming: None,
+            restoring: None,
             only: None,
             _search_events: search_events,
         }
@@ -107,6 +118,13 @@ impl HistoryPanel {
                     id,
                     i18n::t("query.historyRenames"),
                     HistoryTab::Renames,
+                    tab,
+                    cx,
+                ))
+                .child(tab_button(
+                    id,
+                    i18n::t("query.historyBackups"),
+                    HistoryTab::Backups,
                     tab,
                     cx,
                 ));
@@ -179,6 +197,33 @@ impl HistoryPanel {
                                 .into_iter()
                                 .map(|entry| rename_row(id, entry, cx).into_any_element()),
                         )
+                        .into_any_element()
+                }
+            }
+            HistoryTab::Backups => {
+                let items: Vec<&backup::Entry> = self
+                    .backups
+                    .iter()
+                    .filter(|entry| matches(&[entry.table.as_str(), entry.sql.as_str()]))
+                    .collect();
+                if items.is_empty() {
+                    empty_line(i18n::t("query.noBackups"), muted)
+                } else {
+                    let last = items.len() - 1;
+                    let confirming = self.confirming.clone();
+                    let restoring = self.restoring.clone();
+                    v_flex()
+                        .children(items.into_iter().enumerate().map(|(index, entry)| {
+                            backup_row(
+                                id,
+                                entry,
+                                index == last,
+                                confirming.as_deref(),
+                                restoring.as_deref(),
+                                cx,
+                            )
+                            .into_any_element()
+                        }))
                         .into_any_element()
                 }
             }
@@ -360,6 +405,153 @@ fn query_row(id: u64, entry: &QueryHistoryEntry, cx: &mut Context<AppView>) -> S
 }
 
 /// One deleted row: shows its key, and offers a rollback INSERT and delete.
+/// The size of a backup in the units people read.
+fn size_text(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    let size = bytes as f64;
+    if size < KIB {
+        format!("{bytes} B")
+    } else if size < KIB * KIB {
+        format!("{:.1} KB", size / KIB)
+    } else {
+        format!("{:.1} MB", size / (KIB * KIB))
+    }
+}
+
+/// One backup in the tree: a dot on a rail that joins the backups, then what
+/// it holds and the actions on it. A restore asks first.
+fn backup_row(
+    tab_id: u64,
+    entry: &backup::Entry,
+    last: bool,
+    confirming: Option<&str>,
+    restoring: Option<&str>,
+    cx: &mut Context<AppView>,
+) -> Div {
+    let muted = cx.theme().muted_foreground;
+    let rail_color = cx.theme().border;
+    let dot_color = cx.theme().accent;
+    let asking = confirming == Some(entry.id.as_str());
+    let busy = restoring == Some(entry.id.as_str());
+    let kind = match entry.kind {
+        backup::Kind::Update => i18n::t("backup.kindUpdate"),
+        backup::Kind::Delete => i18n::t("backup.kindDelete"),
+    };
+    let target = match &entry.schema {
+        Some(schema) => format!("{schema}.{}", entry.table),
+        None => entry.table.clone(),
+    };
+    let rows = i18n::tv("backup.rowCount", &[("count", entry.rows.to_string())]);
+    let confirm_id = entry.id.clone();
+    let restore_id = entry.id.clone();
+    let delete_id = entry.id.clone();
+    let rail = v_flex()
+        .items_center()
+        .w(px(14.))
+        .pt(px(6.))
+        .child(div().size(px(9.)).rounded_full().bg(dot_color))
+        .children((!last).then(|| div().w(px(1.)).flex_1().bg(rail_color)));
+    let actions = if asking {
+        h_flex()
+            .items_center()
+            .gap_1()
+            .flex_wrap()
+            .child(div().text_xs().child(i18n::tv(
+                "backup.confirmRestore",
+                &[("count", entry.rows.to_string())],
+            )))
+            .child(
+                Button::new(SharedString::from(format!("bk-yes-{tab_id}-{}", entry.id)))
+                    .outline()
+                    .xsmall()
+                    .label(i18n::t("backup.restore"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.restore_backup(tab_id, confirm_id.clone(), cx);
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("bk-no-{tab_id}-{}", entry.id)))
+                    .ghost()
+                    .xsmall()
+                    .label(i18n::t("common.cancel"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.cancel_restore(tab_id, cx);
+                    })),
+            )
+            .into_any_element()
+    } else if busy {
+        div()
+            .text_xs()
+            .text_color(muted)
+            .child(i18n::t("backup.restoring"))
+            .into_any_element()
+    } else {
+        h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new(SharedString::from(format!("bk-rs-{tab_id}-{}", entry.id)))
+                    .outline()
+                    .xsmall()
+                    .label(i18n::t("backup.restore"))
+                    .tooltip(i18n::t("backup.restoreTip"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ask_restore(tab_id, restore_id.clone(), cx);
+                    })),
+            )
+            .child(
+                Button::new(SharedString::from(format!("bk-del-{tab_id}-{}", entry.id)))
+                    .ghost()
+                    .xsmall()
+                    .label("×")
+                    .tooltip(i18n::t("backup.deleteTip"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.delete_backup(tab_id, delete_id.clone(), cx);
+                    })),
+            )
+            .into_any_element()
+    };
+    let body = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .pb_3()
+        .child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{kind} · {target}")),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(format_relative_time(entry.created_ms)),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(format!("{rows} · {}", size_text(entry.bytes))),
+        )
+        .child(
+            div()
+                .text_xs()
+                .font_family(ui::MONO)
+                .text_color(muted)
+                .truncate()
+                .child(entry.sql.clone()),
+        )
+        .child(actions);
+    h_flex().gap_2().items_stretch().child(rail).child(body)
+}
+
 fn deletion_row(id: u64, entry: &DeleteHistoryEntry, cx: &mut Context<AppView>) -> Div {
     let muted = cx.theme().muted_foreground;
     let keys = if entry.primary_keys.is_empty() {
@@ -622,10 +814,12 @@ impl AppView {
         let queries = prefs::query_history(&self.backend.store);
         let deletions = prefs::delete_history(&self.backend.store);
         let renames = prefs::rename_history(&self.backend.store);
+        let backups = prefs::backups(&self.backend.store);
         if let Some(panel) = self.history_mut(tab_id) {
             panel.queries = queries;
             panel.deletions = deletions;
             panel.renames = renames;
+            panel.backups = backups;
         }
     }
 
@@ -639,6 +833,65 @@ impl AppView {
         if opening {
             self.reload_history(tab_id);
         }
+        cx.notify();
+    }
+
+    /// Asks for a yes before a backup is put back over the rows it changed.
+    pub fn ask_restore(&mut self, tab_id: u64, id: String, cx: &mut Context<Self>) {
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.confirming = Some(id);
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_restore(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.confirming = None;
+        }
+        cx.notify();
+    }
+
+    /// Puts the rows of a backup back, on a session of its own. One restore
+    /// runs at a time; the panel says so while it runs.
+    pub fn restore_backup(&mut self, tab_id: u64, id: String, cx: &mut Context<Self>) {
+        let Some(panel) = self.history_mut(tab_id) else {
+            return;
+        };
+        if panel.restoring.is_some() {
+            return;
+        }
+        panel.confirming = None;
+        panel.restoring = Some(id.clone());
+        cx.notify();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::backup::restore(&backend, &id).await },
+            move |this, reply: serde_json::Value, cx| {
+                if let Some(panel) = this.history_mut(tab_id) {
+                    panel.restoring = None;
+                }
+                let text = match reply["ok"].as_bool() {
+                    Some(true) => i18n::tv(
+                        "backup.rowsRestored",
+                        &[("count", reply["rows"].to_string())],
+                    ),
+                    _ => reply["error"].as_str().unwrap_or_default().to_string(),
+                };
+                this.set_status(text);
+                this.reload_history(tab_id);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Removes a backup and its file.
+    pub fn delete_backup(&mut self, tab_id: u64, id: String, cx: &mut Context<Self>) {
+        let reply = service::backup::delete(&self.backend, &id);
+        if reply["ok"] != true {
+            self.set_status(reply["error"].as_str().unwrap_or_default().to_string());
+        }
+        self.reload_history(tab_id);
         cx.notify();
     }
 
@@ -700,6 +953,8 @@ impl AppView {
             HistoryTab::Queries => prefs::delete_query_history(store, &id),
             HistoryTab::Deletions => prefs::delete_delete_history(store, &id),
             HistoryTab::Renames => prefs::delete_rename_history(store, &id),
+            // Backups are removed with their files: see `delete_backup`.
+            HistoryTab::Backups => {}
         }
         self.reload_history(tab_id);
         cx.notify();
@@ -728,7 +983,7 @@ impl AppView {
                 .unwrap_or_else(|| tab_connection.clone())
         };
         let rollback = match tab {
-            HistoryTab::Queries => None,
+            HistoryTab::Queries | HistoryTab::Backups => None,
             HistoryTab::Deletions => prefs::delete_history(&self.backend.store)
                 .into_iter()
                 .find(|entry| entry.id == id)

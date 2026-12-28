@@ -3,6 +3,9 @@
 
 #[cfg(test)]
 mod attack_tests;
+pub mod backup;
+#[cfg(test)]
+mod backup_tests;
 mod cancel;
 pub mod debugger;
 #[cfg(test)]

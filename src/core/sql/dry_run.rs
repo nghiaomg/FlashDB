@@ -21,11 +21,16 @@ pub struct Plan {
     /// Reads the rows before the change, with their new values alongside.
     /// `None` when a plain `WHERE` does not describe them.
     pub select: Option<String>,
+    /// Every row the change touches, before it, with no limit. A backup reads
+    /// this. `None` exactly when `select` is `None`.
+    pub source: Option<String>,
     /// The columns `select` has new values for.
     pub changed: Vec<String>,
     /// Schema and name of the one table changed, when it is plain to see.
     pub table: Option<(Option<String>, String)>,
     pub insert: bool,
+    /// Whether the statement is an `UPDATE`; otherwise it is a `DELETE`.
+    pub update: bool,
 }
 
 fn unquote(name: &str) -> String {
@@ -71,9 +76,11 @@ pub fn plan(driver: Driver, sql: &str) -> Option<Plan> {
         // As written, so that what is tried is what Apply runs.
         statement: statement.clone(),
         select: None,
+        source: None,
         changed: Vec::new(),
         table: None,
         insert: verb == "insert",
+        update: verb == "update",
     };
 
     // The table's name, from the token after `start`.
@@ -159,10 +166,14 @@ pub fn plan(driver: Driver, sql: &str) -> Option<Plan> {
             plan.changed.push(column);
         }
     }
+    let mut source = format!("SELECT * FROM {target}");
     let mut select = format!("SELECT {columns} FROM {target}");
     if let Some(from) = condition {
-        select += &format!(" WHERE {}", text(from + 1..end));
+        let filter = format!(" WHERE {}", text(from + 1..end));
+        source += &filter;
+        select += &filter;
     }
+    plan.source = Some(source);
     select += &format!(" LIMIT {PREVIEW_ROWS}");
     plan.select = Some(select);
     Some(plan)

@@ -2,6 +2,7 @@
 //! the same dotted keys (`connections`, `preferences.queryHistory`, …) are
 //! read and written through the JSON [`Store`].
 
+use crate::core::backup;
 use crate::core::llm::Config;
 use crate::core::model::activity::{self, Entry};
 use crate::core::model::ai_access::AiAccess;
@@ -221,6 +222,30 @@ pub fn language(store: &Store) -> Language {
 
 pub fn set_language(store: &Store, language: Language) {
     save(store, "preferences.language", &language_code(language));
+}
+
+/// How many backups are kept; the oldest go, and their files with them.
+pub const BACKUP_LIMIT: usize = 200;
+
+/// The backups taken before writes, newest first. Their rows are in files.
+pub fn backups(store: &Store) -> Vec<backup::Entry> {
+    load_or_default(store, "preferences.backups")
+}
+
+/// Records a backup and returns the older ones it pushed out, so that their
+/// files can go too.
+pub fn push_backup(store: &Store, entry: backup::Entry) -> Vec<backup::Entry> {
+    let mut all = backups(store);
+    all.insert(0, entry);
+    let dropped = all.split_off(all.len().min(BACKUP_LIMIT));
+    save(store, "preferences.backups", &all);
+    dropped
+}
+
+pub fn remove_backup(store: &Store, id: &str) {
+    let mut all = backups(store);
+    all.retain(|entry| entry.id != id);
+    save(store, "preferences.backups", &all);
 }
 
 pub fn delete_history(store: &Store) -> Vec<DeleteHistoryEntry> {

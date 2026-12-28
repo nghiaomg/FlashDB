@@ -184,6 +184,15 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("settings.appearance", "Giao diện"),
     ("settings.language", "Ngôn ngữ"),
     ("settings.theme", "Chủ đề"),
+    ("settings.backups", "Sao lưu"),
+    (
+        "settings.backupBeforeRun",
+        "Luôn sao lưu trước khi chạy query",
+    ),
+    (
+        "settings.backupBeforeRunHint",
+        "Trước khi một UPDATE hoặc DELETE chạy, các dòng nó sẽ đổi được lưu trên máy này, đã nén và mã hóa. Khôi phục trong tab Sao lưu của bảng lịch sử. INSERT, thay đổi cấu trúc bảng và script nhiều câu không được sao lưu; câu không sao lưu được sẽ bị từ chối.",
+    ),
     ("settings.light", "Sáng"),
     ("settings.dark", "Tối"),
     ("settings.model", "Kết nối mô hình"),
@@ -1135,6 +1144,25 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("query.history", "Lịch sử"),
     ("query.historyQueries", "Truy vấn"),
     ("query.historyDeletions", "Hoàn tác xóa"),
+    ("query.historyBackups", "Sao lưu"),
+    (
+        "query.noBackups",
+        "Chưa có bản sao lưu nào. Bật \"Luôn sao lưu trước khi chạy query\" trong Cài đặt.",
+    ),
+    ("backup.kindUpdate", "Cập nhật"),
+    ("backup.kindDelete", "Xóa"),
+    ("backup.rowCount", "{count} dòng"),
+    ("backup.confirmRestore", "Đưa {count} dòng về như trước?"),
+    ("backup.restoring", "Đang khôi phục…"),
+    (
+        "backup.rowsRestored",
+        "Đã khôi phục {count} dòng từ bản sao lưu",
+    ),
+    (
+        "backup.restoreTip",
+        "Đưa các dòng về giá trị trước câu lệnh này",
+    ),
+    ("backup.deleteTip", "Xóa bản sao lưu này"),
     ("query.historyRenames", "Hoàn tác đổi tên"),
     ("query.noMatchingQueries", "Không có truy vấn phù hợp."),
     (

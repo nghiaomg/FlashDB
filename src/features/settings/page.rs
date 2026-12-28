@@ -755,6 +755,11 @@ impl AppView {
         )
     }
 
+    fn set_backup_before_run(&mut self, on: bool, cx: &mut Context<Self>) {
+        prefs::set_flag(&self.backend.store, crate::core::service::backup::FLAG, on);
+        cx.notify();
+    }
+
     fn render_data(&self, cx: &mut Context<Self>) -> Div {
         let chats = self.chat.history.len().to_string();
         let queries = prefs::query_history(&self.backend.store).len().to_string();
@@ -784,6 +789,18 @@ impl AppView {
                         cx,
                     )),
             );
+        let backup = Switch::new("settings-backup-before-run")
+            .checked(prefs::flag(
+                &self.backend.store,
+                crate::core::service::backup::FLAG,
+            ))
+            .on_click(cx.listener(|this, on: &bool, _, cx| this.set_backup_before_run(*on, cx)));
+        let backups = card("settings.backups", IconName::ShieldCheck, cx).child(row(
+            "settings.backupBeforeRun",
+            Some("settings.backupBeforeRunHint"),
+            backup,
+            cx,
+        ));
         let path = self.backend.store.path().display().to_string();
         let file = card("settings.file", IconName::FileCog, cx)
             .child(div().text_xs().child(path))
@@ -794,7 +811,7 @@ impl AppView {
                 }),
                 cx,
             ));
-        columns(history, file)
+        columns(history, v_flex().gap_4().child(backups).child(file))
     }
 
     fn render_about(&self, cx: &mut Context<Self>) -> Div {
