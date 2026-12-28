@@ -17,7 +17,7 @@ use crate::ui::logo::driver_card;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::Value;
@@ -109,6 +109,7 @@ pub struct ConnectionForm {
     host_text: String,
     _subscriptions: Vec<Subscription>,
     name: Entity<InputState>,
+    notes: Entity<TextareaState>,
     host: Entity<InputState>,
     port: Entity<InputState>,
     database: Entity<InputState>,
@@ -161,6 +162,12 @@ impl ConnectionForm {
         });
         let config = base.config.clone();
         // What was set away from the usual is not hidden.
+        let notes = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(3)
+                .placeholder(i18n::t("connectionDialog.notesHint"))
+                .default_value(base.notes.clone())
+        });
         let advanced = SslChoice::from_config(&config) != SslChoice::Off
             || config.ssh_enabled
             || base.env != Environment::default()
@@ -202,6 +209,7 @@ impl ConnectionForm {
             host_text: String::new(),
             _subscriptions: subscriptions,
             name: text_input(&config.name, false, window, cx),
+            notes,
             host,
             port,
             database: text_input(&config.database, false, window, cx),
@@ -489,6 +497,7 @@ impl ConnectionForm {
         let mut profile = self.base.clone();
         let config = &mut profile.config;
         config.driver = self.driver;
+        profile.notes = self.notes.read(cx).value().to_string();
         config.host = self.read(&self.host, cx);
         config.port = port;
         config.database = self.read(&self.database, cx);
@@ -1125,13 +1134,23 @@ impl Render for ConnectionForm {
             let name = self
                 .is_new
                 .then(|| self.field_row(optional("connectionDialog.name"), &self.name, cx));
-            v_flex().gap_3().children(name).children(server).child(
-                v_flex()
-                    .gap_1()
-                    .child(note(i18n::t("connectionDialog.environment"), cx))
-                    .child(env_row)
-                    .child(h_flex().child(read_only_row)),
-            )
+            v_flex()
+                .gap_3()
+                .children(name)
+                .children(server)
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(note(i18n::t("connectionDialog.environment"), cx))
+                        .child(env_row)
+                        .child(h_flex().child(read_only_row)),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(note(i18n::t("connectionDialog.notes"), cx))
+                        .child(Textarea::new(&self.notes)),
+                )
         });
 
         let message = self.message.as_ref().map(|(ok, text)| {

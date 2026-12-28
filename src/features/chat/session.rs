@@ -16,7 +16,7 @@ use crate::features::chat::commands::{only_reads, refusal, unasked};
 use crate::features::chat::context_panel::{TableDetail, TableKey};
 use crate::features::chat::outline;
 use crate::features::chat::prompt::{
-    change_report, mongo_prompt, redis_prompt, report, shown_to_model, system_prompt,
+    change_report, mongo_prompt, redis_prompt, report, shown_to_model, system_prompt, with_notes,
 };
 use crate::features::query::chart_view::{ChartChoice, ChatCard};
 use crate::i18n;
@@ -518,13 +518,17 @@ impl AppView {
             .profile(&connection_id)
             .map(|profile| profile.config.database.trim().to_string())
             .unwrap_or_default();
+        let notes = self
+            .profile(&connection_id)
+            .map(|profile| profile.notes.clone())
+            .unwrap_or_default();
         let mut system = self.chat.current.system.clone();
         let request = backend_runtime().spawn(async move {
             let work = async {
                 if system.is_empty() {
                     system = instructions(&backend, &connection_id, driver, &database).await?;
                 }
-                let sent = secrets.redact(&system);
+                let sent = secrets.redact(&with_notes(&system, &notes));
                 let reply = llm_client::stream(&config, &sent, &messages, sender).await?;
                 Ok::<_, String>((system, reply))
             };

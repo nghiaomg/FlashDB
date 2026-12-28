@@ -70,6 +70,10 @@ pub struct Profile {
     /// Unset follows the environment: production starts read-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_only: Option<bool>,
+    /// What the business behind this database is for, sent to the AI with it.
+    /// Passwords typed here are cut from what the model sees, as elsewhere.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 
 impl Profile {

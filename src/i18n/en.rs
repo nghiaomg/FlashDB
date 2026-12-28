@@ -614,6 +614,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("statusbar.disconnected", "Disconnected"),
     ("table.showCreate", "CREATE TABLE"),
     ("table.createTitle", "CREATE TABLE"),
+    ("connectionDialog.notes", "Notes for the AI"),
+    (
+        "connectionDialog.notesHint",
+        "What this database is for, its business rules and its tables' meaning. Keep passwords out.",
+    ),
     ("data.undoChange", "Undo last change"),
     ("data.deleteSelected", "Delete {count} selected rows…"),
     ("data.pasteNeedsCell", "Click the cell to paste into first"),

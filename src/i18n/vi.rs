@@ -614,6 +614,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("statusbar.disconnected", "Chưa kết nối"),
     ("table.showCreate", "Xem CREATE TABLE"),
     ("table.createTitle", "CREATE TABLE"),
+    ("connectionDialog.notes", "Ghi chú cho AI"),
+    (
+        "connectionDialog.notesHint",
+        "Cơ sở dữ liệu này dùng để làm gì, quy tắc nghiệp vụ và ý nghĩa các bảng. Không ghi mật khẩu.",
+    ),
     ("data.undoChange", "Hoàn tác thay đổi cuối"),
     ("data.deleteSelected", "Xóa {count} dòng đã chọn…"),
     ("data.pasteNeedsCell", "Nhấp vào ô cần dán vào trước"),

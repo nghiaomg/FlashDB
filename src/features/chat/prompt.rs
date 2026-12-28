@@ -128,6 +128,15 @@ pub fn schema_lines(snapshot: &Snapshot) -> String {
 }
 
 /// The instructions, with table and column names but no row values.
+/// The system prompt with the owner's notes about the database added at the end.
+pub fn with_notes(system: &str, notes: &str) -> String {
+    let notes = notes.trim();
+    if notes.is_empty() {
+        return system.to_string();
+    }
+    format!("{system}\n\nNotes the user wrote about this database, for context:\n{notes}")
+}
+
 pub fn system_prompt(dialect: &str, snapshot: &Snapshot) -> String {
     let schema = schema_lines(snapshot);
     format!(
@@ -186,5 +195,18 @@ mod tests {
         let columns = ["email".to_string()];
         assert!(!report(&columns, &rows, 1, false).contains("a@b.c"));
         assert!(report(&columns, &rows, 1, true).contains("a@b.c"));
+    }
+}
+
+#[cfg(test)]
+mod notes_tests {
+    use super::with_notes;
+
+    #[test]
+    fn the_owners_notes_follow_the_system_prompt_only_when_written() {
+        assert_eq!(with_notes("SYS", "  \n"), "SYS");
+        let text = with_notes("SYS", " Orders are kept seven years. ");
+        assert!(text.starts_with("SYS\n\n"));
+        assert!(text.ends_with("Orders are kept seven years."));
     }
 }
