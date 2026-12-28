@@ -162,6 +162,18 @@ impl TableTab {
                 !delegate.fields.is_empty(),
             )
         };
+        let picked_rows = {
+            let delegate = self.grid.read(cx).delegate();
+            delegate
+                .picked
+                .map(|block| {
+                    block
+                        .rows()
+                        .filter(|row| *row < delegate.rows.len())
+                        .count()
+                })
+                .unwrap_or(0)
+        };
         let can_add_row = self.driver.is_sql() && has_fields;
         let active_rules: usize = self
             .filter_groups
@@ -193,6 +205,13 @@ impl TableTab {
                         .text_color(cx.theme().muted_foreground)
                         .whitespace_nowrap()
                         .child(i18n::tp("data.pending", pending as f64, &[])),
+                )
+                .child(
+                    Button::new(("edit-undo", id))
+                        .ghost()
+                        .small()
+                        .label(i18n::t("data.undoChange"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.undo_table_edit(id, cx))),
                 )
                 .child(
                     Button::new(("edit-revert", id))
@@ -403,6 +422,21 @@ impl TableTab {
                     .disabled(self.loading)
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_table_filter(id, cx))),
             )
+            .when(editable && picked_rows > 0, |row| {
+                row.child(
+                    Button::new(("table-delete-picked", id))
+                        .ghost()
+                        .small()
+                        .icon(ui::icon(IconName::Trash))
+                        .label(i18n::tv(
+                            "data.deleteSelected",
+                            &[("count", picked_rows.to_string())],
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.delete_picked_rows(id, window, cx);
+                        })),
+                )
+            })
             .when(
                 matches!(self.driver, Driver::Postgres | Driver::MySql),
                 |row| {
@@ -510,6 +544,9 @@ impl TableTab {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        this.table_key(id, event, cx);
+                    }))
                     .child(DataTable::new(&self.grid).stripe(true).bordered(true)),
             )
             .child(
@@ -1162,12 +1199,24 @@ impl AppView {
     }
 
     /// Builds the DELETE for one row and opens it in a new query tab, where the
-    /// user runs it. The deleted row is kept in the delete history so it can be
-    /// restored later.
+    /// user runs it.
     pub fn delete_table_row(
         &mut self,
         tab_id: u64,
         row_ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.delete_table_rows(tab_id, vec![row_ix], window, cx);
+    }
+
+    /// Builds the DELETEs for several rows in one transaction and opens them in
+    /// a new query tab, where the user runs them. Each deleted row is kept in
+    /// the delete history so it can be restored later.
+    pub fn delete_table_rows(
+        &mut self,
+        tab_id: u64,
+        row_ixs: Vec<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1179,13 +1228,17 @@ impl AppView {
         else {
             return;
         };
-        let (row, primary_keys, fields) = {
+        let (rows, primary_keys, fields) = {
             let delegate = view.grid.read(cx).delegate();
-            let Some(row) = delegate.rows.get(row_ix).cloned() else {
-                return;
-            };
-            (row, delegate.primary_keys.clone(), delegate.fields.clone())
+            let rows: Vec<serde_json::Map<String, Value>> = row_ixs
+                .iter()
+                .filter_map(|ix| delegate.rows.get(*ix).cloned())
+                .collect();
+            (rows, delegate.primary_keys.clone(), delegate.fields.clone())
         };
+        if rows.is_empty() {
+            return;
+        }
         let schema = view.schema.clone();
         let table = view.table.clone();
         let connection_id = view.connection_id.clone();
@@ -1198,24 +1251,31 @@ impl AppView {
                 data_type_id: field.oid as i32,
             })
             .collect();
-        let delete_sql =
-            build_delete_sql(driver, &schema, &table, &row, &primary_keys, &field_refs);
+        let deletes: String = rows
+            .iter()
+            .map(|row| {
+                format!(
+                    "{};\n",
+                    build_delete_sql(driver, &schema, &table, row, &primary_keys, &field_refs)
+                )
+            })
+            .collect();
         let comment = i18n::tv(
             "sqlComments.deleteRow",
             &[("table", format!("{schema}.{table}"))],
         );
-        let sql = format!("-- {comment}\nBEGIN;\n{delete_sql};\nCOMMIT;");
-        let target = connection_id.clone();
+        let sql = format!("-- {comment}\nBEGIN;\n{deletes}COMMIT;");
 
         let deleted_at = now_millis();
-        prefs::push_delete_history(
-            &self.backend.store,
-            DeleteHistoryEntry {
-                id: format!("del-{deleted_at}-{tab_id}"),
-                schema,
-                table,
+        let entries: Vec<DeleteHistoryEntry> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(ix, row)| DeleteHistoryEntry {
+                id: format!("del-{deleted_at}-{tab_id}-{ix}"),
+                schema: schema.clone(),
+                table: table.clone(),
                 row,
-                primary_keys,
+                primary_keys: primary_keys.clone(),
                 fields: fields
                     .iter()
                     .map(|field| Field {
@@ -1224,11 +1284,111 @@ impl AppView {
                     })
                     .collect(),
                 deleted_at,
-                connection_id,
+                connection_id: connection_id.clone(),
                 sql_used: sql.clone(),
-            },
-        );
-        self.new_query_tab_on(target, Some(sql), window, cx);
+            })
+            .collect();
+        for entry in entries {
+            prefs::push_delete_history(&self.backend.store, entry);
+        }
+        self.new_query_tab_on(connection_id, Some(sql), window, cx);
+    }
+
+    /// Deletes the rows under the picked cells.
+    pub(crate) fn delete_picked_rows(
+        &mut self,
+        tab_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let rows: Vec<usize> = match self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        {
+            Some(TabBody::Table(view)) => view
+                .grid
+                .read(cx)
+                .delegate()
+                .picked
+                .map(|block| block.rows().collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        self.delete_table_rows(tab_id, rows, window, cx);
+    }
+
+    /// Undoes the last change to a cell of a table tab.
+    pub fn undo_table_edit(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if let Some(TabBody::Table(view)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        {
+            view.grid.update(cx, |grid, cx| {
+                grid.delegate_mut().undo_last();
+                grid.refresh(cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// Ctrl/Cmd+Z undoes the last change to a cell. Ctrl/Cmd+V pastes the
+    /// clipboard, as a spreadsheet copies it, from the picked cell. Both wait
+    /// while a cell editor is open, so the editor keeps its own keys.
+    pub(crate) fn table_key(&mut self, tab_id: u64, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        let modifiers = &event.keystroke.modifiers;
+        if !(modifiers.platform || modifiers.control) || modifiers.shift || modifiers.alt {
+            return;
+        }
+        let Some(TabBody::Table(view)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| &tab.body)
+        else {
+            return;
+        };
+        let grid = view.grid.clone();
+        let (editable, editing) = {
+            let delegate = grid.read(cx).delegate();
+            (delegate.editable(), delegate.is_editing())
+        };
+        if !editable || editing {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "z" => {
+                grid.update(cx, |grid, cx| {
+                    grid.delegate_mut().undo_last();
+                    grid.refresh(cx);
+                });
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "v" => {
+                let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+                    return;
+                };
+                let Some((row, col)) = grid.read(cx).delegate().picked.map(|block| block.from)
+                else {
+                    self.set_status(i18n::t("data.pasteNeedsCell"));
+                    cx.notify();
+                    return;
+                };
+                let staged = grid.update(cx, |grid, cx| {
+                    let staged = grid.delegate_mut().paste(row, col, &text);
+                    grid.refresh(cx);
+                    staged
+                });
+                self.set_status(i18n::tv("data.pasted", &[("count", staged.to_string())]));
+                cx.stop_propagation();
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     /// Shows the SQL that applying the staged changes runs, and runs it on confirmation.

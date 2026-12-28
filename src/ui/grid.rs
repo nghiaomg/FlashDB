@@ -82,6 +82,15 @@ pub struct SortOrder {
     pub descending: bool,
 }
 
+/// A change to one staged cell, and the change the cell had before it.
+#[derive(Debug, Clone)]
+pub struct CellUndo {
+    pub pk_values: Map<String, Value>,
+    pub column: String,
+    /// `None` when the cell showed the stored value before this change.
+    pub before: Option<PendingCellEdit>,
+}
+
 #[derive(Default)]
 pub struct RowsDelegate {
     pub fields: Vec<GridField>,
@@ -90,6 +99,9 @@ pub struct RowsDelegate {
     pub primary_keys: Vec<String>,
     /// Staged cell changes, at most one per cell.
     pub edits: Vec<PendingCellEdit>,
+    /// Each change to a staged cell, with the change the cell had before it,
+    /// newest last, so one cell can be undone at a time.
+    pub undo: Vec<CellUndo>,
     /// Sort the tab's rows are loaded with; `None` keeps the database order.
     pub sort: Option<SortOrder>,
     /// Columns that are foreign keys, by name.
@@ -274,7 +286,13 @@ impl RowsDelegate {
     /// Drops every staged change and closes any open cell editor.
     pub fn clear_edits(&mut self) {
         self.edits.clear();
+        self.undo.clear();
         self.editing = None;
+    }
+
+    /// Whether a cell editor is open: keys then belong to the editor.
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
     }
 
     /// Display text of a cell (empty for missing columns).
@@ -343,19 +361,67 @@ impl RowsDelegate {
             return;
         };
         let stored = self.stored_value(row, col);
-        self.edits
-            .retain(|edit| !(edit.column == field.name && edit.pk_values == pk_values));
         // Compare on the displayed text: a stored number or object is shown,
         // and typed back, in its display form.
-        if text == edit_text(&stored) {
-            return;
-        }
-        self.edits.push(PendingCellEdit {
-            pk_values,
-            column: field.name,
+        let change = (text != edit_text(&stored)).then(|| PendingCellEdit {
+            pk_values: pk_values.clone(),
+            column: field.name.clone(),
             new_value: parse_edit_value(text, field.oid),
             data_type_id: field.oid as i32,
         });
+        self.replace_edit(&field.name, &pk_values, change);
+    }
+
+    /// Puts one cell's staged change in place of its old one (or removes it),
+    /// remembering the old one for undo. A change that alters nothing is not recorded.
+    fn replace_edit(
+        &mut self,
+        column: &str,
+        pk_values: &Map<String, Value>,
+        change: Option<PendingCellEdit>,
+    ) {
+        let before = self
+            .edits
+            .iter()
+            .position(|edit| edit.column == column && &edit.pk_values == pk_values)
+            .map(|ix| self.edits.remove(ix));
+        if before.is_none() && change.is_none() {
+            return;
+        }
+        self.undo.push(CellUndo {
+            pk_values: pk_values.clone(),
+            column: column.to_string(),
+            before,
+        });
+        self.edits.extend(change);
+    }
+
+    /// Undoes the last change to a cell. Returns false when nothing is left to undo.
+    pub fn undo_last(&mut self) -> bool {
+        let Some(undo) = self.undo.pop() else {
+            return false;
+        };
+        self.edits
+            .retain(|edit| !(edit.column == undo.column && edit.pk_values == undo.pk_values));
+        self.edits.extend(undo.before);
+        true
+    }
+
+    /// Stages tab-separated text, as a spreadsheet copies rows, starting at the
+    /// cell `(row, col)`. Cells past the rows or columns the grid holds are
+    /// dropped. Returns how many cells were staged.
+    pub fn paste(&mut self, row: usize, col: usize, text: &str) -> usize {
+        let mut staged = 0;
+        for (dr, line) in text.trim_end_matches(['\r', '\n']).split('\n').enumerate() {
+            for (dc, cell) in line.trim_end_matches('\r').split('\t').enumerate() {
+                let (r, c) = (row + dr, col + dc);
+                if r < self.rows.len() && c < self.fields.len() {
+                    self.stage(r, c, cell);
+                    staged += 1;
+                }
+            }
+        }
+        staged
     }
 }
 
@@ -974,5 +1040,57 @@ mod tests {
         grid.masked = true;
         assert_eq!(grid.visible_rows()[0]["email"], "a***@x.vn");
         assert_eq!(grid.rows[0]["email"], "an@x.vn");
+    }
+
+    fn staged_grid() -> RowsDelegate {
+        let mut grid = block();
+        grid.primary_keys = vec!["id".into()];
+        grid
+    }
+
+    #[test]
+    fn an_undo_puts_back_the_change_a_cell_had_before() {
+        let mut grid = staged_grid();
+        grid.stage(0, 1, "x");
+        grid.stage(0, 1, "y");
+        assert_eq!(grid.edits.len(), 1);
+        assert_eq!(grid.edits[0].new_value, json!("y"));
+        assert!(grid.undo_last());
+        assert_eq!(grid.edits.len(), 1);
+        assert_eq!(grid.edits[0].new_value, json!("x"));
+        assert!(grid.undo_last());
+        assert!(grid.edits.is_empty());
+        assert!(!grid.undo_last());
+    }
+
+    #[test]
+    fn a_revert_of_one_cell_leaves_the_others_staged() {
+        let mut grid = staged_grid();
+        grid.stage(0, 1, "x");
+        grid.stage(1, 1, "z");
+        // Typing the stored text back drops the cell's change.
+        grid.stage(0, 1, "alpha");
+        assert_eq!(grid.edits.len(), 1);
+        assert_eq!(grid.edits[0].pk_values["id"], json!(2));
+        assert!(grid.undo_last());
+        assert_eq!(grid.edits.len(), 2);
+    }
+
+    #[test]
+    fn a_paste_fills_the_cells_of_each_line_and_tab() {
+        let mut grid = staged_grid();
+        let staged = grid.paste(0, 1, "a\r\nb\n");
+        assert_eq!(staged, 2);
+        assert_eq!(grid.edits.len(), 2);
+        let staged = grid.paste(0, 0, "7\tseven");
+        assert_eq!(staged, 2);
+    }
+
+    #[test]
+    fn a_paste_past_the_grid_is_cut_short() {
+        let mut grid = staged_grid();
+        let staged = grid.paste(1, 1, "a\tb\nc\td");
+        assert_eq!(staged, 1);
+        assert_eq!(grid.edits.len(), 1);
     }
 }
