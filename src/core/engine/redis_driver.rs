@@ -119,12 +119,11 @@ impl RedisSession {
         indexes.insert(self.default_db);
         for line in text.lines() {
             let line = line.trim();
-            if let Some(rest) = line.strip_prefix("db") {
-                if let Some(colon) = rest.find(':') {
-                    if let Ok(index) = rest[..colon].parse::<u32>() {
-                        indexes.insert(index);
-                    }
-                }
+            if let Some(rest) = line.strip_prefix("db")
+                && let Some(colon) = rest.find(':')
+                && let Ok(index) = rest[..colon].parse::<u32>()
+            {
+                indexes.insert(index);
             }
         }
         Ok(indexes
@@ -276,10 +275,7 @@ impl RedisSession {
                 for (position, item) in redis_items(&value).into_iter().enumerate() {
                     let mut row = Map::new();
                     row.insert("key".to_string(), Value::String(table.to_string()));
-                    row.insert(
-                        "index".to_string(),
-                        Value::from((offset + position as i64) as i64),
-                    );
+                    row.insert("index".to_string(), Value::from(offset + position as i64));
                     row.insert("value".to_string(), scalar_json(&item));
                     rows.push(row);
                 }
@@ -859,7 +855,9 @@ fn redis_pairs(value: &RedisValue) -> Vec<(String, RedisValue)> {
             .map(|(key, value)| (text_of(key), value.clone()))
             .collect(),
         RedisValue::Array(items) => items
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| (text_of(&pair[0]), pair[1].clone()))
             .collect(),
         _ => Vec::new(),
@@ -880,15 +878,15 @@ fn zset_entries(value: &RedisValue) -> Vec<(String, f64)> {
                 .all(|item| matches!(item, RedisValue::Array(_)));
             if nested && !items.is_empty() {
                 for item in items {
-                    if let RedisValue::Array(parts) = item {
-                        if let Some(member) = parts.first() {
-                            let score = parts.get(1).map(redis_double).unwrap_or(0.0);
-                            out.push((text_of(member), score));
-                        }
+                    if let RedisValue::Array(parts) = item
+                        && let Some(member) = parts.first()
+                    {
+                        let score = parts.get(1).map(redis_double).unwrap_or(0.0);
+                        out.push((text_of(member), score));
                     }
                 }
             } else {
-                for pair in items.chunks_exact(2) {
+                for pair in items.as_chunks::<2>().0 {
                     out.push((text_of(&pair[0]), redis_double(&pair[1])));
                 }
             }

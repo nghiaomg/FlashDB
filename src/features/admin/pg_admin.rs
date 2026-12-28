@@ -198,7 +198,7 @@ fn column_definition(column: &ColumnSpec) -> String {
 pub enum Change {
     AddColumn(ColumnSpec),
     DropColumn(String),
-    ChangeType(String, String),
+    SetType(String, String),
     SetNotNull(String),
     DropNotNull(String),
     SetDefault(String, String),
@@ -224,7 +224,7 @@ impl Change {
             Change::DropColumn(column) => {
                 given(column).then(|| format!("DROP COLUMN {}", ident(column)))
             }
-            Change::ChangeType(column, kind) => given(kind)
+            Change::SetType(column, kind) => given(kind)
                 .then(|| alter(column, format!("TYPE {}", kind.trim())))
                 .flatten(),
             Change::SetNotNull(column) => alter(column, "SET NOT NULL".to_string()),
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(foreign_key("a", "users", ""), None);
         let changes = [
             Change::DropColumn("old".to_string()),
-            Change::ChangeType("n".to_string(), "bigint".to_string()),
+            Change::SetType("n".to_string(), "bigint".to_string()),
         ];
         assert_eq!(
             alter_table("s", "t", &changes).unwrap(),

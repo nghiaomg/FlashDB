@@ -113,7 +113,7 @@ impl AlterForm {
                 ..ColumnSpec::default()
             }),
             Operation::DropColumn => Change::DropColumn(target),
-            Operation::ChangeType => Change::ChangeType(target, value),
+            Operation::ChangeType => Change::SetType(target, value),
             Operation::SetNotNull => Change::SetNotNull(target),
             Operation::DropNotNull => Change::DropNotNull(target),
             Operation::SetDefault => Change::SetDefault(target, value),

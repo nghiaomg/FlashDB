@@ -397,7 +397,7 @@ async fn palette_and_server_monitor_open_over_the_window(cx: &mut TestAppContext
         super::AppView::open_backup,
         super::AppView::open_profile,
     ] {
-        app.update(cx, |view, window, cx| open(view, window, cx));
+        app.update(cx, open);
         app.in_window(cx, |window, cx| {
             use gpui_kit::component::WindowExt as _;
             assert!(window.has_active_dialog(cx));

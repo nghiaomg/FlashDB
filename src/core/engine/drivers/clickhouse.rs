@@ -59,6 +59,12 @@ pub(super) async fn open_clickhouse(config: &ConnectionConfig) -> Result<ConnKin
     }
     let client = builder.build().map_err(driver_error)?;
     let tls_on = tls.requests_tls() || config.ssl.as_ref().is_some_and(|ssl| ssl.is_enabled());
+    if plain_http_would_expose(config.host.trim(), &config.password, tls_on) {
+        return Err(format!(
+            "The password would cross the network unencrypted to {}. Turn SSL on, or connect to localhost.",
+            config.host.trim()
+        ));
+    }
     let scheme = if tls_on { "https" } else { "http" };
     let mut endpoint =
         reqwest::Url::parse(&format!("{scheme}://localhost/")).map_err(driver_error)?;
@@ -83,6 +89,21 @@ pub(super) async fn open_clickhouse(config: &ConnectionConfig) -> Result<ConnKin
     });
     session.run_statement("SELECT version() AS version").await?;
     Ok(ConnKind::ClickHouse(session))
+}
+
+/// Whether a password would travel as plain HTTP to a host other than this
+/// machine. Each request carries the account's password in its headers.
+pub(super) fn plain_http_would_expose(host: &str, password: &str, tls_on: bool) -> bool {
+    if tls_on || password.is_empty() {
+        return false;
+    }
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback());
+    !loopback
 }
 
 impl ClickHouseSession {
@@ -424,7 +445,10 @@ mod tests {
     #[ignore]
     async fn a_clickhouse_server_runs_reads_writes_and_lists_its_tables() {
         use crate::core::engine::drivers::Conn;
-        let address = std::env::var("FLASHDB_TEST_CH").expect("FLASHDB_TEST_CH");
+        let Ok(address) = std::env::var("FLASHDB_TEST_CH") else {
+            eprintln!("skipped: set FLASHDB_TEST_CH=host:port to run this test");
+            return;
+        };
         let (host, port) = address.rsplit_once(':').unwrap();
         let config = ConnectionConfig {
             id: "ch".to_string(),
@@ -534,5 +558,16 @@ mod tests {
         }
         assert_eq!(left, json!(0));
         conn.run_script("DROP DATABASE flashdb_test").await.unwrap();
+    }
+
+    #[test]
+    fn a_password_never_goes_over_plain_http_to_another_host() {
+        assert!(plain_http_would_expose("db.example.com", "pw", false));
+        assert!(plain_http_would_expose("10.0.0.5", "pw", false));
+        assert!(!plain_http_would_expose("db.example.com", "pw", true));
+        assert!(!plain_http_would_expose("localhost", "pw", false));
+        assert!(!plain_http_would_expose("127.0.0.1", "pw", false));
+        assert!(!plain_http_would_expose("[::1]", "pw", false));
+        assert!(!plain_http_would_expose("db.example.com", "", false));
     }
 }

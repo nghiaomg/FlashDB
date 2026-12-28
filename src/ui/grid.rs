@@ -477,10 +477,10 @@ pub fn parse_edit_value(text: &str, oid: u32) -> Value {
         return Value::Null;
     }
     let trimmed = text.trim();
-    if pg_types::is_numeric(oid) {
-        if let Ok(integer) = trimmed.parse::<i64>() {
-            return Value::from(integer);
-        }
+    if pg_types::is_numeric(oid)
+        && let Ok(integer) = trimmed.parse::<i64>()
+    {
+        return Value::from(integer);
     }
     if pg_types::is_bool(oid) {
         match trimmed.to_ascii_lowercase().as_str() {

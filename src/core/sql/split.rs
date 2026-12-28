@@ -7,14 +7,14 @@ pub fn leading_keyword(sql: &str) -> Option<String> {
     let mut rest = sql.trim_start();
     loop {
         if rest.starts_with("--") {
-            match rest.find('\n') {
-                Some(pos) => rest = rest[pos + 1..].trim_start(),
-                None => return None,
+            {
+                let pos = rest.find('\n')?;
+                rest = rest[pos + 1..].trim_start()
             }
         } else if rest.starts_with("/*") {
-            match rest.find("*/") {
-                Some(pos) => rest = rest[pos + 2..].trim_start(),
-                None => return None,
+            {
+                let pos = rest.find("*/")?;
+                rest = rest[pos + 2..].trim_start()
             }
         } else {
             break;

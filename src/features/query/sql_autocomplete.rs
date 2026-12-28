@@ -175,8 +175,8 @@ pub fn mentions(sql: &str) -> Mentions {
     let reserved = |text: &str| NOT_ALIASES.iter().any(|w| w.eq_ignore_ascii_case(text));
     let mut found = Mentions::default();
 
-    for index in 0..tokens.len() {
-        let lower = tokens[index].1.to_ascii_lowercase();
+    for (index, token) in tokens.iter().enumerate() {
+        let lower = token.1.to_ascii_lowercase();
         if matches!(
             lower.as_str(),
             "from" | "join" | "into" | "update" | "table"
@@ -201,10 +201,11 @@ pub fn mentions(sql: &str) -> Mentions {
             "order" | "group" if is(index + 1, "by") => Some(index + 2),
             _ => None,
         };
-        if let Some(column) = column_at.filter(|&at| !is(at + 1, ".")).and_then(word) {
-            if !reserved(column) && !KEYWORDS.iter().any(|k| k.eq_ignore_ascii_case(column)) {
-                push_unique(&mut found.columns, column);
-            }
+        if let Some(column) = column_at.filter(|&at| !is(at + 1, ".")).and_then(word)
+            && !reserved(column)
+            && !KEYWORDS.iter().any(|k| k.eq_ignore_ascii_case(column))
+        {
+            push_unique(&mut found.columns, column);
         }
     }
     for index in 0..tokens.len() {

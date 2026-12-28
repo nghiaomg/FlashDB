@@ -258,9 +258,9 @@ impl Conn {
             .rows
             .first()
             .and_then(|row| row.values().next())
-            .and_then(|value| match value {
-                Value::String(text) => Some(text.clone()),
-                other => Some(other.to_string()),
+            .map(|value| match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
             }))
     }
 

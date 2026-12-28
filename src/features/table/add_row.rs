@@ -454,7 +454,7 @@ impl Render for AddRowForm {
             Mode::Form => self.render_fields(cx).into_any_element(),
             Mode::Json => {
                 let json_error =
-                    json_values(&self.json.read(cx).value().to_string(), &self.columns).err();
+                    json_values(self.json.read(cx).value().as_ref(), &self.columns).err();
                 v_flex()
                     .gap_1()
                     .child(Editor::new(&self.json).h(px(240.)))

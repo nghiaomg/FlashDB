@@ -6,7 +6,9 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum Driver {
+    #[default]
     Postgres,
     MySql,
     DuckDb,
@@ -14,12 +16,6 @@ pub enum Driver {
     ClickHouse,
     MongoDb,
     Redis,
-}
-
-impl Default for Driver {
-    fn default() -> Self {
-        Driver::Postgres
-    }
 }
 
 impl Driver {

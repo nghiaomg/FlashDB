@@ -13,10 +13,10 @@ pub(super) fn open_duckdb(config: &ConnectionConfig) -> Result<(ConnKind, Cancel
     let connection = match crate::core::engine::duckdb::duckdb_target(&config.database)? {
         crate::core::engine::duckdb::DuckDbTarget::Memory => duckdb::Connection::open_in_memory(),
         crate::core::engine::duckdb::DuckDbTarget::File(path) => {
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).map_err(driver_error)?;
-                }
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent).map_err(driver_error)?;
             }
             duckdb::Connection::open(&path)
         }

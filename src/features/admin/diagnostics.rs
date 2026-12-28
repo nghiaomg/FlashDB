@@ -271,10 +271,10 @@ fn loaded(reply: &Value, locks_mode: LocksMode) -> Loaded {
         .into_iter()
         .map(|field| field.name)
         .collect();
-    if fields.is_empty() {
-        if let Some(first) = rows.first() {
-            fields = first.keys().cloned().collect();
-        }
+    if fields.is_empty()
+        && let Some(first) = rows.first()
+    {
+        fields = first.keys().cloned().collect();
     }
     // The rows keep these; the table does not show them.
     fields.retain(|field| !field.starts_with('_'));

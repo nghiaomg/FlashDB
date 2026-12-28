@@ -279,13 +279,13 @@ fn mark_last(messages: &mut [Value]) {
     if let Some(text) = content.as_str().map(str::to_string) {
         *content = json!([{ "type": "text", "text": text }]);
     }
-    if let Some(block) = content.as_array_mut().and_then(|blocks| blocks.last_mut()) {
-        if !matches!(
+    if let Some(block) = content.as_array_mut().and_then(|blocks| blocks.last_mut())
+        && !matches!(
             block["type"].as_str(),
             Some("thinking" | "redacted_thinking")
-        ) {
-            block["cache_control"] = json!({ "type": "ephemeral" });
-        }
+        )
+    {
+        block["cache_control"] = json!({ "type": "ephemeral" });
     }
 }
 
@@ -524,10 +524,10 @@ impl Reply {
                     .iter()
                     .find(|(i, _)| *i == index)
                     .and_then(|(_, call)| serde_json::from_str::<Value>(&call.arguments).ok());
-                if let Some((_, block)) = self.blocks.iter_mut().find(|(i, _)| *i == index) {
-                    if let Some(input) = input {
-                        block["input"] = input;
-                    }
+                if let Some((_, block)) = self.blocks.iter_mut().find(|(i, _)| *i == index)
+                    && let Some(input) = input
+                {
+                    block["input"] = input;
                 }
             }
             "message_start" => {

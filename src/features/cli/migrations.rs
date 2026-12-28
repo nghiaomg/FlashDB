@@ -80,9 +80,13 @@ pub fn parse_file_name(file_name: &str) -> Result<(u64, String), String> {
     Ok((version, name.to_string()))
 }
 
-/// SHA-256 of the file's bytes, in hex.
+/// SHA-256 of the file's text, in hex. Line endings count as LF and a byte
+/// order mark does not count: a checkout that rewrites line endings must not
+/// look like an edited migration.
 pub fn checksum(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let normalized = text.replace("\r\n", "\n");
+    Sha256::digest(normalized.as_bytes())
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
@@ -257,6 +261,16 @@ mod tests {
         ] {
             assert!(parse_file_name(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn line_endings_and_a_byte_order_mark_do_not_change_the_checksum() {
+        let lf = "CREATE TABLE a (x INT);\nINSERT INTO a VALUES (1);\n";
+        let crlf = lf.replace('\n', "\r\n");
+        let bom = format!("\u{feff}{lf}");
+        assert_eq!(checksum(lf), checksum(&crlf));
+        assert_eq!(checksum(lf), checksum(&bom));
+        assert_ne!(checksum(lf), checksum("CREATE TABLE a (y INT);\n"));
     }
 
     #[test]

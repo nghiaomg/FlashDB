@@ -187,18 +187,15 @@ fn set_path(root: &mut Value, key: &str, value: Value) {
 }
 
 fn merge_defaults(target: &mut Value, defaults: Value) {
-    match (target, defaults) {
-        (Value::Object(target_map), Value::Object(default_map)) => {
-            for (key, default_value) in default_map {
-                match target_map.get_mut(&key) {
-                    Some(existing) => merge_defaults(existing, default_value),
-                    None => {
-                        target_map.insert(key, default_value);
-                    }
+    if let (Value::Object(target_map), Value::Object(default_map)) = (target, defaults) {
+        for (key, default_value) in default_map {
+            match target_map.get_mut(&key) {
+                Some(existing) => merge_defaults(existing, default_value),
+                None => {
+                    target_map.insert(key, default_value);
                 }
             }
         }
-        _ => {}
     }
 }
 
@@ -234,7 +231,7 @@ mod tests {
         }
     }
 
-    fn backups_for(path: &PathBuf) -> Vec<PathBuf> {
+    fn backups_for(path: &Path) -> Vec<PathBuf> {
         let parent = path.parent().unwrap();
         let name = path.file_name().unwrap().to_string_lossy();
         let prefix = format!("{}.corrupt.", name);

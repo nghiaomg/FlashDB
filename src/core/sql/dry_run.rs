@@ -198,10 +198,10 @@ pub fn merge(
             let (Some(target), Some(new)) = (target, new) else {
                 continue;
             };
-            if let Some(old) = row.get_mut(*target) {
-                if *old != new {
-                    *old = Value::String(format!("{} → {}", shown(old), shown(&new)));
-                }
+            if let Some(old) = row.get_mut(*target)
+                && *old != new
+            {
+                *old = Value::String(format!("{} → {}", shown(old), shown(&new)));
             }
         }
     }

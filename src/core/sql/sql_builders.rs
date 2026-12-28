@@ -79,13 +79,12 @@ pub fn value_to_sql_literal(driver: Driver, value: &Value, oid: Option<i32>) -> 
             dialect::json_cast(driver, &literal)
         }
         Value::String(text) => {
-            if let Some(oid) = oid {
-                if is_json_oid(oid) {
-                    if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-                        let literal = dialect::string_literal(driver, &parsed.to_string());
-                        return dialect::json_cast(driver, &literal);
-                    }
-                }
+            if let Some(oid) = oid
+                && is_json_oid(oid)
+                && let Ok(parsed) = serde_json::from_str::<Value>(text)
+            {
+                let literal = dialect::string_literal(driver, &parsed.to_string());
+                return dialect::json_cast(driver, &literal);
             }
             dialect::string_literal(driver, text)
         }
@@ -546,10 +545,10 @@ pub fn is_auto_uuid_column(column: &ColumnInfo) -> bool {
     if looks_typed {
         return false;
     }
-    if let Some(max) = column.character_maximum_length {
-        if max < 32 {
-            return false;
-        }
+    if let Some(max) = column.character_maximum_length
+        && max < 32
+    {
+        return false;
     }
     kind.contains("uuid")
         || kind.contains("char")

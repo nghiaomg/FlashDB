@@ -27,7 +27,7 @@ fn json_candidate(row: &Map<String, Value>) -> Option<Value> {
 }
 
 pub fn title_case_operator(name: &str) -> String {
-    name.split(|c| c == '_' || c == ' ')
+    name.split(['_', ' '])
         .filter(|word| !word.is_empty())
         .map(|word| {
             let lower = word.to_ascii_lowercase();
@@ -107,10 +107,10 @@ fn duckdb_plan_node(node: &Value) -> Value {
     if let Some(relation) = relation {
         map.insert("Relation Name".to_string(), json!(relation));
     }
-    if let Some(extra) = extra {
-        if extra.is_object() {
-            map.insert("Extra Info".to_string(), extra);
-        }
+    if let Some(extra) = extra
+        && extra.is_object()
+    {
+        map.insert("Extra Info".to_string(), extra);
     }
     if !children.is_empty() {
         map.insert("Plans".to_string(), Value::Array(children));
@@ -219,15 +219,14 @@ fn mysql_query_block_node(block: &Value) -> Value {
             children.push(Value::Object(node));
         }
     }
-    if let Some(union) = body.get("union_result") {
-        if let Some(specs) = union
+    if let Some(union) = body.get("union_result")
+        && let Some(specs) = union
             .get("query_specifications")
             .and_then(|value| value.as_array())
-        {
-            for spec in specs {
-                if spec.get("query_block").is_some() {
-                    children.push(mysql_query_block_node(spec));
-                }
+    {
+        for spec in specs {
+            if spec.get("query_block").is_some() {
+                children.push(mysql_query_block_node(spec));
             }
         }
     }
@@ -302,10 +301,10 @@ impl Conn {
                 }
             }
             Driver::MySql => {
-                if let Ok(out) = self.run_query(&format!("EXPLAIN FORMAT=JSON {sql}")).await {
-                    if let Some(parsed) = out.rows.first().and_then(json_candidate) {
-                        return Ok(normalize_mysql_plan(&parsed));
-                    }
+                if let Ok(out) = self.run_query(&format!("EXPLAIN FORMAT=JSON {sql}")).await
+                    && let Some(parsed) = out.rows.first().and_then(json_candidate)
+                {
+                    return Ok(normalize_mysql_plan(&parsed));
                 }
                 self.plain_explain(sql).await
             }
@@ -324,10 +323,9 @@ impl Conn {
                 if let Ok(out) = self
                     .run_query(&format!("EXPLAIN (FORMAT JSON) {sql}"))
                     .await
+                    && let Some(parsed) = out.rows.first().and_then(json_candidate)
                 {
-                    if let Some(parsed) = out.rows.first().and_then(json_candidate) {
-                        return Ok(normalize_duckdb_plan(&parsed));
-                    }
+                    return Ok(normalize_duckdb_plan(&parsed));
                 }
                 self.plain_explain(sql).await
             }

@@ -184,11 +184,11 @@ impl AppView {
                     .default_value(value)
             });
             subscriptions.push(cx.subscribe(&input, |this: &mut Self, _, event, cx| {
-                if matches!(event, InputEvent::Change) {
-                    if let Some(page) = &mut this.settings {
-                        page.edited();
-                        cx.notify();
-                    }
+                if matches!(event, InputEvent::Change)
+                    && let Some(page) = &mut this.settings
+                {
+                    page.edited();
+                    cx.notify();
                 }
             }));
             input

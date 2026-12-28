@@ -247,13 +247,12 @@ impl MongoSession {
                 "key".to_string(),
                 bson_to_json(&Bson::Document(model.keys.clone())),
             );
-            if let Some(options) = &model.options {
-                if let Ok(bson) = to_bson(options) {
-                    if let Value::Object(extra) = bson_to_json(&bson) {
-                        for (key, value) in extra {
-                            definition.insert(key, value);
-                        }
-                    }
+            if let Some(options) = &model.options
+                && let Ok(bson) = to_bson(options)
+                && let Value::Object(extra) = bson_to_json(&bson)
+            {
+                for (key, value) in extra {
+                    definition.insert(key, value);
                 }
             }
             let mut row = Map::new();
@@ -1056,12 +1055,12 @@ async fn collect_command_cursor(db: &Database, cursor: &Document) -> Result<Vec<
             }
         }
     }
-    if cursor_id != 0 {
-        if let Some(collection) = collection.as_deref() {
-            let _ = db
-                .run_command(doc! { "killCursors": collection, "cursors": [cursor_id] })
-                .await;
-        }
+    if cursor_id != 0
+        && let Some(collection) = collection.as_deref()
+    {
+        let _ = db
+            .run_command(doc! { "killCursors": collection, "cursors": [cursor_id] })
+            .await;
     }
     Ok(rows)
 }

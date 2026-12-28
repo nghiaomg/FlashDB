@@ -130,18 +130,18 @@ pub fn decode_pg_text(oid: u32, text: &str) -> Value {
         }
         1186 => decode_pg_interval(text),
         _ => {
-            if let Some(element_oid) = pg_array_element_oid(oid) {
-                if let Some(items) = parse_pg_array(text) {
-                    return Value::Array(
-                        items
-                            .into_iter()
-                            .map(|item| match item {
-                                Some(v) => decode_pg_text(element_oid, &v),
-                                None => Value::Null,
-                            })
-                            .collect(),
-                    );
-                }
+            if let Some(element_oid) = pg_array_element_oid(oid)
+                && let Some(items) = parse_pg_array(text)
+            {
+                return Value::Array(
+                    items
+                        .into_iter()
+                        .map(|item| match item {
+                            Some(v) => decode_pg_text(element_oid, &v),
+                            None => Value::Null,
+                        })
+                        .collect(),
+                );
             }
             Value::String(text.to_string())
         }

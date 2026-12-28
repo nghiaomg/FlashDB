@@ -11,10 +11,12 @@ use std::sync::atomic::AtomicU64;
 
 use crate::core::engine::drivers::Conn;
 use crate::core::export::{FileFormat, RowWriter};
-use crate::core::model::driver::ConnectionConfig;
+use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::security::read_only;
+use crate::core::sql::split::split_sql_statements;
 use crate::features::connections::connection_url::url_to_profile;
 use migrations::{Applied, Migration};
+use serde_json::Value;
 
 const USAGE: &str = "usage:
   flashdb query --file <script.sql> --out <rows.csv|rows.json|rows.xlsx>
@@ -82,10 +84,27 @@ fn migrate(args: &[String]) -> Result<(), String> {
 }
 
 /// Runs a script that may write, and counts the rows it changed.
+///
+/// On an engine with transactions the whole script is one transaction, so a
+/// failing statement leaves nothing of the script behind.
 async fn run_write(config: &ConnectionConfig, sql: &str) -> Result<u64, String> {
+    if !config.driver.is_sql() {
+        return Err("query runs SQL: use a SQL connection".to_string());
+    }
+    let statements = split_sql_statements(config.driver, sql);
     let conn = Conn::open(config).await?;
-    let results = conn.run_script(sql).await?;
-    Ok(results.iter().map(|result| result.output.affected).sum())
+    if config.driver == Driver::ClickHouse {
+        let [statement] = statements.as_slice() else {
+            return Err(
+                "ClickHouse has no transactions, so a script cannot run as one: send one statement per run"
+                    .to_string(),
+            );
+        };
+        let results = conn.run_script(statement).await?;
+        return Ok(results.iter().map(|result| result.output.affected).sum());
+    }
+    let affected = conn.transaction(&statements).await?;
+    Ok(affected.iter().sum())
 }
 
 /// Streams the rows of one read into `out`. The connection is read-only, and
@@ -116,23 +135,90 @@ fn format_for(out: &Path) -> Result<FileFormat, String> {
     }
 }
 
-/// The record table, read: what ran before, as the database has it.
-async fn history(config: &ConnectionConfig) -> Result<Vec<Applied>, String> {
-    let conn = Conn::open(config).await?;
+/// The lock `migrate` takes on a server that can grant one, so two runs at
+/// once cannot apply a file twice. SQLite and DuckDB lock their file already.
+const LOCK_KEY: i64 = 727_001;
+
+async fn lock(conn: &Conn, driver: Driver) -> Result<(), String> {
+    match driver {
+        Driver::Postgres => conn
+            .run_query(&format!("SELECT pg_advisory_lock({LOCK_KEY}) AS locked"))
+            .await
+            .map(|_| ()),
+        Driver::MySql => {
+            let rows = conn
+                .run_query("SELECT GET_LOCK('flashdb_migrations', 60) AS locked")
+                .await?
+                .rows;
+            let granted = rows
+                .first()
+                .and_then(|row| row.get("locked"))
+                .map(text_of)
+                .unwrap_or_default();
+            if granted == "1" {
+                Ok(())
+            } else {
+                Err("another migrate run holds the lock: try again when it is done".to_string())
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn unlock(conn: &Conn, driver: Driver) -> Result<(), String> {
+    match driver {
+        Driver::Postgres => conn
+            .run_query(&format!(
+                "SELECT pg_advisory_unlock({LOCK_KEY}) AS released"
+            ))
+            .await
+            .map(|_| ()),
+        Driver::MySql => conn
+            .run_query("SELECT RELEASE_LOCK('flashdb_migrations') AS released")
+            .await
+            .map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The record table, read: what ran before, as the database has it. Creates
+/// the table when it is not there.
+async fn history(conn: &Conn) -> Result<Vec<Applied>, String> {
     conn.run_script(&migrations::table_sql()).await?;
     let rows = conn.run_query(&migrations::select_sql()).await?.rows;
     migrations::applied_from_rows(&rows)
 }
 
-/// Runs every pending migration, each in its own transaction with its record,
-/// and returns their labels. A failure stops the run; the ones before it stay.
+/// Runs every pending migration under the lock, each in one transaction with
+/// its record, and returns their labels. A failure stops the run; the ones
+/// before it stay.
 async fn apply(config: &ConnectionConfig, files: &[Migration]) -> Result<Vec<String>, String> {
-    let applied = history(config).await?;
-    let pending = migrations::plan(files, &applied)?;
     let conn = Conn::open(config).await?;
+    lock(&conn, config.driver).await?;
+    let outcome = apply_locked(&conn, config.driver, files).await;
+    let released = unlock(&conn, config.driver).await;
+    let labels = outcome?;
+    released?;
+    Ok(labels)
+}
+
+async fn apply_locked(
+    conn: &Conn,
+    driver: Driver,
+    files: &[Migration],
+) -> Result<Vec<String>, String> {
+    let applied = history(conn).await?;
+    let pending = migrations::plan(files, &applied)?;
     let mut labels = Vec::new();
     for migration in pending {
-        conn.transaction(&migrations::statements_for(config.driver, migration))
+        conn.transaction(&migrations::statements_for(driver, migration))
             .await
             .map_err(|error| format!("{}: {error}", migration.label()))?;
         labels.push(migration.label());
@@ -141,7 +227,12 @@ async fn apply(config: &ConnectionConfig, files: &[Migration]) -> Result<Vec<Str
 }
 
 async fn print_status(config: &ConnectionConfig, files: &[Migration]) -> Result<(), String> {
-    let applied = history(config).await?;
+    let conn = Conn::open(config).await?;
+    lock(&conn, config.driver).await?;
+    let applied = history(&conn).await;
+    let released = unlock(&conn, config.driver).await;
+    let applied = applied?;
+    released?;
     migrations::plan(files, &applied)?;
     for migration in files {
         let state = if applied
@@ -328,7 +419,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(ghost.rows[0]["n"], json!(0));
-        let recorded = history(&config).await.unwrap();
+        let recorded = history(&conn).await.unwrap();
         assert_eq!(
             recorded
                 .iter()
@@ -354,6 +445,112 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("changed after it ran"), "{error}");
+    }
+
+    /// Needs a PostgreSQL server: set `FLASHDB_TEST_PG` (password `test`,
+    /// database `shop`).
+    #[tokio::test]
+    #[ignore = "needs a PostgreSQL server"]
+    async fn postgres_migrate_lock_excludes_a_second_run() {
+        use crate::core::engine::drivers::Conn;
+        let config = ConnectionConfig {
+            id: "lock".into(),
+            driver: Driver::Postgres,
+            host: std::env::var("FLASHDB_TEST_PG").expect("FLASHDB_TEST_PG"),
+            port: 5432,
+            user: "postgres".into(),
+            password: "test".into(),
+            database: "shop".into(),
+            ..ConnectionConfig::default()
+        };
+        let first = Conn::open(&config).await.unwrap();
+        let second = Conn::open(&config).await.unwrap();
+        let probe = format!("SELECT pg_try_advisory_lock({LOCK_KEY}) AS locked");
+
+        lock(&first, Driver::Postgres).await.unwrap();
+        let held = second.run_query(&probe).await.unwrap().rows;
+        assert_eq!(
+            text_of(&held[0]["locked"]),
+            "false",
+            "the lock must be held"
+        );
+
+        unlock(&first, Driver::Postgres).await.unwrap();
+        let free = second.run_query(&probe).await.unwrap().rows;
+        assert_eq!(
+            text_of(&free[0]["locked"]),
+            "true",
+            "the lock must be released"
+        );
+    }
+
+    /// Needs a MySQL or MariaDB server: set `FLASHDB_TEST_MYSQL`, with user
+    /// `flash`, password `test` and database `shop`.
+    #[tokio::test]
+    #[ignore = "needs a MySQL or MariaDB server"]
+    async fn mysql_migrate_lock_excludes_a_second_run() {
+        use crate::core::engine::drivers::Conn;
+        let config = ConnectionConfig {
+            id: "lock".into(),
+            driver: Driver::MySql,
+            host: std::env::var("FLASHDB_TEST_MYSQL").expect("FLASHDB_TEST_MYSQL"),
+            port: 3306,
+            user: "flash".into(),
+            password: "test".into(),
+            database: "shop".into(),
+            ..ConnectionConfig::default()
+        };
+        let first = Conn::open(&config).await.unwrap();
+        let second = Conn::open(&config).await.unwrap();
+        let probe = "SELECT GET_LOCK('flashdb_migrations', 0) AS locked";
+
+        lock(&first, Driver::MySql).await.unwrap();
+        let held = second.run_query(probe).await.unwrap().rows;
+        assert_eq!(text_of(&held[0]["locked"]), "0", "the lock must be held");
+
+        unlock(&first, Driver::MySql).await.unwrap();
+        let free = second.run_query(probe).await.unwrap().rows;
+        assert_eq!(
+            text_of(&free[0]["locked"]),
+            "1",
+            "the lock must be released"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_write_script_is_all_or_nothing() {
+        let dir = scratch("atomic");
+        let config = sqlite_config(&dir.join("data.db"));
+        let setup = Conn::open(&config).await.unwrap();
+        setup
+            .run_script("CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (1);")
+            .await
+            .unwrap();
+        drop(setup);
+
+        let error = run_write(
+            &config,
+            "INSERT INTO t VALUES (2);\nINSERT INTO missing VALUES (3);",
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("missing"), "{error}");
+
+        let conn = Conn::open(&config).await.unwrap();
+        let count = conn.run_query("SELECT count(*) AS n FROM t").await.unwrap();
+        assert_eq!(
+            count.rows[0]["n"],
+            json!(1),
+            "the first insert must be undone"
+        );
+
+        let affected = run_write(
+            &config,
+            "INSERT INTO t VALUES (2); INSERT INTO t VALUES (3);",
+        )
+        .await
+        .unwrap();
+        assert_eq!(affected, 2);
     }
 
     #[tokio::test]

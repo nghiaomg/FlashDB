@@ -420,14 +420,14 @@ impl AppView {
         if let Some(stop) = self.chat.stop.take() {
             let _ = stop.send(());
         }
-        if let Some(text) = self.chat.streaming.take() {
-            if !text.is_empty() {
-                self.chat.current.items.push(Item::Assistant {
-                    text,
-                    queries: Vec::new(),
-                    blocks: Vec::new(),
-                });
-            }
+        if let Some(text) = self.chat.streaming.take()
+            && !text.is_empty()
+        {
+            self.chat.current.items.push(Item::Assistant {
+                text,
+                queries: Vec::new(),
+                blocks: Vec::new(),
+            });
         }
         if was_busy {
             run_backend(
@@ -927,11 +927,11 @@ impl AppView {
     }
 
     pub fn decline_chat_query(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(query) = self.chat.current.query_mut(id) {
-            if query.state == State::Waiting {
-                query.state = State::Declined;
-                self.advance_chat(cx);
-            }
+        if let Some(query) = self.chat.current.query_mut(id)
+            && query.state == State::Waiting
+        {
+            query.state = State::Declined;
+            self.advance_chat(cx);
         }
     }
 

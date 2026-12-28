@@ -156,15 +156,14 @@ impl ConnectionForm {
         cx: &mut Context<Self>,
     ) -> Self {
         let is_new = existing.is_none();
-        let base = existing.unwrap_or_else(|| {
-            let mut profile = Profile::default();
-            profile.config = ConnectionConfig {
+        let base = existing.unwrap_or_else(|| Profile {
+            config: ConnectionConfig {
                 id: new_profile_id(),
                 connection_timeout_millis: Some(5000),
                 statement_timeout: Some(30000),
                 ..ConnectionConfig::default()
-            };
-            profile
+            },
+            ..Profile::default()
         });
         let config = base.config.clone();
         // What was set away from the usual is not hidden.
@@ -1457,6 +1456,14 @@ impl AppView {
     }
 }
 
+/// `~/` in a path becomes the home folder, as OpenSSH reads it.
+fn expand_home(path: &str) -> String {
+    match (path.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest).display().to_string(),
+        _ => path.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ConnectionForm, SslChoice, inserted};
@@ -1647,13 +1654,5 @@ mod tests {
         })
         .expect("the test window is open");
         let _ = std::fs::remove_dir_all(directory);
-    }
-}
-
-/// `~/` in a path becomes the home folder, as OpenSSH reads it.
-fn expand_home(path: &str) -> String {
-    match (path.strip_prefix("~/"), dirs::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest).display().to_string(),
-        _ => path.to_string(),
     }
 }

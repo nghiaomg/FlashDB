@@ -35,30 +35,31 @@ fn placeholders<'a>(tokens: &[(Kind, &'a str)]) -> Vec<Placeholder<'a>> {
             index += 2;
             continue;
         }
-        if text(index) == Some(":") {
-            if let Some(name) = name(index + 1) {
-                found.push(Placeholder {
-                    start: index,
-                    end: index + 2,
-                    name,
-                });
-                index += 2;
-                continue;
-            }
+        if text(index) == Some(":")
+            && let Some(name) = name(index + 1)
+        {
+            found.push(Placeholder {
+                start: index,
+                end: index + 2,
+                name,
+            });
+            index += 2;
+            continue;
         }
         if text(index) == Some("{") && text(index + 1) == Some("{") {
             let at = skip_space(index + 2);
             let close = skip_space(at + 1);
-            if let Some(name) = name(at) {
-                if text(close) == Some("}") && text(close + 1) == Some("}") {
-                    found.push(Placeholder {
-                        start: index,
-                        end: close + 2,
-                        name,
-                    });
-                    index = close + 2;
-                    continue;
-                }
+            if let Some(name) = name(at)
+                && text(close) == Some("}")
+                && text(close + 1) == Some("}")
+            {
+                found.push(Placeholder {
+                    start: index,
+                    end: close + 2,
+                    name,
+                });
+                index = close + 2;
+                continue;
             }
         }
         index += 1;

@@ -32,10 +32,10 @@ fn load_or_default<T: DeserializeOwned + Default>(store: &Store, key: &str) -> T
 }
 
 fn save<T: Serialize>(store: &Store, key: &str, value: &T) {
-    if let Ok(json) = serde_json::to_value(value) {
-        if let Err(error) = store.set(key, json) {
-            eprintln!("failed to save {key}: {error}");
-        }
+    if let Ok(json) = serde_json::to_value(value)
+        && let Err(error) = store.set(key, json)
+    {
+        eprintln!("failed to save {key}: {error}");
     }
 }
 

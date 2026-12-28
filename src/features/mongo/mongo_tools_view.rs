@@ -462,7 +462,7 @@ impl MongoTools {
         let Some(editing) = &self.editing else {
             return;
         };
-        let document = match parse_object(&editing.text.read(cx).value().to_string()) {
+        let document = match parse_object(editing.text.read(cx).value().as_ref()) {
             Ok(document) => document,
             Err(error) => return self.fail(error, cx),
         };

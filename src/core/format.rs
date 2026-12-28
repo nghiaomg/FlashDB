@@ -72,13 +72,13 @@ pub fn interval_to_iso(value: &Value) -> String {
     let seconds = abs % 60_000_000;
     let sign = if micros < 0 { -1 } else { 1 };
     if hours != 0 {
-        time_parts.push_str(&format!("{}H", sign * hours as i64));
+        time_parts.push_str(&format!("{}H", sign * hours));
     }
     if minutes != 0 {
-        time_parts.push_str(&format!("{}M", sign * minutes as i64));
+        time_parts.push_str(&format!("{}M", sign * minutes));
     }
     if seconds != 0 {
-        time_parts.push_str(&format!("{}S", format_seconds(sign * seconds as i64)));
+        time_parts.push_str(&format!("{}S", format_seconds(sign * seconds)));
     }
 
     if date_parts.is_empty() && time_parts.is_empty() {
@@ -116,9 +116,9 @@ pub fn format_interval(value: &Value) -> String {
     }
 
     let abs = micros.abs();
-    let hours = (abs / 3_600_000_000) as i64;
-    let minutes = ((abs % 3_600_000_000) / 60_000_000) as i64;
-    let seconds_micros = (abs % 60_000_000) as i64;
+    let hours = abs / 3_600_000_000;
+    let minutes = (abs % 3_600_000_000) / 60_000_000;
+    let seconds_micros = abs % 60_000_000;
     let sign: i64 = if micros < 0 { -1 } else { 1 };
     if hours != 0 {
         parts.push(i18n::tp("format.hours", (sign * hours) as f64, &[]));
