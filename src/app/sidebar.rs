@@ -295,6 +295,276 @@ impl AppView {
             }))
     }
 
+    /// A small heading between the groups of an expanded schema or table.
+    fn render_section(&self, label: String, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .pl_2()
+            .pt_2()
+            .pb_0p5()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(cx.theme().muted_foreground)
+            .child(label.to_uppercase())
+            .into_any_element()
+    }
+
+    /// One table or view of an expanded schema. Its chevron shows the columns
+    /// and indexes; the row itself opens the table.
+    fn render_table_node(
+        &self,
+        schema: &str,
+        table: &crate::app::explorer::TableNode,
+        can_rename: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let name = table.name.clone();
+        let group = SharedString::from(format!("row-{schema}.{name}"));
+        let shown = self.tabs.iter().any(|tab| {
+            Some(tab.id) == self.active_tab
+                && matches!(&tab.body, TabBody::Table(view)
+                    if view.schema == schema && view.table == name)
+        });
+        let (open_schema, open_table) = (schema.to_string(), name.clone());
+        let (expand_schema, expand_table) = (schema.to_string(), name.clone());
+        let (rename_schema, rename_table) = (schema.to_string(), name.clone());
+        let chevron = if table.expanded {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let icon = if table.view {
+            IconName::Eye
+        } else {
+            IconName::Table2
+        };
+        let row = h_flex()
+            .id(SharedString::from(format!("table-{schema}.{name}")))
+            .group(group.clone())
+            .pr_1()
+            .h(px(26.))
+            .gap_1()
+            .items_center()
+            .rounded_md()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|row| row.bg(cx.theme().muted))
+            .when(shown, |row| row.bg(cx.theme().secondary))
+            .child(
+                Button::new(SharedString::from(format!("expand-{schema}.{name}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(ui::icon(chevron))
+                    .tooltip(i18n::t("explorer.expandTable"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // Opening the columns must not also open the table.
+                        cx.stop_propagation();
+                        this.toggle_table_node(expand_schema.clone(), expand_table.clone(), cx);
+                    })),
+            )
+            .child(div().text_color(muted).child(ui::icon(icon)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(name.clone()),
+            )
+            .when(can_rename, |row| {
+                row.child(
+                    div()
+                        .invisible()
+                        .group_hover(group.clone(), |s| s.visible())
+                        .child(
+                            Button::new(SharedString::from(format!("rename-{schema}.{name}")))
+                                .ghost()
+                                .xsmall()
+                                .icon(ui::icon(IconName::Pencil))
+                                .tooltip(i18n::t("explorer.renameTable"))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    // The rename must not also open the table.
+                                    cx.stop_propagation();
+                                    this.open_rename_table_dialog(
+                                        rename_schema.clone(),
+                                        rename_table.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                )
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_table(open_schema.clone(), open_table.clone(), window, cx);
+            }));
+        let mut lines: Vec<AnyElement> = vec![row.into_any_element()];
+        if table.expanded {
+            match &table.detail {
+                None => lines.push(
+                    div()
+                        .pl(px(36.))
+                        .py_1()
+                        .text_sm()
+                        .text_color(muted)
+                        .child(i18n::t("connectionList.connecting"))
+                        .into_any_element(),
+                ),
+                Some(detail) => {
+                    if !detail.columns.is_empty() {
+                        lines
+                            .push(self.render_section(i18n::t("explorer.columns").to_string(), cx));
+                        for (column, data_type) in &detail.columns {
+                            lines.push(
+                                h_flex()
+                                    .pl(px(36.))
+                                    .pr_1()
+                                    .h(px(22.))
+                                    .gap_2()
+                                    .items_center()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(column.clone()),
+                                    )
+                                    .child(div().text_color(muted).child(data_type.clone()))
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                    if !detail.indexes.is_empty() {
+                        lines
+                            .push(self.render_section(i18n::t("explorer.indexes").to_string(), cx));
+                        for index in &detail.indexes {
+                            lines.push(
+                                h_flex()
+                                    .pl(px(36.))
+                                    .pr_1()
+                                    .h(px(22.))
+                                    .gap_1()
+                                    .items_center()
+                                    .text_xs()
+                                    .child(div().text_color(muted).child(ui::icon(IconName::Key)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .child(index.clone()),
+                                    )
+                                    .into_any_element(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        v_flex().children(lines).into_any_element()
+    }
+
+    /// A function or procedure of an expanded schema; its row shows the source.
+    fn render_routine(
+        &self,
+        schema: &str,
+        routine: &crate::app::explorer::RoutineNode,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let (schema_name, name, kind) = (
+            schema.to_string(),
+            routine.name.clone(),
+            routine.kind.clone(),
+        );
+        h_flex()
+            .id(SharedString::from(format!(
+                "routine-{schema}.{}",
+                routine.name
+            )))
+            .pl_2()
+            .pr_1()
+            .h(px(26.))
+            .gap_2()
+            .items_center()
+            .rounded_md()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|row| row.bg(cx.theme().muted))
+            .child(div().text_color(muted).child(ui::icon(IconName::Braces)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(routine.name.clone()),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_source(&schema_name, "", &name, &kind, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// A trigger of an expanded schema, with the table it is on; its row shows
+    /// the definition.
+    fn render_trigger(
+        &self,
+        schema: &str,
+        trigger: &crate::app::explorer::TriggerNode,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let (schema_name, table, name) = (
+            schema.to_string(),
+            trigger.table.clone(),
+            trigger.name.clone(),
+        );
+        h_flex()
+            .id(SharedString::from(format!(
+                "trigger-{schema}.{}",
+                trigger.name
+            )))
+            .pl_2()
+            .pr_1()
+            .h(px(26.))
+            .gap_2()
+            .items_center()
+            .rounded_md()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|row| row.bg(cx.theme().muted))
+            .child(div().text_color(muted).child(ui::icon(IconName::Bolt)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(trigger.name.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(trigger.table.clone()),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_source(&schema_name, &table, &name, "trigger", window, cx);
+            }))
+            .into_any_element()
+    }
+
     fn render_explorer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut rows: Vec<AnyElement> = Vec::new();
         let muted = cx.theme().muted_foreground;
@@ -329,7 +599,7 @@ impl AppView {
                         IconName::ChevronRight
                     };
                     let toggle_name = name.clone();
-                    let count = schema.tables.as_ref().map(|tables| tables.len());
+                    let count = schema.objects.as_ref().map(|objects| objects.tables.len());
                     rows.push(
                         h_flex()
                             .id(SharedString::from(format!("schema-{name}")))
@@ -362,7 +632,7 @@ impl AppView {
                             .into_any_element(),
                     );
                     if schema.expanded {
-                        match &schema.tables {
+                        match &schema.objects {
                             None => rows.push(
                                 div()
                                     .pl(px(36.))
@@ -372,96 +642,38 @@ impl AppView {
                                     .child(i18n::t("connectionList.connecting"))
                                     .into_any_element(),
                             ),
-                            Some(tables) => {
-                                // A guide line ties the tables to their schema.
-                                let mut table_rows: Vec<AnyElement> = Vec::new();
-                                for table in tables {
-                                    let schema_name = name.clone();
-                                    let table_name = table.clone();
-                                    let rename_schema = name.clone();
-                                    let rename_table = table.clone();
-                                    let group = SharedString::from(format!("row-{name}.{table}"));
-                                    let shown = self.tabs.iter().any(|tab| {
-                                        Some(tab.id) == self.active_tab
-                                            && matches!(&tab.body, TabBody::Table(view)
-                                                if view.schema == name && &view.table == table)
-                                    });
-                                    table_rows.push(
-                                        h_flex()
-                                            .id(SharedString::from(format!("table-{name}.{table}")))
-                                            .group(group.clone())
-                                            .pl_2()
-                                            .pr_1()
-                                            .h(px(26.))
-                                            .gap_2()
-                                            .items_center()
-                                            .rounded_md()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .cursor_pointer()
-                                            .hover(|row| row.bg(cx.theme().muted))
-                                            .when(shown, |row| row.bg(cx.theme().secondary))
-                                            .child(
-                                                div()
-                                                    .text_color(muted)
-                                                    .child(ui::icon(IconName::Table2)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .overflow_hidden()
-                                                    .text_ellipsis()
-                                                    .child(table.clone()),
-                                            )
-                                            .when(can_rename, |row| {
-                                                row.child(
-                                                    div()
-                                                        .invisible()
-                                                        .group_hover(group.clone(), |s| s.visible())
-                                                        .child(
-                                                            Button::new(SharedString::from(
-                                                                format!("rename-{name}.{table}"),
-                                                            ))
-                                                            .ghost()
-                                                            .xsmall()
-                                                            .icon(ui::icon(IconName::Pencil))
-                                                            .tooltip(i18n::t(
-                                                                "explorer.renameTable",
-                                                            ))
-                                                            .on_click(cx.listener(
-                                                                move |this, _, window, cx| {
-                                                                    // The rename must not also open the table.
-                                                                    cx.stop_propagation();
-                                                                    this.open_rename_table_dialog(
-                                                                        rename_schema.clone(),
-                                                                        rename_table.clone(),
-                                                                        window,
-                                                                        cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                        ),
-                                                )
-                                            })
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_table(
-                                                    schema_name.clone(),
-                                                    table_name.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .into_any_element(),
-                                    );
+                            Some(objects) => {
+                                let mut children: Vec<AnyElement> = Vec::new();
+                                for table in &objects.tables {
+                                    children
+                                        .push(self.render_table_node(&name, table, can_rename, cx));
                                 }
+                                if !objects.routines.is_empty() {
+                                    children.push(self.render_section(
+                                        i18n::t("explorer.functions").to_string(),
+                                        cx,
+                                    ));
+                                    for routine in &objects.routines {
+                                        children.push(self.render_routine(&name, routine, cx));
+                                    }
+                                }
+                                if !objects.triggers.is_empty() {
+                                    children.push(self.render_section(
+                                        i18n::t("explorer.triggers").to_string(),
+                                        cx,
+                                    ));
+                                    for trigger in &objects.triggers {
+                                        children.push(self.render_trigger(&name, trigger, cx));
+                                    }
+                                }
+                                // A guide line ties the objects to their schema.
                                 rows.push(
                                     v_flex()
                                         .ml(px(20.))
                                         .mr_1()
                                         .border_l_1()
                                         .border_color(cx.theme().border)
-                                        .children(table_rows)
+                                        .children(children)
                                         .into_any_element(),
                                 );
                             }

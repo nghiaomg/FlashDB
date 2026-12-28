@@ -5,7 +5,7 @@
 
 pub mod palette_rank;
 
-mod explorer;
+pub mod explorer;
 mod home;
 mod palette;
 mod session;

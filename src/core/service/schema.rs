@@ -175,3 +175,43 @@ pub async fn schema_preview(
         Err(error) => fail(error),
     }
 }
+
+pub async fn schema_routines(backend: &Backend, connection_id: &str, schema: &str) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.routines(schema).await {
+        Ok(rows) => ok_rows(rows),
+        Err(error) => fail(error),
+    }
+}
+
+pub async fn schema_triggers(backend: &Backend, connection_id: &str, schema: &str) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.triggers(schema).await {
+        Ok(rows) => ok_rows(rows),
+        Err(error) => fail(error),
+    }
+}
+
+pub async fn schema_source(
+    backend: &Backend,
+    connection_id: &str,
+    kind: &str,
+    schema: &str,
+    table: &str,
+    name: &str,
+) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.object_source(kind, schema, table, name).await {
+        Ok(sql) => json!({ "ok": true, "sql": sql }),
+        Err(error) => fail(error),
+    }
+}

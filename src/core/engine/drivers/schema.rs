@@ -107,6 +107,128 @@ impl Conn {
         Ok(out.rows)
     }
 
+    /// Functions and procedures of a schema, as `name`, `kind` (`function` or
+    /// `procedure`) and `arguments`. Engines without them list none.
+    pub async fn routines(&self, schema: &str) -> Result<Vec<Map<String, Value>>, String> {
+        let driver = self.driver();
+        let sql = match driver {
+            Driver::Postgres => format!(
+                "SELECT p.proname AS name, CASE WHEN p.prokind = 'p' THEN 'procedure' ELSE 'function' END AS kind, \
+                 pg_get_function_identity_arguments(p.oid) AS arguments \
+                 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+                 WHERE n.nspname = {} AND p.prokind IN ('f', 'p') ORDER BY name, arguments",
+                crate::core::sql::quote::string_literal(driver, schema)
+            ),
+            Driver::MySql => format!(
+                "SELECT routine_name AS name, LOWER(routine_type) AS kind, '' AS arguments \
+                 FROM information_schema.routines WHERE routine_schema = {} ORDER BY name",
+                crate::core::sql::quote::string_literal(driver, schema)
+            ),
+            _ => return Ok(Vec::new()),
+        };
+        Ok(self.run_query(&sql).await?.rows)
+    }
+
+    /// Triggers of a schema, as the `table_name` they are on and their `name`.
+    pub async fn triggers(&self, schema: &str) -> Result<Vec<Map<String, Value>>, String> {
+        let driver = self.driver();
+        let sql = match driver {
+            Driver::Postgres => format!(
+                "SELECT c.relname AS table_name, t.tgname AS name \
+                 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+                 JOIN pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = {} AND NOT t.tgisinternal ORDER BY table_name, name",
+                crate::core::sql::quote::string_literal(driver, schema)
+            ),
+            Driver::MySql => format!(
+                "SELECT event_object_table AS table_name, trigger_name AS name \
+                 FROM information_schema.triggers WHERE trigger_schema = {} ORDER BY table_name, name",
+                crate::core::sql::quote::string_literal(driver, schema)
+            ),
+            _ => return Ok(Vec::new()),
+        };
+        Ok(self.run_query(&sql).await?.rows)
+    }
+
+    /// The definition of a view, function, procedure or trigger. A table's
+    /// `CREATE TABLE` is read by the transfer module, which knows its layout.
+    pub async fn object_source(
+        &self,
+        kind: &str,
+        schema: &str,
+        table: &str,
+        name: &str,
+    ) -> Result<String, String> {
+        let driver = self.driver();
+        let lit = |value: &str| crate::core::sql::quote::string_literal(driver, value);
+        match driver {
+            Driver::Postgres => {
+                let sql = match kind {
+                    "view" => format!(
+                        "SELECT 'CREATE OR REPLACE VIEW ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) || ' AS' || chr(10) || pg_get_viewdef(c.oid, true) AS src \
+                         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+                         WHERE n.nspname = {} AND c.relname = {} AND c.relkind = 'v'",
+                        lit(schema),
+                        lit(name)
+                    ),
+                    "function" | "procedure" => format!(
+                        "SELECT pg_get_functiondef(p.oid) AS src \
+                         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace \
+                         WHERE n.nspname = {} AND p.proname = {} ORDER BY p.oid",
+                        lit(schema),
+                        lit(name)
+                    ),
+                    "trigger" => format!(
+                        "SELECT pg_get_triggerdef(t.oid) AS src \
+                         FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid \
+                         JOIN pg_namespace n ON n.oid = c.relnamespace \
+                         WHERE n.nspname = {} AND c.relname = {} AND t.tgname = {} AND NOT t.tgisinternal",
+                        lit(schema),
+                        lit(table),
+                        lit(name)
+                    ),
+                    other => return Err(format!("No source for a {other} here")),
+                };
+                let out = self.run_query(&sql).await?;
+                let parts: Vec<&str> = out
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.get("src").and_then(Value::as_str))
+                    .collect();
+                if parts.is_empty() {
+                    Err("The object was not found".to_string())
+                } else {
+                    Ok(parts.join("\n\n"))
+                }
+            }
+            Driver::MySql => {
+                let keyword = match kind {
+                    "view" => "VIEW",
+                    "function" => "FUNCTION",
+                    "procedure" => "PROCEDURE",
+                    "trigger" => "TRIGGER",
+                    other => return Err(format!("No source for a {other} here")),
+                };
+                let target = crate::core::sql::quote::quote_qualified(driver, &[schema, name]);
+                let out = self
+                    .run_query(&format!("SHOW CREATE {keyword} {target}"))
+                    .await?;
+                out.rows
+                    .first()
+                    .and_then(|row| {
+                        row.iter()
+                            .find(|(key, _)| {
+                                key.starts_with("Create ")
+                                    || key.as_str() == "SQL Original Statement"
+                            })
+                            .and_then(|(_, value)| value.as_str().map(str::to_string))
+                    })
+                    .ok_or_else(|| "The object was not found".to_string())
+            }
+            _ => Err("This engine has no source for this object".to_string()),
+        }
+    }
+
     pub async fn indexes(
         &self,
         schema: &str,

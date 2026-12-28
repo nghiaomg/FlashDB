@@ -614,6 +614,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("statusbar.disconnected", "Disconnected"),
     ("table.showCreate", "CREATE TABLE"),
     ("table.createTitle", "CREATE TABLE"),
+    ("explorer.columns", "Columns"),
+    ("explorer.indexes", "Indexes"),
+    ("explorer.functions", "Functions"),
+    ("explorer.triggers", "Triggers"),
+    ("explorer.expandTable", "Show columns and indexes"),
     ("query.filterResults", "Filter the rows"),
     ("settings.fontSize", "Text size"),
     (

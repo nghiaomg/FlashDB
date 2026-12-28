@@ -2,6 +2,7 @@
 //! inline cell editing, row delete, and the add-row and CSV-import dialogs (in
 //! their own modules). Port of `TableTab.svelte` / `DataExplorer.svelte`.
 
+use crate::app::explorer::SourceRequest;
 use crate::app::{AppView, TabBody, run_backend};
 use crate::core::export::{FileFormat, rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::core::format::display_text;
@@ -573,36 +574,18 @@ impl AppView {
         else {
             return;
         };
-        let backend = self.backend.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let created = cx
-                .background_executor()
-                .spawn(async move {
-                    crate::app::backend_runtime().block_on(
-                        crate::features::transfer::backup::table_create(
-                            &backend,
-                            &connection_id,
-                            driver,
-                            &schema,
-                            &table,
-                        ),
-                    )
-                })
-                .await;
-            let _ = this.update_in(cx, |this, window, cx| match created {
-                Ok(sql) => crate::ui::cell_view::open(
-                    i18n::t("table.createTitle"),
-                    &Value::String(sql),
-                    window,
-                    cx,
-                ),
-                Err(error) => {
-                    this.set_status(error);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        self.show_source(
+            SourceRequest {
+                connection_id,
+                driver,
+                kind: "table".to_string(),
+                schema,
+                table: String::new(),
+                name: table,
+            },
+            window,
+            cx,
+        );
     }
 
     pub(crate) fn toggle_mask(&mut self, tab_id: u64, cx: &mut Context<Self>) {

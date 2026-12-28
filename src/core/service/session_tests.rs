@@ -107,3 +107,89 @@ async fn a_healthy_connection_is_kept_and_a_killed_one_is_reopened() {
     let again = query_run(&backend, &session, "SELECT 1").await;
     assert_eq!(again["ok"], true, "{again}");
 }
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL: set FLASHDB_TEST_PG"]
+async fn the_explorer_lists_and_shows_views_functions_and_triggers() {
+    let backend = connected("objects").await;
+    let setup = query_script(
+        &backend,
+        "a",
+        "DROP SCHEMA IF EXISTS flashdb_objects CASCADE; \
+         CREATE SCHEMA flashdb_objects; \
+         CREATE TABLE flashdb_objects.t (id int PRIMARY KEY, name text); \
+         CREATE VIEW flashdb_objects.v AS SELECT id FROM flashdb_objects.t; \
+         CREATE FUNCTION flashdb_objects.add_one(x int) RETURNS int LANGUAGE sql AS 'SELECT x + 1'; \
+         CREATE FUNCTION flashdb_objects.log_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$; \
+         CREATE TRIGGER t_log BEFORE INSERT ON flashdb_objects.t FOR EACH ROW EXECUTE FUNCTION flashdb_objects.log_change();",
+    )
+    .await;
+    assert_eq!(setup["ok"], true, "{setup}");
+
+    let routines = super::schema::schema_routines(&backend, "a", "flashdb_objects").await;
+    let names: Vec<&str> = routines["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["add_one", "log_change"], "{routines}");
+
+    let triggers = super::schema::schema_triggers(&backend, "a", "flashdb_objects").await;
+    assert_eq!(triggers["rows"][0]["table_name"], "t", "{triggers}");
+    assert_eq!(triggers["rows"][0]["name"], "t_log", "{triggers}");
+
+    let tables = service_tables(&backend, "flashdb_objects").await;
+    assert!(
+        tables
+            .iter()
+            .any(|row| row["table_name"] == "v" && row["table_type"] == "VIEW"),
+        "{tables:?}"
+    );
+
+    let function =
+        super::schema::schema_source(&backend, "a", "function", "flashdb_objects", "", "add_one")
+            .await;
+    assert!(
+        function["sql"]
+            .as_str()
+            .unwrap()
+            .contains("CREATE OR REPLACE FUNCTION flashdb_objects.add_one"),
+        "{function}"
+    );
+    let view =
+        super::schema::schema_source(&backend, "a", "view", "flashdb_objects", "", "v").await;
+    assert!(
+        view["sql"]
+            .as_str()
+            .unwrap()
+            .contains("CREATE OR REPLACE VIEW flashdb_objects.v AS"),
+        "{view}"
+    );
+    let trigger =
+        super::schema::schema_source(&backend, "a", "trigger", "flashdb_objects", "t", "t_log")
+            .await;
+    assert!(
+        trigger["sql"]
+            .as_str()
+            .unwrap()
+            .contains("CREATE TRIGGER t_log"),
+        "{trigger}"
+    );
+
+    let cleaned = query_script(&backend, "a", "DROP SCHEMA flashdb_objects CASCADE").await;
+    assert_eq!(cleaned["ok"], true, "{cleaned}");
+}
+
+async fn service_tables(
+    backend: &Backend,
+    schema: &str,
+) -> Vec<serde_json::Map<String, serde_json::Value>> {
+    let reply = super::schema::schema_tables(backend, "a", schema).await;
+    reply["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row.as_object().cloned())
+        .collect()
+}
