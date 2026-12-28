@@ -122,7 +122,10 @@ mod tests {
     #[test]
     fn the_statement_under_the_cursor_is_picked() {
         let script = "select 1;\nselect 2 from t;\n-- note\nselect 3";
-        assert_eq!(statement_at(Driver::Postgres, script, 3).as_deref(), Some("select 1"));
+        assert_eq!(
+            statement_at(Driver::Postgres, script, 3).as_deref(),
+            Some("select 1")
+        );
         assert_eq!(
             statement_at(Driver::Postgres, script, 14).as_deref(),
             Some("select 2 from t")
@@ -140,7 +143,6 @@ mod tests {
         assert_eq!(statement_at(Driver::Postgres, "  ; ", 1), None);
     }
 
-    #[test]
     #[test]
     fn spans_cover_the_script_they_come_from() {
         let script = "select 'a;b' as x; /* c */ update t set a = 1 where b = \"q\"";

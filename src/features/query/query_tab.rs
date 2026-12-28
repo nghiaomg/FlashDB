@@ -559,7 +559,8 @@ impl AppView {
         self.set_status(i18n::t("query.running"));
         cx.notify();
 
-        let target = connection_id.clone();
+        let session = self.session_for_tab(tab_id, &connection_id);
+        let target = session.clone();
         let statement = sql.clone();
         let run_key = run_key(tab_id);
         run_backend(
@@ -576,10 +577,26 @@ impl AppView {
                     }
                 }
             },
-            move |this, reply, cx| {
-                this.apply_query_reply(tab_id, connection_id, sql, explain, reply, cx)
-            },
+            move |this, reply, cx| this.apply_query_reply(tab_id, session, sql, explain, reply, cx),
         );
+    }
+
+    /// The session a tab's statements run on: its own for PostgreSQL and
+    /// MySQL, so that tabs do not wait for, or join the transaction of, one
+    /// another. Other drivers share the connection's session.
+    pub fn session_for_tab(&self, tab_id: u64, connection_id: &str) -> String {
+        let driver = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &tab.body {
+                TabBody::Query(query) => Some(query.driver),
+                _ => None,
+            });
+        match driver {
+            Some(Driver::Postgres | Driver::MySql) => service::tab_session(connection_id, tab_id),
+            _ => connection_id.to_string(),
+        }
     }
 
     /// Stops waiting for the query of a tab; its reply then arrives as "Query canceled".
@@ -596,15 +613,17 @@ impl AppView {
     fn apply_query_reply(
         &mut self,
         tab_id: u64,
-        connection_id: String,
+        session: String,
         sql: String,
         explain: bool,
         reply: Value,
         cx: &mut Context<Self>,
     ) {
+        // The history belongs to the connection, whichever session ran it.
+        let connection_id = service::connection_of(&session).to_string();
         match reply["inTransaction"].as_bool() {
-            Some(true) => self.transactions.insert(connection_id.clone()),
-            Some(false) => self.transactions.remove(&connection_id),
+            Some(true) => self.transactions.insert(session.clone()),
+            Some(false) => self.transactions.remove(&session),
             // A canceled run says nothing about the state.
             None => false,
         };

@@ -233,7 +233,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "The password could not be read from the system keychain.",
     ),
     ("settings.shortcutNew", "New conversation or query tab"),
-    ("settings.shortcutRun", "Run the statement at the cursor or the selection (Classic)"),
+    (
+        "settings.shortcutRun",
+        "Run the statement at the cursor or the selection (Classic)",
+    ),
     ("settings.shortcutRunAll", "Run the whole script (Classic)"),
     ("settings.shortcutClose", "Close the tab or the settings"),
     ("settings.shortcutPalette", "Command palette"),
@@ -609,6 +612,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("explorer.renameTable", "Rename Table…"),
     ("explorer.renamePrompt", "Enter new name for \"{table}\":"),
     ("statusbar.disconnected", "Disconnected"),
+    (
+        "statusbar.connectionLost",
+        "Lost the connection to {name}. Connect again to continue.",
+    ),
+    ("statusbar.reconnected", "Reconnected to {name}"),
     ("tabs.queryTitle", "Query {n}"),
     ("tabs.diagnosticsTitle", "Diagnostics & Monitor"),
     ("tabs.newQuery", "New query tab"),

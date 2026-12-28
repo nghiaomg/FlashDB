@@ -471,6 +471,7 @@ impl AppView {
             _subscriptions: vec![filter_events, search_events, focus_lost, chat_events, quit],
         };
         view.restore_session(window, cx);
+        Self::start_keepalive(cx);
         view
     }
 
@@ -629,17 +630,86 @@ impl AppView {
             self.backend.clone(),
             move |backend| async move { service::connection_disconnect(&backend, &target).await },
             move |this, _, cx| {
-                this.connected.remove(&id);
-                this.transactions.remove(&id);
-                if this.active_connection.as_deref() == Some(id.as_str()) {
-                    this.active_connection = None;
-                    this.explorer = Explorer::default();
-                }
-                this.follow_active_connection(cx);
+                this.forget_connection(&id, cx);
                 this.set_status(i18n::t("statusbar.disconnected"));
                 cx.notify();
             },
         );
+    }
+
+    /// Takes a connection off the open ones, with the sessions it had.
+    fn forget_connection(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.connected.remove(id);
+        self.transactions
+            .retain(|session| service::connection_of(session) != id);
+        if self.active_connection.as_deref() == Some(id) {
+            self.active_connection = None;
+            self.explorer = Explorer::default();
+        }
+        self.follow_active_connection(cx);
+    }
+
+    /// Checks the open connections every 30 seconds. One that stopped
+    /// answering (a sleeping laptop, a dropped VPN) is reopened, or taken off
+    /// the open ones when it cannot be, instead of staying "connected".
+    fn start_keepalive(cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                let Ok((backend, ids)) = this.update(cx, |this, _| {
+                    (
+                        this.backend.clone(),
+                        this.connected.iter().cloned().collect::<Vec<_>>(),
+                    )
+                }) else {
+                    break;
+                };
+                if ids.is_empty() {
+                    continue;
+                }
+                let replies = cx
+                    .background_executor()
+                    .spawn(async move {
+                        backend_runtime().block_on(async {
+                            let mut replies = Vec::new();
+                            for id in ids {
+                                let reply = service::connection_keepalive(&backend, &id).await;
+                                replies.push((id, reply));
+                            }
+                            replies
+                        })
+                    })
+                    .await;
+                if this
+                    .update(cx, |this, cx| this.apply_keepalive(replies, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn apply_keepalive(&mut self, replies: Vec<(String, Value)>, cx: &mut Context<Self>) {
+        for (id, reply) in replies {
+            if !self.connected.contains(&id) {
+                continue;
+            }
+            let name = self
+                .profile(&id)
+                .map(|profile| profile.config.name.clone())
+                .unwrap_or_default();
+            if reply["alive"].as_bool() != Some(true) {
+                self.forget_connection(&id, cx);
+                self.set_status(i18n::tv("statusbar.connectionLost", &[("name", name)]));
+            } else if reply["reopened"].as_bool() == Some(true) {
+                self.set_status(i18n::tv("statusbar.reconnected", &[("name", name)]));
+            }
+        }
+        cx.notify();
     }
 
     pub fn toggle_snippets(&mut self, cx: &mut Context<Self>) {
@@ -706,6 +776,26 @@ impl AppView {
     }
 
     pub fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        // A tab with its own session lets that session go.
+        let own = match self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| &tab.body)
+        {
+            Some(TabBody::Query(query)) => Some(self.session_for_tab(id, &query.connection_id)),
+            _ => None,
+        }
+        .filter(|session| service::connection_of(session) != session.as_str());
+        if let Some(session) = own {
+            self.transactions.remove(&session);
+            run_backend(
+                cx,
+                self.backend.clone(),
+                move |backend| async move { service::tab_session_close(&backend, &session).await },
+                |_, _, _| {},
+            );
+        }
         self.tabs.retain(|tab| tab.id != id);
         if self.active_tab == Some(id) {
             self.active_tab = self.tabs.last().map(|tab| tab.id);
@@ -1053,7 +1143,9 @@ impl AppView {
                         let read_only = self
                             .profile(&query.connection_id)
                             .is_some_and(|profile| profile.is_read_only());
-                        let open = self.transactions.contains(&query.connection_id);
+                        let open = self
+                            .transactions
+                            .contains(&self.session_for_tab(id, &query.connection_id));
                         let model = self.chat.config.model();
                         query
                             .render(id, open, read_only, model, cx)
@@ -1150,9 +1242,9 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|this, _: &RunQuery, window, cx| this.run_active_query(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &RunAll, window, cx| {
-                this.run_active_query_all(window, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &RunAll, window, cx| this.run_active_query_all(window, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
             )

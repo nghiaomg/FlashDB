@@ -289,7 +289,7 @@ pub fn record(
     let secrets = Secrets::collect(profiles.iter().map(|profile| &profile.config), "");
     let connection = profiles
         .iter()
-        .find(|profile| profile.config.id == connection_id)
+        .find(|profile| profile.config.id == super::connection_of(connection_id))
         .map(|profile| profile.config.name.clone())
         .unwrap_or_default();
     let statement = activity::sanitize(&secrets.redact(statement));

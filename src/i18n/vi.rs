@@ -221,7 +221,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "settings.shortcutNew",
         "Cuộc trò chuyện hoặc tab truy vấn mới",
     ),
-    ("settings.shortcutRun", "Chạy câu lệnh tại con trỏ hoặc phần bôi đen (Classic)"),
+    (
+        "settings.shortcutRun",
+        "Chạy câu lệnh tại con trỏ hoặc phần bôi đen (Classic)",
+    ),
     ("settings.shortcutRunAll", "Chạy toàn bộ script (Classic)"),
     ("settings.shortcutClose", "Đóng tab hoặc Cài đặt"),
     ("settings.shortcutPalette", "Bảng lệnh"),
@@ -609,6 +612,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("explorer.renameTable", "Đổi tên bảng…"),
     ("explorer.renamePrompt", "Nhập tên mới cho \"{table}\":"),
     ("statusbar.disconnected", "Chưa kết nối"),
+    (
+        "statusbar.connectionLost",
+        "Mất kết nối tới {name}. Kết nối lại để tiếp tục.",
+    ),
+    ("statusbar.reconnected", "Đã kết nối lại {name}"),
     ("tabs.queryTitle", "Truy vấn {n}"),
     ("tabs.diagnosticsTitle", "Chẩn đoán & Giám sát"),
     ("tabs.newQuery", "Tab truy vấn mới"),

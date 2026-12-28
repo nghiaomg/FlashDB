@@ -154,6 +154,37 @@ impl Conn {
     }
 
     /// Refuses writes from here on, and tells the database to where it can.
+    /// Whether the server still answers this session. A session that a
+    /// statement is using answers for itself, so it is not asked: its own
+    /// errors show anyway. DuckDB is a file on this machine and is not asked.
+    pub async fn probe(&self) -> Result<(), String> {
+        if matches!(self.inner, ConnKind::DuckDb(_)) {
+            return Ok(());
+        }
+        let Ok(_turn) = self.turn.clone().try_lock_owned() else {
+            return Ok(());
+        };
+        let check = async {
+            match &self.inner {
+                ConnKind::Postgres(client) => client
+                    .simple_query("SELECT 1")
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+                ConnKind::MySql(client) => client
+                    .lock()
+                    .await
+                    .query_drop("SELECT 1")
+                    .await
+                    .map_err(|error| error.to_string()),
+                _ => self.server_version().await.map(|_| ()),
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(8), check)
+            .await
+            .unwrap_or_else(|_| Err("The server did not answer".to_string()))
+    }
+
     pub async fn make_read_only(&mut self) -> Result<(), String> {
         match &self.inner {
             ConnKind::Postgres(client) => client
