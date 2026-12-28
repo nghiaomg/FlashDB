@@ -112,20 +112,23 @@ running.
 
 ## Chat mode and what the model sees
 
-Chat is the default mode. Set it up under
-*Settings › AI Agent* with an Anthropic key, or any OpenAI-compatible server
-(OpenAI, OpenRouter, Ollama, …).
+Classic is the default mode, and Chat is the AI mode next to it. Set the AI up
+under *Settings › AI Agent* with an Anthropic key, or any OpenAI-compatible
+server (OpenAI, OpenRouter, Ollama, …).
 
 - Table and column names are sent to the model; for MongoDB, collection and
   field names; for Redis, the shapes of key names (`user:*:profile`) and hash
   fields. Result rows are not, unless you turn on *AI sees results*.
+- One menu, *AI's access*, decides what the model may run: *Ask before running*
+  (the default), *Run reads on their own*, or *Full access*, which runs writes
+  too without asking. A read-only connection still refuses writes.
 - A result card draws charts and exports to CSV, JSON or XLSX, without going
   through the model.
 - In Classic mode, a failed statement has *Explain and fix*. It sends the
   statement, what the database says is wrong with it, and table and column
   names. The suggestion is shown as a change, and nothing runs until you do.
-- *Auto-run reads* is off by default. When on, read-only scripts run without
-  asking. SQL databases run them in a read-only transaction that they enforce;
+- *Run reads on their own* is the access level that runs read-only scripts
+  without asking. SQL databases run them in a read-only transaction that they enforce;
   for MongoDB and Redis the check rests on the app. Stop cancels them on the
   server (PostgreSQL, MySQL, DuckDB), and they are in the activity log.
 - Database accounts and passwords are not given to the model. Scripts that
