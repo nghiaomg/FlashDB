@@ -86,6 +86,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.openAiCompatible", "Tương thích OpenAI"),
     ("chat.apiKey", "API key"),
     ("chat.model", "Mô hình"),
+    ("chat.searchModels", "Tìm mô hình"),
+    ("chat.useModel", "Dùng “{name}”"),
     ("chat.baseUrl", "Địa chỉ máy chủ (không bắt buộc)"),
     ("chat.defaultUrl", "Để trống là dùng {url}"),
     (
@@ -759,8 +761,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Kết nối tới một database để xem các bảng.",
     ),
     ("chat.effort", "Mức nỗ lực"),
-    ("chat.effortAuto", "Mặc định của model"),
-    ("chat.effortAutoShort", "tự động"),
+    ("chat.effortAutoShort", "Tự động"),
     ("chat.effort.low", "Thấp"),
     ("chat.effort.medium", "Vừa"),
     ("chat.effort.high", "Cao"),

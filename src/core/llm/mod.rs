@@ -80,6 +80,21 @@ pub fn display_name(model: &str) -> String {
     format!("{family} {version}")
 }
 
+/// The models whose name or id holds every word of `query`, in their own order:
+/// "haiku 5" finds "Haiku 5.5", "sonnet" finds both Sonnets. An empty query
+/// finds them all.
+pub fn matching_models(models: &[String], query: &str) -> Vec<String> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    models
+        .iter()
+        .filter(|model| {
+            let known = format!("{} {}", display_name(model), model).to_lowercase();
+            words.iter().all(|word| known.contains(word))
+        })
+        .cloned()
+        .collect()
+}
+
 impl Config {
     pub fn model(&self) -> &str {
         match self.model.trim() {
@@ -496,6 +511,25 @@ mod tests {
         assert_eq!(display_name("claude-fable-5-2"), "Fable 5.2");
         // Typed by hand in Settings, it is shown as typed.
         assert_eq!(display_name("my-model"), "my-model");
+    }
+
+    #[test]
+    fn finds_models_by_name_or_id_with_every_word() {
+        let models: Vec<String> = MODELS.iter().map(|m| m.to_string()).collect();
+        let names = |found: Vec<String>| found.iter().map(|m| display_name(m)).collect::<Vec<_>>();
+        assert_eq!(matching_models(&models, "  ").len(), MODELS.len());
+        assert_eq!(names(matching_models(&models, "haiku 5")), ["Haiku 5.5"]);
+        assert_eq!(
+            names(matching_models(&models, "SONNET")),
+            ["Sonnet 5.6", "Sonnet 5.5"]
+        );
+        assert_eq!(
+            matching_models(&models, "claude-opus-5-6"),
+            ["claude-opus-5-6"]
+        );
+        // Every word must match, so no model is both.
+        assert!(matching_models(&models, "opus sonnet").is_empty());
+        assert!(matching_models(&models, "gpt").is_empty());
     }
 
     #[test]

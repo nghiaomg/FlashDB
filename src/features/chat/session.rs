@@ -19,7 +19,7 @@ use crate::features::chat::prompt::{
 };
 use crate::features::query::chart_view::{ChartChoice, ChatCard};
 use crate::i18n;
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -38,6 +38,9 @@ pub struct ChatState {
     pub history: Vec<Conversation>,
     pub current: Conversation,
     pub input: Entity<TextareaState>,
+    /// The search box of the model menu, and whether that menu is open.
+    pub model_search: Entity<InputState>,
+    pub model_menu_open: bool,
     pub scroll: ScrollHandle,
     pub config: Config,
     pub access: AiAccess,
@@ -70,10 +73,24 @@ impl ChatState {
                 this.send_chat(window, cx);
             }
         });
+        let model_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::t("chat.searchModels")));
+        // Typing narrows the list; Enter takes the first model it leaves.
+        let search_events = cx.subscribe_in(
+            &model_search,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.choose_first_chat_model(window, cx),
+                _ => {}
+            },
+        );
         let state = Self {
             history: prefs::chats(store),
             current: Conversation::default(),
             input,
+            model_search,
+            model_menu_open: false,
             scroll: ScrollHandle::new(),
             config: prefs::llm(store),
             access: prefs::chat_access(store),
@@ -85,7 +102,7 @@ impl ChatState {
             steps: 0,
             charts: HashMap::new(),
         };
-        (state, events)
+        (state, Subscription::join(events, search_events))
     }
 
     pub fn is_busy(&self) -> bool {
@@ -139,27 +156,42 @@ impl AppView {
         models
     }
 
-    pub fn pick_chat_model(&mut self, index: usize, cx: &mut Context<Self>) {
-        // Read the list as the menu did, before the choice changes it.
-        let Some(model) = self.chat_models().get(index).cloned() else {
-            return;
-        };
+    /// Makes `model` the chat's model and closes the model menu.
+    pub fn set_chat_model(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.config.model = model;
         prefs::set_llm(&self.backend.store, &self.chat.config);
+        self.set_model_menu_open(false, window, cx);
+    }
+
+    /// The model the search box names: the first one it leaves. When it leaves
+    /// none, the text as typed, which may be a model id the list does not have.
+    fn choose_first_chat_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query = self.chat.model_search.read(cx).value().trim().to_string();
+        let found = crate::core::llm::matching_models(&self.chat_models(), &query);
+        match found.into_iter().next() {
+            Some(model) => self.set_chat_model(model, window, cx),
+            None if !query.is_empty() => self.set_chat_model(query, window, cx),
+            None => {}
+        }
+    }
+
+    pub fn set_model_menu_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.model_menu_open = open;
+        if !open {
+            // Opening it again starts from the full list.
+            self.chat
+                .model_search
+                .update(cx, |search, cx| search.set_value("", window, cx));
+        }
         cx.notify();
     }
 
-    /// Index 0 is the model's own default; the rest follow `EFFORTS`.
-    pub fn pick_chat_effort(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.chat.config.effort = match index {
-            0 => String::new(),
-            _ => crate::core::llm::EFFORTS
-                .get(index - 1)
-                .map(|level| level.to_string())
-                .unwrap_or_default(),
-        };
+    /// Makes `effort` the chat's effort and closes the model menu; empty leaves
+    /// the choice to the model.
+    pub fn set_chat_effort(&mut self, effort: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.config.effort = effort.to_string();
         prefs::set_llm(&self.backend.store, &self.chat.config);
-        cx.notify();
+        self.set_model_menu_open(false, window, cx);
     }
 
     pub fn set_share_rows(&mut self, on: bool, cx: &mut Context<Self>) {

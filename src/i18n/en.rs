@@ -89,6 +89,8 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.openAiCompatible", "OpenAI-compatible"),
     ("chat.apiKey", "API key"),
     ("chat.model", "Model"),
+    ("chat.searchModels", "Search models"),
+    ("chat.useModel", "Use “{name}”"),
     ("chat.baseUrl", "Server address (optional)"),
     ("chat.defaultUrl", "Empty means {url}"),
     (
@@ -759,8 +761,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Connect to a database to browse its tables.",
     ),
     ("chat.effort", "Effort"),
-    ("chat.effortAuto", "Model default"),
-    ("chat.effortAutoShort", "auto"),
+    ("chat.effortAutoShort", "Auto"),
     ("chat.effort.low", "Low"),
     ("chat.effort.medium", "Medium"),
     ("chat.effort.high", "High"),

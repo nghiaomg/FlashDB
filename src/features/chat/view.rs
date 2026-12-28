@@ -16,8 +16,9 @@ use crate::ui::markdown;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -611,10 +612,11 @@ impl AppView {
 
     /// The model and the effort in one control, as the composer shows them: the
     /// model's name, the effort's name and a bar of how hard it thinks. Its menu
-    /// lists the models, then the efforts. Only Anthropic's models have these
-    /// names and levels, so other providers get the model name alone.
+    /// has a search box over the models, then the efforts in one row. Only
+    /// Anthropic's models have these names and levels, so other providers get the
+    /// model name alone.
     fn render_model_picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::core::llm::{EFFORTS, display_name};
+        use crate::core::llm::{EFFORTS, display_name, matching_models};
         let model = self.chat.config.model().to_string();
         if self.chat.config.provider != crate::core::llm::Provider::Anthropic {
             return div().child(model).into_any_element();
@@ -642,16 +644,24 @@ impl AppView {
                 .bg(accent)
                 .w(px(28. * selected_effort as f32 / EFFORTS.len() as f32)),
         );
-        let models = self.chat_models();
-        let efforts: Vec<String> = std::iter::once(i18n::t("chat.effortAuto"))
-            .chain(
-                EFFORTS
-                    .iter()
-                    .map(|level| i18n::t(&format!("chat.effort.{level}"))),
-            )
-            .collect();
+        let search = self.chat.model_search.clone();
+        let query = search.read(cx).value().trim().to_string();
+        let found = matching_models(&self.chat_models(), &query);
+        let efforts: Vec<(&'static str, String)> =
+            std::iter::once(("", i18n::t("chat.effortAutoShort")))
+                .chain(
+                    EFFORTS
+                        .iter()
+                        .map(|level| (*level, i18n::t(&format!("chat.effort.{level}")))),
+                )
+                .collect();
+        let chosen = level.unwrap_or("");
+        let focus = search.read(cx).focus_handle(cx);
+        let open = self.chat.model_menu_open;
         let this = cx.entity();
-        Button::new("chat-model-effort")
+        let toggle = this.clone();
+
+        let trigger = Button::new("chat-model-effort")
             .ghost()
             .small()
             .child(
@@ -660,23 +670,100 @@ impl AppView {
                     .child(display_name(&model)),
             )
             .child(div().text_color(muted).child(level_label))
-            .child(bar)
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let mut menu = menu.label(i18n::t("chat.model"));
-                for (index, name) in models.iter().enumerate() {
-                    let item = ui::menu_item(&this, display_name(name), move |this, _, cx| {
-                        this.pick_chat_model(index, cx)
-                    });
-                    menu = menu.item(item.checked(*name == model));
-                }
-                menu = menu.separator().label(i18n::t("chat.effort"));
-                for (index, label) in efforts.iter().enumerate() {
-                    let item = ui::menu_item(&this, label.clone(), move |this, _, cx| {
-                        this.pick_chat_effort(index, cx)
-                    });
-                    menu = menu.item(item.checked(index == selected_effort));
-                }
-                menu
+            .child(bar);
+
+        Popover::new("chat-model-picker")
+            .anchor(Anchor::BottomLeft)
+            .open(open)
+            .track_focus(&focus)
+            .on_open_change(move |open, window, cx| {
+                toggle.update(cx, |this, cx| this.set_model_menu_open(*open, window, cx));
+            })
+            .trigger(trigger)
+            .content(move |_, _, _| {
+                let rows = found.iter().enumerate().map(|(index, name)| {
+                    let (this, picked) = (this.clone(), name.clone());
+                    Button::new(("chat-model-row", index))
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .justify_start()
+                        .selected(*name == model)
+                        .child(div().flex_1().child(display_name(name)))
+                        .child(div().text_xs().text_color(muted).child(name.clone()))
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                this.set_chat_model(picked.clone(), window, cx)
+                            });
+                        })
+                });
+                // When the list has no match, the text can still name a model id.
+                let typed = query.clone();
+                let use_typed = (found.is_empty() && !query.is_empty()).then(|| {
+                    let this = this.clone();
+                    Button::new("chat-model-use")
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .justify_start()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(i18n::tv("chat.useModel", &[("name", query.clone())])),
+                        )
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| {
+                                this.set_chat_model(typed.clone(), window, cx)
+                            });
+                        })
+                });
+                let chips = efforts.iter().enumerate().map(|(index, (value, label))| {
+                    let (this, value) = (this.clone(), *value);
+                    Button::new(("chat-effort", index))
+                        .small()
+                        .ghost()
+                        .selected(value == chosen)
+                        .child(label.clone())
+                        .on_click(move |_, window, cx| {
+                            this.update(cx, |this, cx| this.set_chat_effort(value, window, cx));
+                        })
+                });
+                let close = this.clone();
+                v_flex()
+                    .w(px(340.))
+                    .gap_2()
+                    // The search box takes Escape for its own use, so the popover
+                    // would not close on it; this closes the menu first.
+                    .capture_key_down(move |event, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            close
+                                .update(cx, |this, cx| this.set_model_menu_open(false, window, cx));
+                        }
+                    })
+                    .child(Input::new(&search).small().cleanable(true))
+                    .child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(i18n::t("chat.model")),
+                    )
+                    .child(
+                        v_flex()
+                            .id("chat-model-list")
+                            .max_h(px(240.))
+                            .overflow_y_scroll()
+                            .children(rows)
+                            .children(use_typed),
+                    )
+                    .child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(i18n::t("chat.effort")),
+                    )
+                    .child(h_flex().flex_wrap().gap_1().children(chips))
             })
             .into_any_element()
     }
