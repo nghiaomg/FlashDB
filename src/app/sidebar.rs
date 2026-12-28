@@ -810,13 +810,6 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.open_debugger(window, cx)))
             });
-        // The database being browsed, under the heading.
-        let browsing = self
-            .active_connection
-            .as_deref()
-            .and_then(|id| self.profile(id))
-            .map(|profile| profile.config.name.clone());
-
         v_flex()
             .id("explorer")
             .flex_1()
@@ -842,15 +835,6 @@ impl AppView {
                                     .text_color(muted)
                                     .child(i18n::t("sidebar.explorer")),
                             )
-                            .children(browsing.map(|name| {
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(name)
-                            }))
                             .children(self.render_database_switch(cx)),
                     ),
             )
