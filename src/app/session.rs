@@ -85,7 +85,7 @@ impl AppView {
                 TabBody::ErDiagram(diagram) => SavedTab::Diagram {
                     connection: diagram.connection_id.clone(),
                 },
-                TabBody::Diagnostics(_) => continue,
+                TabBody::Diagnostics(_) | TabBody::Debugger(_) => continue,
             };
             if self.active_tab == Some(tab.id) {
                 session.active = Some(session.tabs.len());

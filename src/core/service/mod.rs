@@ -4,6 +4,9 @@
 #[cfg(test)]
 mod attack_tests;
 mod cancel;
+pub mod debugger;
+#[cfg(test)]
+mod debugger_tests;
 mod documents;
 mod export;
 mod query;
@@ -41,6 +44,9 @@ pub struct Backend {
     /// The database a connection was switched to on its server, by connection id.
     /// The profile keeps the database it was saved with.
     picked_databases: Mutex<HashMap<String, String>>,
+    /// The PL/pgSQL debugging runs in progress, by id.
+    debuggers: Mutex<HashMap<u64, Arc<debugger::Debugger>>>,
+    debugger_seq: AtomicU64,
 }
 
 fn fail(error: impl Into<String>) -> Value {
@@ -289,6 +295,8 @@ impl Backend {
             cancellations: Mutex::default(),
             cancel_seq: AtomicU64::new(0),
             picked_databases: Mutex::default(),
+            debuggers: Mutex::default(),
+            debugger_seq: AtomicU64::new(0),
         }
     }
 }

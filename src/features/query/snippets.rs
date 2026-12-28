@@ -186,7 +186,10 @@ impl AppView {
             .and_then(|id| self.tabs.iter().find(|tab| tab.id == id))
             .and_then(|tab| match &tab.body {
                 TabBody::Query(query) => Some(query.editor_text(cx)),
-                TabBody::Table(_) | TabBody::Diagnostics(_) | TabBody::ErDiagram(_) => None,
+                TabBody::Table(_)
+                | TabBody::Diagnostics(_)
+                | TabBody::ErDiagram(_)
+                | TabBody::Debugger(_) => None,
             });
         let Some(sql) = sql.filter(|text| !text.trim().is_empty()) else {
             self.set_status(i18n::t("snippets.nothingToSave"));

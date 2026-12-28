@@ -794,6 +794,18 @@ impl AppView {
                     .label(i18n::t("sidebar.monitor"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_diagnostics(cx)))
             });
+        // The PL/pgSQL debugger, for PostgreSQL connections.
+        let debugger = self
+            .active_connection
+            .as_deref()
+            .filter(|connection| self.table_driver(connection) == Driver::Postgres)
+            .map(|_| {
+                Button::new("sidebar-debugger")
+                    .ghost()
+                    .xsmall()
+                    .label(i18n::t("sidebar.debugger"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_debugger(window, cx)))
+            });
         // The database being browsed, under the heading.
         let browsing = self
             .active_connection
@@ -837,7 +849,8 @@ impl AppView {
                             }))
                             .children(self.render_database_switch(cx)),
                     )
-                    .children(monitor),
+                    .children(monitor)
+                    .children(debugger),
             )
             .child(
                 div()

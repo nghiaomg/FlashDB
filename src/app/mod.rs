@@ -25,6 +25,7 @@ use crate::features::admin::diagnostics::DiagnosticsTab;
 use crate::features::chat::session as chat;
 use crate::features::connections::connection_fix::{ConnectionFix, FixSource};
 use crate::features::connections::local;
+use crate::features::debugger::DebuggerTab;
 use crate::features::query::completion;
 use crate::features::query::query_tab::QueryTab;
 use crate::features::schema::schema_tools::ErTab;
@@ -300,6 +301,7 @@ pub enum TabBody {
     Table(TableTab),
     Diagnostics(DiagnosticsTab),
     ErDiagram(ErTab),
+    Debugger(DebuggerTab),
 }
 
 pub struct Tab {
@@ -515,6 +517,7 @@ impl AppView {
                 TabBody::Table(table) => Some(table.connection_id.clone()),
                 TabBody::Diagnostics(diag) => diag.connection_id.clone(),
                 TabBody::ErDiagram(diagram) => Some(diagram.connection_id.clone()),
+                TabBody::Debugger(debugger) => Some(debugger.connection_id.clone()),
             })
     }
 
@@ -871,6 +874,24 @@ impl AppView {
                 |_, _, _| {},
             );
         }
+        // A debugger that is still stopped ends with its tab.
+        let debugging = match self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == id)
+            .map(|tab| &tab.body)
+        {
+            Some(TabBody::Debugger(debugger)) => debugger.run(),
+            _ => None,
+        };
+        if let Some(run) = debugging {
+            run_backend(
+                cx,
+                self.backend.clone(),
+                move |backend| async move { crate::core::service::debugger::stop(&backend, run).await },
+                |_, _: Result<(), String>, _| {},
+            );
+        }
         self.tabs.retain(|tab| tab.id != id);
         if self.active_tab == Some(id) {
             self.active_tab = self.tabs.last().map(|tab| tab.id);
@@ -1163,6 +1184,7 @@ impl AppView {
                     TabBody::Query(_) => IconName::SquareTerminal,
                     TabBody::Table(_) => IconName::Table2,
                     TabBody::Diagnostics(_) => IconName::Activity,
+                    TabBody::Debugger(_) => IconName::Play,
                     TabBody::ErDiagram(_) => IconName::Network,
                 };
                 h_flex()
@@ -1231,6 +1253,7 @@ impl AppView {
                     }
                     TabBody::Table(table) => table.render(id, cx).into_any_element(),
                     TabBody::ErDiagram(diagram) => diagram.render(),
+                    TabBody::Debugger(debugger) => debugger.render(id, cx),
                     TabBody::Diagnostics(diag) => {
                         let is_postgres = diag.connection_id.as_deref().is_some_and(|connection| {
                             self.table_driver(connection) == Driver::Postgres

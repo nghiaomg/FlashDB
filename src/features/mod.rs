@@ -7,6 +7,7 @@ pub mod analyze;
 pub mod chat;
 pub mod cli;
 pub mod connections;
+pub mod debugger;
 pub mod export;
 pub mod mcp;
 pub mod mongo;

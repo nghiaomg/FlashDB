@@ -136,7 +136,7 @@ impl AppView {
             || self.tabs.iter().any(|tab| match &tab.body {
                 TabBody::Query(query) => query.running,
                 TabBody::Table(table) => !table.grid.read(cx).delegate().edits.is_empty(),
-                TabBody::Diagnostics(_) | TabBody::ErDiagram(_) => false,
+                TabBody::Diagnostics(_) | TabBody::ErDiagram(_) | TabBody::Debugger(_) => false,
             })
     }
 

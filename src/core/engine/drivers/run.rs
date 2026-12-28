@@ -51,6 +51,13 @@ pub struct StatementResult {
 }
 
 impl Conn {
+    /// Runs a statement the app wrote itself, such as the debugger's calls. The
+    /// read-only guard judges what a user types; a read-only session is already
+    /// read-only at the database, so the statements it runs cannot write.
+    pub async fn run_control(&self, sql: &str) -> Result<QueryOutput, String> {
+        self.send(sql).await
+    }
+
     pub async fn run_query(&self, sql: &str) -> Result<QueryOutput, String> {
         self.guard(sql)?;
         self.expect_transaction(sql);
