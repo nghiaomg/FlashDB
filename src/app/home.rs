@@ -281,18 +281,27 @@ impl AppView {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.connect(id.clone(), cx)))
             }))
-            .child(
-                div().w_full().child(
-                    Button::new("empty-action")
-                        .primary()
-                        .w_full()
-                        .icon(ui::icon(IconName::Plus))
-                        .label(i18n::t("chat.addConnection"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_connection_dialog(None, window, cx)
-                        })),
-                ),
-            )
+            .child({
+                let add = tile("home-add-connection", cx)
+                    .w_full()
+                    .border_dashed()
+                    .child(badge(IconName::Plus, cx))
+                    .child(
+                        div()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(i18n::t("chat.addConnection")),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_connection_dialog(None, window, cx)
+                    }));
+                // With an odd count of cells the add tile takes the whole row,
+                // so no row is left half empty.
+                if self.profiles.len() % 2 == 0 {
+                    add.col_span_full()
+                } else {
+                    add
+                }
+            })
     }
 }
 
