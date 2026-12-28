@@ -1,6 +1,7 @@
 //! CSV, JSON and XLSX export of result rows. Port of the former `src/lib/exporters.ts`.
 //! Native save dialogs and file writes live in the UI layer.
 
+use crate::core::backup::seal::Sealer;
 use crate::core::format::{neutral_row, neutral_value};
 use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 use serde_json::{Map, Value};
@@ -190,6 +191,9 @@ pub struct RowWriter {
     columns: Vec<String>,
     text: Option<BufWriter<File>>,
     book: Option<Workbook>,
+    /// Set for a backup: rows go here as JSON lines, sealed and compressed.
+    /// `format` is not used then.
+    sealed: Option<Sealer<BufWriter<File>>>,
     rows: u64,
     /// The row count, for whoever shows the progress.
     written: Arc<AtomicU64>,
@@ -197,15 +201,43 @@ pub struct RowWriter {
     done: bool,
 }
 
+fn part_of(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    path.with_file_name(name)
+}
+
 impl RowWriter {
+    /// A writer for a local backup. The rows are JSON lines, the first being
+    /// the column names; the file is sealed with `key` as it is written.
+    pub fn create_backup(
+        path: &Path,
+        key: &[u8; 32],
+        written: Arc<AtomicU64>,
+    ) -> Result<RowWriter, String> {
+        let part = part_of(path);
+        let file = BufWriter::new(File::create(&part).map_err(io_failed)?);
+        Ok(RowWriter {
+            format: FileFormat::Json,
+            path: path.to_path_buf(),
+            part,
+            columns: Vec::new(),
+            text: None,
+            book: None,
+            sealed: Some(Sealer::new(file, key)?),
+            rows: 0,
+            written,
+            stopped: Arc::default(),
+            done: false,
+        })
+    }
+
     pub fn create(
         path: &Path,
         format: FileFormat,
         written: Arc<AtomicU64>,
     ) -> Result<RowWriter, String> {
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(".part");
-        let part = path.with_file_name(name);
+        let part = part_of(path);
         let text = match format {
             FileFormat::Xlsx => None,
             _ => Some(BufWriter::new(File::create(&part).map_err(io_failed)?)),
@@ -222,6 +254,7 @@ impl RowWriter {
             columns: Vec::new(),
             text,
             book,
+            sealed: None,
             rows: 0,
             written,
             stopped: Arc::default(),
@@ -250,6 +283,10 @@ impl RowWriter {
     /// Takes the column names, before the first row.
     pub fn columns(&mut self, columns: Vec<String>) -> Result<(), String> {
         self.columns = columns;
+        if self.sealed.is_some() {
+            let header = serde_json::json!({ "columns": self.columns });
+            return self.put_sealed(&format!("{header}\n"));
+        }
         match self.format {
             FileFormat::Csv => {
                 let header = csv_header(&self.columns);
@@ -263,9 +300,23 @@ impl RowWriter {
         }
     }
 
+    fn put_sealed(&mut self, text: &str) -> Result<(), String> {
+        match &mut self.sealed {
+            Some(out) => out.write_all(text.as_bytes()).map_err(io_failed),
+            None => Ok(()),
+        }
+    }
+
     pub fn row(&mut self, row: &Map<String, Value>) -> Result<(), String> {
         if self.stopped.load(Ordering::Relaxed) {
             return Err("Query canceled".to_string());
+        }
+        if self.sealed.is_some() {
+            let line = serde_json::to_string(row).map_err(|error| error.to_string())?;
+            self.put_sealed(&format!("{line}\n"))?;
+            self.rows += 1;
+            self.written.store(self.rows, Ordering::Relaxed);
+            return Ok(());
         }
         match self.format {
             FileFormat::Csv => {
@@ -297,6 +348,12 @@ impl RowWriter {
 
     /// Completes the file and gives it its name. Returns how many rows it holds.
     pub fn finish(mut self) -> Result<u64, String> {
+        if let Some(sealed) = self.sealed.take() {
+            sealed.finish().map_err(io_failed)?;
+            std::fs::rename(&self.part, &self.path).map_err(io_failed)?;
+            self.done = true;
+            return Ok(self.rows);
+        }
         if self.format == FileFormat::Json {
             self.put(if self.rows == 0 { "]" } else { "\n]" })?;
         }

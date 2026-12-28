@@ -106,6 +106,16 @@ impl Cached {
         }
     }
 
+    /// A secret that is not a setting of its own, such as the key of the
+    /// backups. Read straight from the keychain.
+    pub fn read_secret(&self, key: &str) -> Result<Option<String>, String> {
+        self.vault.get(key)
+    }
+
+    pub fn write_secret(&self, key: &str, value: &str) -> Result<(), String> {
+        self.vault.set(key, value)
+    }
+
     pub fn forget(&self, key: &str) {
         self.seen().remove(key);
         // Nothing to do about a failure: the entry is unused from here on.

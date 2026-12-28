@@ -95,6 +95,19 @@ pub struct QueryTab {
     pub _result_filter: Option<Subscription>,
 }
 
+/// The highlighting of a query editor. MongoDB's shell reads as JavaScript;
+/// gpui has no Redis grammar, and Bash colours its quoted arguments and
+/// comments the way Redis commands read.
+pub fn editor_language(driver: Driver) -> &'static str {
+    match driver {
+        Driver::MongoDb => "javascript",
+        Driver::Redis => "bash",
+        Driver::Postgres | Driver::MySql | Driver::DuckDb | Driver::Sqlite | Driver::ClickHouse => {
+            "sql"
+        }
+    }
+}
+
 impl QueryTab {
     pub fn new(
         connection_id: String,
@@ -106,7 +119,7 @@ impl QueryTab {
         let initial = sql.unwrap_or_else(|| i18n::t("tabs.starterSql"));
         let editor = cx.new(|cx| {
             EditorState::new(window, cx)
-                .language("sql")
+                .language(editor_language(driver))
                 .default_value(initial)
         });
         let grid =

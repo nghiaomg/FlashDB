@@ -13,7 +13,7 @@ use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::component::{Disableable as _, WindowExt as _};
@@ -49,13 +49,13 @@ const SECTIONS: [(Section, &str); 6] = [
 struct StageRow {
     key: u64,
     operator: usize,
-    body: Entity<TextareaState>,
+    body: Entity<EditorState>,
 }
 
 /// The document open in the editor; `id` is `None` for a new one.
 struct Editing {
     id: Option<Value>,
-    text: Entity<TextareaState>,
+    text: Entity<EditorState>,
 }
 
 pub struct MongoTools {
@@ -85,7 +85,7 @@ pub struct MongoTools {
     ttl: Entity<InputState>,
     /// The validator just read, waiting for a window to show it in.
     loaded_validator: Option<String>,
-    validator: Option<Entity<TextareaState>>,
+    validator: Option<Entity<EditorState>>,
     level: usize,
     action: usize,
     saved: bool,
@@ -104,10 +104,12 @@ fn line(value: &str, hint: &str, window: &mut Window, cx: &mut App) -> Entity<In
     })
 }
 
-fn area(value: String, rows: usize, window: &mut Window, cx: &mut App) -> Entity<TextareaState> {
+/// A JSON box that is coloured as JavaScript, the shell's own language; its
+/// height is set where it is drawn.
+fn code_area(value: String, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
     cx.new(|cx| {
-        TextareaState::new(window, cx)
-            .rows(rows)
+        EditorState::new(window, cx)
+            .language("javascript")
             .default_value(value)
     })
 }
@@ -377,7 +379,7 @@ impl MongoTools {
                 .into_any_element(),
             div()
                 .font_family(ui::MONO)
-                .child(Textarea::new(validator).h(px(300.)))
+                .child(Editor::new(validator).h(px(300.)))
                 .into_any_element(),
             bar.into_any_element(),
         ]
@@ -405,7 +407,7 @@ impl MongoTools {
         self.stages.push(StageRow {
             key: self.next_key,
             operator: 0,
-            body: area(STAGES[0].1.to_string(), 2, window, cx),
+            body: code_area(STAGES[0].1.to_string(), window, cx),
         });
         cx.notify();
     }
@@ -413,7 +415,7 @@ impl MongoTools {
     fn set_stage(&mut self, key: u64, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.stages.iter_mut().find(|row| row.key == key) {
             row.operator = index;
-            row.body = area(STAGES[index].1.to_string(), 2, window, cx);
+            row.body = code_area(STAGES[index].1.to_string(), window, cx);
         }
         cx.notify();
     }
@@ -452,7 +454,7 @@ impl MongoTools {
         let text = document.map_or_else(|| "{\n  \n}".to_string(), pretty);
         self.editing = Some(Editing {
             id: document.map(|d| d["_id"].clone()),
-            text: area(text, 14, window, cx),
+            text: code_area(text, window, cx),
         });
         self.error = None;
         cx.notify();
@@ -541,7 +543,7 @@ impl MongoTools {
     fn render_documents(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if let Some(editing) = &self.editing {
             return vec![
-                Textarea::new(&editing.text).h(px(300.)).into_any_element(),
+                Editor::new(&editing.text).h(px(300.)).into_any_element(),
                 h_flex()
                     .gap_2()
                     .justify_end()
@@ -982,7 +984,7 @@ impl MongoTools {
                                 }),
                         ),
                     )
-                    .child(div().flex_1().child(Textarea::new(&row.body).h(px(56.))))
+                    .child(div().flex_1().child(Editor::new(&row.body).h(px(56.))))
                     .child(
                         Button::new(("mongo-stage-remove", key))
                             .ghost()
@@ -1030,7 +1032,7 @@ impl MongoTools {
 impl Render for MongoTools {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(text) = self.loaded_validator.take() {
-            self.validator = Some(area(text, 12, window, cx));
+            self.validator = Some(code_area(text, window, cx));
         }
         let section = self.section;
         let tabs: Vec<Button> = SECTIONS

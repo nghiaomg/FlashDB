@@ -1,5 +1,6 @@
 //! What the features share and that draws nothing.
 
+pub mod backup;
 pub mod copy;
 pub mod engine;
 pub mod export;

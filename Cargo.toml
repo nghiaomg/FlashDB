@@ -14,7 +14,8 @@ path = "src/main.rs"
 
 [dependencies]
 # GPUI (Zed's GPU UI framework) plus the GPUI Component widget set, pinned together.
-gpui-kit = "1"
+# Syntax colours for the SQL editor.
+gpui-kit = { version = "1", features = ["tree-sitter", "tree-sitter-sql", "tree-sitter-javascript", "tree-sitter-bash"] }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -46,6 +47,8 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 # Checksums and signatures of downloaded updates.
 ring = "0.17"
+# Compression of the local backups, before they are encrypted.
+flate2 = "1"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [build-dependencies]
