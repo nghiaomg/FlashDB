@@ -14,6 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -634,13 +635,15 @@ impl AppView {
         } else {
             format!("{connection_name} • {database}")
         };
-        let button = Button::new("sidebar-database")
-            .ghost()
-            .xsmall()
-            .icon(ui::icon(IconName::Database))
-            .label(label)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_database_menu(cx)));
-        let mut column = v_flex().items_start().child(button);
+        let button = tool_row(
+            "sidebar-database",
+            Some(IconName::Database),
+            label,
+            false,
+            cx,
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_database_menu(cx)));
+        let mut column = v_flex().w_full().child(button);
         if self.explorer.database_menu {
             let muted = cx.theme().muted_foreground;
             let list = match &self.explorer.databases {
@@ -658,14 +661,16 @@ impl AppView {
                     .children(names.iter().enumerate().map(|(index, name)| {
                         let picked = name.clone();
                         let chosen = current.as_deref() == Some(name.as_str());
-                        Button::new(("sidebar-database-row", index))
-                            .ghost()
-                            .xsmall()
-                            .label(name.clone())
-                            .when(chosen, |row| row.primary())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.switch_database(picked.clone(), cx);
-                            }))
+                        tool_row(
+                            ("sidebar-database-row", index),
+                            None,
+                            name.clone(),
+                            chosen,
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.switch_database(picked.clone(), cx);
+                        }))
                     }))
                     .into_any_element(),
             };
@@ -799,8 +804,9 @@ impl AppView {
             .map(|_| {
                 tool_row(
                     "sidebar-monitor",
-                    IconName::Activity,
-                    i18n::t("sidebar.monitor"),
+                    Some(IconName::Activity),
+                    i18n::t("sidebar.monitor").to_string(),
+                    false,
                     cx,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_diagnostics(cx)))
@@ -813,8 +819,9 @@ impl AppView {
             .map(|_| {
                 tool_row(
                     "sidebar-debugger",
-                    IconName::Play,
-                    i18n::t("sidebar.debugger"),
+                    Some(IconName::Play),
+                    i18n::t("sidebar.debugger").to_string(),
+                    false,
                     cx,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.open_debugger(window, cx)))
@@ -861,14 +868,21 @@ impl AppView {
                     .min_h_0()
                     .id("sidebar-scroll")
                     .px_1()
-                    .overflow_y_scroll()
+                    .overflow_y_scrollbar()
                     .child(v_flex().gap_px().children(rows)),
             )
     }
 }
 
-/// A full-width row for a PostgreSQL tool, drawn like the tree rows below it.
-fn tool_row(id: &'static str, icon: IconName, label: String, cx: &App) -> Stateful<Div> {
+/// A full-width sidebar row: the same font, size and spacing for every tool
+/// and database entry. The selected row is filled with the accent colour.
+fn tool_row(
+    id: impl Into<ElementId>,
+    icon: Option<IconName>,
+    label: String,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let muted = cx.theme().muted_foreground;
     h_flex()
         .id(id)
@@ -878,8 +892,23 @@ fn tool_row(id: &'static str, icon: IconName, label: String, cx: &App) -> Statef
         .gap_2()
         .rounded_md()
         .text_sm()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
         .cursor_pointer()
-        .hover(|style| style.bg(cx.theme().secondary))
-        .child(div().text_color(muted).child(ui::icon(icon)))
+        .when(selected, |row| {
+            row.bg(cx.theme().accent)
+                .text_color(cx.theme().accent_foreground)
+        })
+        .when(!selected, |row| {
+            row.hover(|style| style.bg(cx.theme().secondary))
+        })
+        .child(
+            div()
+                .w(px(14.))
+                .flex_shrink_0()
+                .text_color(muted)
+                .children(icon.map(ui::icon)),
+        )
         .child(label)
 }
