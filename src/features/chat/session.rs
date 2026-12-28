@@ -41,6 +41,10 @@ pub struct ChatState {
     /// The search box of the model menu, and whether that menu is open.
     pub model_search: Entity<InputState>,
     pub model_menu_open: bool,
+    /// The search box of the context panel's table list.
+    pub table_search: Entity<InputState>,
+    /// Whether the context panel on the right is shown.
+    pub panel_open: bool,
     pub scroll: ScrollHandle,
     pub config: Config,
     pub access: AiAccess,
@@ -85,12 +89,22 @@ impl ChatState {
                 _ => {}
             },
         );
+        let table_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::t("chat.searchTables")));
+        let table_events =
+            cx.subscribe_in(&table_search, window, |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
         let state = Self {
             history: prefs::chats(store),
             current: Conversation::default(),
             input,
             model_search,
             model_menu_open: false,
+            table_search,
+            panel_open: !prefs::flag(store, "preferences.chatPanelHidden"),
             scroll: ScrollHandle::new(),
             config: prefs::llm(store),
             access: prefs::chat_access(store),
@@ -102,7 +116,10 @@ impl ChatState {
             steps: 0,
             charts: HashMap::new(),
         };
-        (state, Subscription::join(events, search_events))
+        (
+            state,
+            Subscription::join(Subscription::join(events, search_events), table_events),
+        )
     }
 
     pub fn is_busy(&self) -> bool {
@@ -173,6 +190,26 @@ impl AppView {
             None if !query.is_empty() => self.set_chat_model(query, window, cx),
             None => {}
         }
+    }
+
+    /// Shows or hides the context panel on the right, and keeps the choice.
+    pub fn toggle_chat_panel(&mut self, cx: &mut Context<Self>) {
+        self.chat.panel_open = !self.chat.panel_open;
+        prefs::set_flag(
+            &self.backend.store,
+            "preferences.chatPanelHidden",
+            !self.chat.panel_open,
+        );
+        cx.notify();
+    }
+
+    /// Puts a question about a table in the composer, for the user to send.
+    pub fn ask_about_table(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let text = i18n::tv("chat.askTable", &[("name", name.to_string())]);
+        self.chat.input.update(cx, |input, cx| {
+            input.set_value(text, window, cx);
+            input.focus(window, cx);
+        });
     }
 
     pub fn set_model_menu_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {

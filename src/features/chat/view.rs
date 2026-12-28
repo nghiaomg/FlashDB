@@ -25,6 +25,22 @@ use gpui_kit::*;
 use serde_json::Value;
 
 const COLUMN: f32 = 760.;
+
+/// The small muted label over each group in the chat's side panels.
+fn section_heading(key: &str, muted: Hsla) -> Div {
+    div()
+        .px_2()
+        .pt_3()
+        .pb_1()
+        .text_xs()
+        .text_color(muted)
+        .child(i18n::t(key))
+}
+
+/// A line of muted text where a list would be, such as "no tables yet".
+fn panel_note(text: String, muted: Hsla) -> Div {
+    div().px_2().py_1().text_xs().text_color(muted).child(text)
+}
 const PREVIEW_ROWS: usize = 8;
 const PREVIEW_COLUMNS: usize = 6;
 
@@ -44,6 +60,9 @@ impl AppView {
             .min_h_0()
             .child(self.render_chat_sidebar(cx))
             .child(self.render_conversation(cx))
+            .when(self.chat.panel_open, |row| {
+                row.child(self.render_context_panel(cx))
+            })
     }
 
     fn render_chat_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -54,15 +73,6 @@ impl AppView {
             theme.secondary,
             theme.sidebar,
         );
-        let heading = |key: &str| {
-            div()
-                .px_2()
-                .pt_3()
-                .pb_1()
-                .text_xs()
-                .text_color(muted)
-                .child(i18n::t(key))
-        };
         let history = self.chat.history.iter().enumerate().map(|(index, chat)| {
             let (open, delete) = (chat.id.clone(), chat.id.clone());
             h_flex()
@@ -166,7 +176,7 @@ impl AppView {
                     .label(i18n::t("chat.new"))
                     .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
             )
-            .child(heading("chat.recent"))
+            .child(section_heading("chat.recent", muted))
             .child(
                 v_flex()
                     .id("chat-history")
@@ -175,7 +185,7 @@ impl AppView {
                     .overflow_y_scroll()
                     .children(history),
             )
-            .child(heading("chat.connections"))
+            .child(section_heading("chat.connections", muted))
             .child(
                 v_flex()
                     .id("chat-connections")
@@ -893,7 +903,7 @@ impl AppView {
                     .child(
                         h_flex()
                             .flex_wrap()
-                            .gap_3()
+                            .gap_2()
                             .px_1()
                             .text_xs()
                             .text_color(muted)
@@ -901,6 +911,7 @@ impl AppView {
                             .child(self.render_access_picker(cx))
                             .child(div().flex_1())
                             .child(self.render_model_picker(cx))
+                            .child(self.render_panel_toggle(cx))
                             .child(if busy {
                                 Button::new("stop")
                                     .outline()
@@ -928,6 +939,248 @@ impl AppView {
                     .text_color(muted)
                     .child(i18n::t("chat.disclaimer")),
             )
+    }
+
+    /// The button under the composer that shows or hides the context panel.
+    fn render_panel_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (icon, tip) = if self.chat.panel_open {
+            (IconName::PanelRightClose, "chat.hidePanel")
+        } else {
+            (IconName::PanelRightOpen, "chat.showPanel")
+        };
+        Button::new("chat-panel-toggle")
+            .ghost()
+            .small()
+            .icon(ui::icon(icon))
+            .tooltip(i18n::t(tip))
+            .selected(self.chat.panel_open)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_chat_panel(cx)))
+    }
+
+    /// The panel on the right: the connection the chat is about, its tables to
+    /// ask about, and the queries the assistant has run in this conversation.
+    fn render_context_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, border, side, selected, success, danger, mono) = (
+            theme.muted_foreground,
+            theme.border,
+            theme.sidebar,
+            theme.secondary,
+            theme.success,
+            theme.danger,
+            theme.mono_font_family.clone(),
+        );
+        let connection = self.chat_connection();
+        let profile = connection.as_deref().and_then(|id| self.profile(id));
+        let live = connection
+            .as_deref()
+            .is_some_and(|id| self.connected.contains(id));
+
+        let connection_card = match profile {
+            Some(profile) => {
+                let accent = profile.accent();
+                let read_only = profile.is_read_only();
+                v_flex()
+                    .px_2()
+                    .py_1()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(driver_logo(profile.config.driver, px(16.), cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(profile.config.name.clone()),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_xs()
+                            .child(div().size(px(7.)).rounded_full().bg(if live {
+                                success
+                            } else {
+                                muted
+                            }))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(parse_hex_color(&accent)))
+                                    .child(profile.env_name()),
+                            )
+                            .child(div().text_color(muted).child(i18n::t(if live {
+                                "chat.connected"
+                            } else {
+                                "chat.notConnected"
+                            })))
+                            .when(read_only, |row| {
+                                row.child(
+                                    div().text_color(muted).child(i18n::t("statusbar.readOnly")),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            }
+            None => panel_note(i18n::t("chat.noConnection"), muted).into_any_element(),
+        };
+
+        // Tables come from the cache the connection fills when it opens.
+        let tables: Vec<String> = connection
+            .as_deref()
+            .filter(|_| live)
+            .and_then(|id| self.schemas.get(id))
+            .map(|cache| {
+                cache
+                    .borrow()
+                    .locations
+                    .iter()
+                    .map(|(schema, table)| format!("{schema}.{table}"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let query = self
+            .chat
+            .table_search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let shown: Vec<String> = tables
+            .iter()
+            .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
+            .take(300)
+            .cloned()
+            .collect();
+        let tables_body = if !live {
+            panel_note(i18n::t("chat.connectToSeeTables"), muted).into_any_element()
+        } else if tables.is_empty() {
+            panel_note(i18n::t("chat.tablesEmpty"), muted).into_any_element()
+        } else {
+            v_flex()
+                .gap_2()
+                .child(Input::new(&self.chat.table_search).small().cleanable(true))
+                .child(if shown.is_empty() {
+                    panel_note(i18n::t("chat.noMatchingTables"), muted).into_any_element()
+                } else {
+                    v_flex()
+                        .id("chat-panel-tables")
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .children(shown.into_iter().enumerate().map(|(index, name)| {
+                            let ask = name.clone();
+                            h_flex()
+                                .id(("chat-table", index))
+                                .flex_shrink_0()
+                                .h(px(28.))
+                                .px_2()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(move |row| row.bg(selected))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .font_family(mono.clone())
+                                        .text_xs()
+                                        .child(name),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.ask_about_table(&ask, window, cx)
+                                }))
+                        }))
+                        .into_any_element()
+                })
+                .into_any_element()
+        };
+
+        // Newest first; a conversation can run many queries, so only the last 20.
+        let queries: Vec<&Query> = self
+            .chat
+            .current
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Assistant { queries, .. } => Some(queries),
+                Item::User(_) => None,
+            })
+            .flatten()
+            .rev()
+            .take(20)
+            .collect();
+        let queries_body = if queries.is_empty() {
+            panel_note(i18n::t("chat.noQueries"), muted).into_any_element()
+        } else {
+            v_flex()
+                .id("chat-panel-queries")
+                .max_h(px(260.))
+                .overflow_y_scroll()
+                .children(queries.into_iter().enumerate().map(|(index, query)| {
+                    let (dot, label) = match query.state {
+                        State::Done => (success, None),
+                        State::Failed => (danger, Some("chat.failed")),
+                        State::Declined => (muted, Some("chat.declined")),
+                        State::Running => (muted, Some("chat.running")),
+                        State::Waiting => (muted, Some("chat.waiting")),
+                    };
+                    let status = match label {
+                        Some(key) => i18n::t(key),
+                        None => i18n::tv("chat.rows", &[("count", query.row_count.to_string())]),
+                    };
+                    let sql = query.sql.split_whitespace().collect::<Vec<_>>().join(" ");
+                    h_flex()
+                        .id(("chat-panel-query", index))
+                        .flex_shrink_0()
+                        .h(px(28.))
+                        .px_2()
+                        .gap_2()
+                        .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .font_family(mono.clone())
+                                .text_xs()
+                                .child(sql),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(status),
+                        )
+                }))
+                .into_any_element()
+        };
+
+        v_flex()
+            .id("chat-panel")
+            .w(px(244.))
+            .h_full()
+            .flex_shrink_0()
+            .p_2()
+            .bg(side)
+            .border_l_1()
+            .border_color(border)
+            .overflow_y_scroll()
+            .child(section_heading("chat.connections", muted))
+            .child(connection_card)
+            .child(section_heading("chat.tables", muted))
+            .child(tables_body)
+            .child(section_heading("chat.queriesRun", muted))
+            .child(queries_body)
     }
 
     fn render_conversation(&self, cx: &mut Context<Self>) -> impl IntoElement {
