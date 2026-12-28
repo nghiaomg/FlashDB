@@ -661,7 +661,7 @@ impl AppView {
             )
             .child(div().text_color(muted).child(level_label))
             .child(bar)
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 let mut menu = menu.label(i18n::t("chat.model"));
                 for (index, name) in models.iter().enumerate() {
                     let item = ui::menu_item(&this, display_name(name), move |this, _, cx| {
@@ -704,7 +704,7 @@ impl AppView {
                     .child(i18n::t(access.label_key())),
             )
             .child(ui::icon(IconName::ChevronDown))
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 let mut menu = menu.label(i18n::t("chat.access"));
                 for choice in AiAccess::ALL {
                     let item =
