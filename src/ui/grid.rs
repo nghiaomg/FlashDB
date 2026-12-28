@@ -4,7 +4,9 @@
 //! double-click a cell, type, and press Enter (or click away) to stage the
 //! change. Staged changes are written only when the user applies them.
 
+use crate::core::copy::{self, Format};
 use crate::core::format::display_text;
+use crate::core::model::driver::Driver;
 use crate::core::model::snapshot::ForeignKey;
 use crate::core::sql::sql_builders::PendingCellEdit;
 use crate::i18n;
@@ -55,6 +57,24 @@ pub struct TableLink {
     pub sorted: Rc<dyn Fn(&mut App)>,
 }
 
+/// A block of cells picked by dragging: the cell pressed, and the cell the
+/// pointer is over. Rows and columns are the grid's own indexes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellBlock {
+    pub from: (usize, usize),
+    pub to: (usize, usize),
+}
+
+impl CellBlock {
+    pub fn rows(&self) -> std::ops::RangeInclusive<usize> {
+        self.from.0.min(self.to.0)..=self.from.0.max(self.to.0)
+    }
+
+    pub fn cols(&self) -> std::ops::RangeInclusive<usize> {
+        self.from.1.min(self.to.1)..=self.from.1.max(self.to.1)
+    }
+}
+
 /// Server-side sort of a table tab, set by clicking a column header.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SortOrder {
@@ -80,6 +100,9 @@ pub struct RowsDelegate {
     pub link: Option<TableLink>,
     /// Hide the values of columns that hold personal data.
     pub masked: bool,
+    /// The cells picked for copying, and whether the pointer is still down.
+    pub picked: Option<CellBlock>,
+    picking: bool,
     editing: Option<CellEditor>,
 }
 
@@ -89,6 +112,68 @@ impl RowsDelegate {
             fields,
             rows,
             ..Self::default()
+        }
+    }
+
+    /// Starts a pick at a cell: a click, or the first cell of a drag.
+    pub fn pick_start(&mut self, row: usize, col: usize) {
+        self.picked = Some(CellBlock {
+            from: (row, col),
+            to: (row, col),
+        });
+        self.picking = true;
+    }
+
+    /// The pointer is over a cell. While the button is down the pick grows to it.
+    pub fn pick_over(&mut self, row: usize, col: usize, pressed: bool) {
+        if !pressed {
+            self.picking = false;
+        }
+        if let (true, Some(block)) = (self.picking, self.picked.as_mut()) {
+            block.to = (row, col);
+        }
+    }
+
+    /// The picked cells, clipped to the rows and columns the grid holds.
+    fn picked_within(&self) -> Option<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+        let block = self.picked?;
+        let rows = *block.rows().start()..(*block.rows().end() + 1).min(self.rows.len());
+        let cols = *block.cols().start()..(*block.cols().end() + 1).min(self.fields.len());
+        (!rows.is_empty() && !cols.is_empty()).then_some((rows, cols))
+    }
+
+    /// Rows and columns of the picked block, for the copy bar.
+    pub fn picked_size(&self) -> Option<(usize, usize)> {
+        self.picked_within()
+            .map(|(rows, cols)| (rows.len(), cols.len()))
+    }
+
+    pub fn is_picked(&self, row: usize, col: usize) -> bool {
+        self.picked_within()
+            .is_some_and(|(rows, cols)| rows.contains(&row) && cols.contains(&col))
+    }
+
+    /// The picked cells as text. Hidden columns copy what the grid shows for
+    /// them, so the masked values stay masked.
+    pub fn copy_text(&self, format: Format, driver: Driver, target: &str) -> String {
+        let Some((rows, cols)) = self.picked_within() else {
+            return String::new();
+        };
+        let names: Vec<String> = cols
+            .clone()
+            .map(|col| self.fields[col].name.clone())
+            .collect();
+        let values: Vec<Vec<Value>> = rows
+            .map(|row| cols.clone().map(|col| self.copy_value(row, col)).collect())
+            .collect();
+        copy::block_text(format, driver, target, &names, &values)
+    }
+
+    fn copy_value(&self, row: usize, col: usize) -> Value {
+        let value = self.current_value(row, col);
+        match self.hidden_as(col).filter(|_| !value.is_null()) {
+            Some(category) => Value::String(masking::mask(&value, category)),
+            None => value,
         }
     }
 
@@ -367,6 +452,7 @@ impl TableDelegate for RowsDelegate {
                 .into_any_element();
         }
         let staged = self.pending(row_ix, col_ix).is_some();
+        let picked = self.is_picked(row_ix, col_ix);
         let value = self.current_value(row_ix, col_ix);
         let null = value.is_null();
         let numeric = self.is_numeric(col_ix);
@@ -380,6 +466,7 @@ impl TableDelegate for RowsDelegate {
             })
             .when(numeric && !null, |this| this.font_family(ui::MONO))
             .when(staged, |this| this.bg(cx.theme().secondary))
+            .when(picked, |this| this.bg(cx.theme().primary.opacity(0.2)))
             .when(
                 self.highlighted
                     .contains(&self.fields[col_ix].name.to_lowercase())
@@ -391,6 +478,21 @@ impl TableDelegate for RowsDelegate {
                 Some(category) => masking::mask(&value, category),
                 None => display_text(&value),
             });
+        // Every cell can be picked, hidden ones too, so a drag reaches past them.
+        let cell = cell
+            .id(SharedString::from(format!("cell-{row_ix}-{col_ix}")))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |table, _: &MouseDownEvent, _, cx| {
+                    table.delegate_mut().pick_start(row_ix, col_ix);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |table, event: &MouseMoveEvent, _, cx| {
+                let pressed = event.pressed_button == Some(MouseButton::Left);
+                table.delegate_mut().pick_over(row_ix, col_ix, pressed);
+                cx.notify();
+            }));
         // A hidden value can be neither read in full nor edited.
         if hidden.is_some() {
             return cell.into_any_element();
@@ -405,18 +507,16 @@ impl TableDelegate for RowsDelegate {
         // with Shift) opens the whole value.
         let editable = self.editable() && !self.is_primary_key(col_ix);
         let column = self.fields[col_ix].name.clone();
-        let cell = cell
-            .id(SharedString::from(format!("cell-{row_ix}-{col_ix}")))
-            .on_click(cx.listener(move |table, event: &ClickEvent, window, cx| {
-                if event.click_count() < 2 {
-                    return;
-                }
-                if editable && !event.modifiers().shift {
-                    begin_edit(table, row_ix, col_ix, window, cx);
-                } else {
-                    crate::ui::cell_view::open(column.clone(), &value, window, cx);
-                }
-            }));
+        let cell = cell.on_click(cx.listener(move |table, event: &ClickEvent, window, cx| {
+            if event.click_count() < 2 {
+                return;
+            }
+            if editable && !event.modifiers().shift {
+                begin_edit(table, row_ix, col_ix, window, cx);
+            } else {
+                crate::ui::cell_view::open(column.clone(), &value, window, cx);
+            }
+        }));
         let Some(link) = follow else {
             return cell.into_any_element();
         };
@@ -479,6 +579,63 @@ impl TableDelegate for RowsDelegate {
     }
 }
 
+/// The bar above a grid while cells are picked: how many, and what to copy
+/// them as. `target` is the table an `INSERT` writes to, already quoted.
+pub fn copy_bar(
+    grid: &Entity<TableState<RowsDelegate>>,
+    driver: Driver,
+    target: String,
+    cx: &App,
+) -> AnyElement {
+    let Some((rows, cols)) = grid.read(cx).delegate().picked_size() else {
+        return div().into_any_element();
+    };
+    let mut bar = h_flex()
+        .w_full()
+        .flex_shrink_0()
+        .flex_wrap()
+        .gap_2()
+        .items_center()
+        .px_2()
+        .py_1()
+        .border_b_1()
+        .border_color(cx.theme().border)
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(i18n::tv(
+            "grid.selectedBlock",
+            &[("rows", rows.to_string()), ("cols", cols.to_string())],
+        ))
+        .child(i18n::t("grid.copyAs"));
+    let formats = [
+        (Format::Csv, "CSV", None),
+        (Format::Json, "JSON", None),
+        (Format::Insert, "INSERT", None),
+        (
+            Format::InList,
+            "IN (…)",
+            Some(i18n::t("grid.copyInListHint")),
+        ),
+    ];
+    for (index, (format, label, hint)) in formats.into_iter().enumerate() {
+        let grid = grid.clone();
+        let target = target.clone();
+        let button = Button::new(("copy-block", index))
+            .outline()
+            .xsmall()
+            .label(label);
+        let button = match hint {
+            Some(hint) => button.tooltip(hint),
+            None => button,
+        };
+        bar = bar.child(button.on_click(move |_, _, cx| {
+            let text = grid.read(cx).delegate().copy_text(format, driver, &target);
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }));
+    }
+    bar.into_any_element()
+}
+
 /// Builds grid fields from the `fields` array of a backend reply.
 pub fn fields_from_reply(reply: &Value) -> Vec<GridField> {
     reply["fields"]
@@ -524,13 +681,92 @@ pub fn primary_key_names(reply: &Value) -> Vec<String> {
 mod tests {
     // Explicit imports: a glob import would also bring in gpui's `test` macro,
     // which shadows the built-in `#[test]` attribute.
-    use super::{GridField, RowsDelegate, parse_edit_value};
+    use super::{CellBlock, GridField, RowsDelegate, parse_edit_value};
+    use crate::core::copy::Format;
+    use crate::core::model::driver::Driver;
     use serde_json::{Map, Value, json};
 
     const INT4: u32 = 23;
     const TEXT: u32 = 25;
     const BOOL: u32 = 16;
     const NUMERIC: u32 = 1700;
+
+    /// Two rows of two columns, to pick and copy from.
+    fn block() -> RowsDelegate {
+        let fields = vec![
+            GridField {
+                name: "id".into(),
+                oid: INT4,
+            },
+            GridField {
+                name: "name".into(),
+                oid: TEXT,
+            },
+        ];
+        let rows = [(1, "alpha"), (2, "it's")]
+            .into_iter()
+            .map(|(id, name)| {
+                let mut row = Map::new();
+                row.insert("id".into(), json!(id));
+                row.insert("name".into(), json!(name));
+                row
+            })
+            .collect();
+        RowsDelegate::new(fields, rows)
+    }
+
+    #[test]
+    fn a_drag_picks_the_block_between_its_corners() {
+        let mut grid = block();
+        assert_eq!(grid.picked_size(), None);
+        // Pressed on the second row's name, dragged up to the first row's id.
+        grid.pick_start(1, 1);
+        grid.pick_over(0, 0, true);
+        grid.pick_over(0, 0, false);
+        assert_eq!(grid.picked_size(), Some((2, 2)));
+        assert!(grid.is_picked(0, 0) && grid.is_picked(1, 1));
+        assert_eq!(
+            grid.copy_text(Format::Csv, Driver::Postgres, ""),
+            "id,name\n1,alpha\n2,it's"
+        );
+    }
+
+    #[test]
+    fn releasing_the_button_ends_the_drag() {
+        let mut grid = block();
+        grid.pick_start(0, 0);
+        grid.pick_over(1, 1, true);
+        // The pointer comes back without the button: the pick stops growing.
+        grid.pick_over(0, 1, false);
+        grid.pick_over(1, 0, true);
+        assert_eq!(
+            grid.picked,
+            Some(CellBlock {
+                from: (0, 0),
+                to: (1, 1)
+            })
+        );
+    }
+
+    #[test]
+    fn a_pick_is_clipped_to_the_rows_the_grid_holds() {
+        let mut grid = block();
+        grid.pick_start(0, 0);
+        grid.pick_over(7, 9, true);
+        assert_eq!(grid.picked_size(), Some((2, 2)));
+        grid.rows.truncate(1);
+        assert_eq!(grid.picked_size(), Some((1, 2)));
+    }
+
+    #[test]
+    fn a_hidden_column_copies_its_masked_value() {
+        let mut grid = block();
+        grid.fields[1].name = "email".into();
+        grid.masked = true;
+        grid.pick_start(0, 1);
+        let text = grid.copy_text(Format::Json, Driver::Postgres, "");
+        assert!(!text.contains("alpha"), "{text}");
+    }
 
     fn sample() -> RowsDelegate {
         let fields = vec![

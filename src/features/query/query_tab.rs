@@ -15,7 +15,9 @@ use crate::features::query::result_stats::{ColumnStats, column_stats, to_markdow
 use crate::features::query::sql_format::format_sql;
 use crate::i18n;
 use crate::ui;
-use crate::ui::grid::{GridField, RowsDelegate, fields_from_reply, rows_from_reply};
+use crate::ui::grid::{
+    GridField, RowsDelegate, copy_bar as grid_copy_bar, fields_from_reply, rows_from_reply,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -395,9 +397,20 @@ impl QueryTab {
                     render_chart(ChartTarget::Tab(id), choice, &columns, &rows, cx)
                         .into_any_element()
                 }
-                None => div()
+                None => v_flex()
                     .size_full()
-                    .child(DataTable::new(&self.grid).stripe(true).bordered(true))
+                    .child(grid_copy_bar(
+                        &self.grid,
+                        self.driver,
+                        "table_name".into(),
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(DataTable::new(&self.grid).stripe(true).bordered(true)),
+                    )
                     .into_any_element(),
             },
         };

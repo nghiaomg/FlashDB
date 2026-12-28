@@ -23,7 +23,7 @@ use crate::features::table::seed::insert_script;
 use crate::i18n;
 use crate::ui;
 use crate::ui::grid::{
-    RowsDelegate, TableLink, fields_from_reply, primary_key_names, rows_from_reply,
+    RowsDelegate, TableLink, copy_bar, fields_from_reply, primary_key_names, rows_from_reply,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
@@ -476,6 +476,12 @@ impl TableTab {
             i18n::t("data.noPkCallout")
         };
 
+        let target = if self.driver == Driver::MySql {
+            quote_ident(self.driver, &self.table)
+        } else {
+            quote_qualified(self.driver, &[&self.schema, &self.table])
+        };
+
         v_flex()
             .size_full()
             .p_3()
@@ -483,6 +489,7 @@ impl TableTab {
             .child(header)
             .child(toolbar)
             .children(error)
+            .child(copy_bar(&self.grid, self.driver, target, cx))
             .child(
                 div()
                     .flex_1()

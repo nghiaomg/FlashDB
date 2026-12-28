@@ -612,6 +612,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("explorer.renameTable", "Đổi tên bảng…"),
     ("explorer.renamePrompt", "Nhập tên mới cho \"{table}\":"),
     ("statusbar.disconnected", "Chưa kết nối"),
+    ("grid.selectedBlock", "Đã chọn {rows} hàng × {cols} cột"),
+    ("grid.copyAs", "Chép dưới dạng"),
+    ("grid.copyInListHint", "Dùng cột đầu tiên của vùng chọn"),
     (
         "statusbar.connectionLost",
         "Mất kết nối tới {name}. Kết nối lại để tiếp tục.",

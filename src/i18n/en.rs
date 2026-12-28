@@ -613,6 +613,15 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("explorer.renamePrompt", "Enter new name for \"{table}\":"),
     ("statusbar.disconnected", "Disconnected"),
     (
+        "grid.selectedBlock",
+        "Selected {rows} rows × {cols} columns",
+    ),
+    ("grid.copyAs", "Copy as"),
+    (
+        "grid.copyInListHint",
+        "Uses the first column of the selection",
+    ),
+    (
         "statusbar.connectionLost",
         "Lost the connection to {name}. Connect again to continue.",
     ),
