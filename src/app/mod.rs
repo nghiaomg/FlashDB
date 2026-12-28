@@ -5,6 +5,7 @@
 
 pub mod palette_rank;
 
+pub mod crash;
 pub mod explorer;
 mod home;
 mod palette;

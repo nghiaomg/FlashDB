@@ -13,6 +13,7 @@ mod ui;
 use gpui_kit::*;
 
 fn main() {
+    app::crash::install();
     // `flashdb mcp` opens no window: it answers an AI app over stdio.
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         return features::mcp::serve(app::settings_file());
