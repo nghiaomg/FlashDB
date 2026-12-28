@@ -721,7 +721,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("connectionDialog.newFile", "Tạo mới…"),
     (
         "connectionDialog.fileHint",
-        "Mở một file DuckDB có sẵn hoặc tạo file mới. Để trống thì dữ liệu chỉ nằm trong bộ nhớ và mất khi đóng app.",
+        "Mở một file cơ sở dữ liệu có sẵn hoặc tạo file mới. Để trống thì dữ liệu chỉ nằm trong bộ nhớ và mất khi đóng app.",
     ),
     ("connectionDialog.databaseNumber", "Số database"),
     (
