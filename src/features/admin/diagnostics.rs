@@ -7,6 +7,7 @@
 use crate::app::{AppView, Tab, TabBody, run_backend};
 use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
+use crate::core::sql::pg_objects::Kind;
 use crate::features::admin::pg_admin::{self, Catalog};
 use crate::i18n;
 use crate::ui::grid::{fields_from_reply, rows_from_reply};
@@ -719,6 +720,37 @@ impl DiagnosticsTab {
                         this.open_role_form(connection.clone(), id, window, cx)
                     })),
             );
+        }
+
+        if tool == Tool::Objects
+            && let Some(connection) = self.connection_id.clone()
+        {
+            let create_connection = connection.clone();
+            toolbar = toolbar
+                .child(
+                    Button::new(("diag-new-object", id))
+                        .primary()
+                        .small()
+                        .label(i18n::t("pgobj.create"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_object_form(
+                                create_connection.clone(),
+                                Some(Kind::View),
+                                Vec::new(),
+                                window,
+                                cx,
+                            )
+                        })),
+                )
+                .child(
+                    Button::new(("diag-change-object", id))
+                        .outline()
+                        .small()
+                        .label(i18n::t("pgobj.change"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_object_form(connection.clone(), None, Vec::new(), window, cx)
+                        })),
+                );
         }
 
         let kinds = (tool == Tool::Objects).then(|| {

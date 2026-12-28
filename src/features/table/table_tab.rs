@@ -11,6 +11,7 @@ use crate::core::model::query::Field;
 use crate::core::model::workspace::{DeleteHistoryEntry, now_millis};
 use crate::core::service::{self, PreviewRequest};
 use crate::core::snapshot;
+use crate::core::sql::pg_objects::{Kind, dependency_report};
 use crate::core::sql::quote::{
     quote_ident, quote_qualified, string_literal, supports_ilike, text_cast,
 };
@@ -292,6 +293,11 @@ impl TableTab {
                     let target = (connection.clone(), schema.clone(), table.clone());
                     let grant_target = target.clone();
                     let impact_target = target.clone();
+                    let policy_target = target.clone();
+                    let rls_target = target.clone();
+                    let partition_target = target.clone();
+                    let owner_target = target.clone();
+                    let dependency_target = target.clone();
                     let (connection, schema, table) = target.clone();
                     menu.item(ui::menu_item(
                         &app,
@@ -315,6 +321,84 @@ impl TableTab {
                         move |this, window, cx| {
                             let (connection, schema, table) = grant_target.clone();
                             this.open_grant_form(connection, schema, table, window, cx)
+                        },
+                    ))
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::t("pgobj.policy"),
+                        move |this, window, cx| {
+                            let (connection, schema, table) = policy_target.clone();
+                            this.open_object_form(
+                                connection,
+                                Some(Kind::Policy),
+                                vec![("schema", schema), ("table", table)],
+                                window,
+                                cx,
+                            )
+                        },
+                    ))
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::t("pgobj.rls"),
+                        move |this, window, cx| {
+                            let (connection, schema, table) = rls_target.clone();
+                            this.open_object_form(
+                                connection,
+                                Some(Kind::RowLevelSecurity),
+                                vec![("schema", schema), ("table", table)],
+                                window,
+                                cx,
+                            )
+                        },
+                    ))
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::t("pgobj.partition"),
+                        move |this, window, cx| {
+                            let (connection, schema, table) = partition_target.clone();
+                            this.open_object_form(
+                                connection,
+                                Some(Kind::Partition),
+                                vec![("schema", schema), ("parent", table)],
+                                window,
+                                cx,
+                            )
+                        },
+                    ))
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::t("pgobj.changeOwner"),
+                        move |this, window, cx| {
+                            let (connection, schema, table) = owner_target.clone();
+                            this.open_object_form(
+                                connection,
+                                None,
+                                vec![
+                                    ("action", "owner".to_string()),
+                                    ("type", "TABLE".to_string()),
+                                    ("schema", schema),
+                                    ("name", table),
+                                ],
+                                window,
+                                cx,
+                            )
+                        },
+                    ))
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::t("pgobj.dependencies"),
+                        move |this, window, cx| {
+                            let (connection, schema, table) = dependency_target.clone();
+                            let relation = quote_qualified(
+                                Driver::Postgres,
+                                &[schema.as_str(), table.as_str()],
+                            );
+                            this.new_query_tab_on(
+                                connection,
+                                Some(dependency_report(&relation)),
+                                window,
+                                cx,
+                            )
                         },
                     ))
                     .item(ui::menu_item(
