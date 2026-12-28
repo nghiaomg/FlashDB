@@ -230,3 +230,34 @@ async fn a_connection_switches_database_on_the_same_server_and_keeps_its_profile
         "a failed switch keeps the last database"
     );
 }
+
+#[tokio::test]
+async fn the_effective_config_names_the_database_the_user_switched_to() {
+    let path = std::env::temp_dir().join(format!("flashdb-effective-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let backend = Backend::new(Store::open(path).unwrap());
+    let profile = Profile {
+        config: ConnectionConfig {
+            id: "e".into(),
+            database: "shop".into(),
+            ..ConnectionConfig::default()
+        },
+        ..Profile::default()
+    };
+    prefs::set_connections(&backend.store, &[profile]);
+    let saved = effective_config(&backend, "e").await.unwrap();
+    assert_eq!(saved.database, "shop");
+
+    backend
+        .picked_databases
+        .lock()
+        .await
+        .insert("e".to_string(), "other".to_string());
+    let picked = effective_config(&backend, "e").await.unwrap();
+    assert_eq!(picked.database, "other");
+    let tab = effective_config(&backend, &tab_session("e", 1))
+        .await
+        .unwrap();
+    assert_eq!(tab.database, "other");
+    assert_eq!(stored_config(&backend, "e").unwrap().database, "shop");
+}

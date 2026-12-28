@@ -14,6 +14,7 @@ use crate::core::storage::vault::Cached;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// The keychain entry that holds the key.
 pub const KEY_NAME: &str = "backup-key";
@@ -34,20 +35,35 @@ pub struct Entry {
     pub id: String,
     pub connection_id: String,
     pub driver: Driver,
-    /// The statement that the backup was taken before.
+    /// The statement that the backup was taken before, with any password masked.
     pub sql: String,
     pub kind: Kind,
+    /// The database the statement ran on. A restore needs the same one.
+    #[serde(default)]
+    pub database: String,
+    /// The schema of the table, resolved when the backup was taken.
     pub schema: Option<String>,
     pub table: String,
     /// Empty for a delete, which restores whole rows.
     pub primary_key: Vec<String>,
+    /// The columns an update assigns; a restore sets only these back. Empty
+    /// for a delete, and for a backup taken before this was recorded.
+    #[serde(default)]
+    pub changed: Vec<String>,
     pub rows: u64,
     pub bytes: u64,
     pub created_ms: i64,
+    /// Set once the rows are put back. A second restore would insert a delete's
+    /// rows again, so it is refused.
+    #[serde(default)]
+    pub restored: bool,
 }
 
 /// The 32-byte key, read from the keychain or made and stored on first use.
 pub fn key(vault: &Cached) -> Result<[u8; 32], String> {
+    // Two backups taken at once must not each make a key and overwrite the other's.
+    static KEYS: Mutex<()> = Mutex::new(());
+    let _guard = KEYS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(text) = vault.read_secret(KEY_NAME)? {
         return decode(&text);
     }
@@ -56,7 +72,11 @@ pub fn key(vault: &Cached) -> Result<[u8; 32], String> {
         .fill(&mut key)
         .map_err(|_| "No random numbers".to_string())?;
     vault.write_secret(KEY_NAME, &encode(&key))?;
-    Ok(key)
+    // Another copy of the app may have stored its own key first: use what is kept.
+    match vault.read_secret(KEY_NAME)? {
+        Some(text) => decode(&text),
+        None => Err("The backup key can't be saved in the keychain".to_string()),
+    }
 }
 
 /// Where the backup files are: a folder beside the settings file.
@@ -81,12 +101,25 @@ pub fn new_id(created_ms: i64) -> Result<String, String> {
     Ok(format!("{created_ms:013}-{}", encode(&random)))
 }
 
+/// Whether `id` has the form [`new_id`] makes. Any other id names no backup
+/// file, so it is never joined to the backup folder.
+pub fn is_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 30
+        && bytes[13] == b'-'
+        && bytes[..13].iter().all(u8::is_ascii_digit)
+        && bytes[14..]
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+}
+
 fn encode(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn decode(text: &str) -> Result<[u8; 32], String> {
-    if text.len() != 64 {
+    // Checked first: slicing a multi-byte character below would panic.
+    if text.len() != 64 || !text.is_ascii() {
         return Err("The backup key in the keychain is damaged".to_string());
     }
     let mut key = [0u8; 32];
@@ -125,5 +158,28 @@ mod tests {
         let late = new_id(2_000).unwrap();
         assert!(early < late);
         assert_ne!(new_id(1_000).unwrap(), early);
+    }
+
+    #[test]
+    fn a_multi_byte_key_is_reported_not_panicked_on() {
+        let memory = MemoryVault::default();
+        memory.set(KEY_NAME, &"é".repeat(32)).unwrap();
+        let vault = Cached::new(Box::new(memory));
+        assert!(key(&vault).is_err());
+    }
+
+    #[test]
+    fn only_ids_made_by_new_id_are_accepted() {
+        let id = new_id(1_000).unwrap();
+        assert!(is_id(&id));
+        for bad in [
+            "",
+            "../../settings",
+            "0000000001000-0123456789abcdef/../x",
+            "0000000001000-0123456789ABCDEF",
+            "000000000100-0123456789abcdef",
+        ] {
+            assert!(!is_id(bad), "{bad}");
+        }
     }
 }

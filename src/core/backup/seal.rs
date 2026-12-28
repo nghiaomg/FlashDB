@@ -3,9 +3,11 @@
 //! Only one frame is held in memory at a time, so a backup of any size takes
 //! the same room.
 //!
-//! A frame is `length (u32 LE) | last (u8) | nonce (12) | sealed data`. The
-//! index of the frame and its `last` flag are authenticated, so a frame that
-//! is moved, dropped or cut short is refused when it is read.
+//! A file is `magic (8) | file id (16)`, then the frames. A frame is
+//! `length (u32 LE) | last (u8) | nonce (12) | sealed data`. The index of the
+//! frame, its `last` flag and the file id are authenticated, so a frame that
+//! is moved, dropped, cut short or taken from another file is refused when it
+//! is read, and bytes after the last frame are refused too.
 
 use flate2::Compression;
 use flate2::read::DeflateDecoder;
@@ -14,10 +16,12 @@ use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::io::{self, Read, Write};
 
-pub const MAGIC: &[u8; 8] = b"FLDBBK01";
+pub const MAGIC: &[u8; 8] = b"FLDBBK02";
 /// Plain bytes per frame.
 pub const FRAME: usize = 1 << 20;
 const NONCE: usize = 12;
+/// The random id that every file starts with.
+const ID: usize = 16;
 /// A frame larger than this is taken as a damaged file, not read.
 const LIMIT: usize = 64 << 20;
 
@@ -27,10 +31,11 @@ fn key_for(key: &[u8; 32]) -> Result<LessSafeKey, String> {
         .map_err(|_| "The backup key is not usable".to_string())
 }
 
-fn aad(index: u64, last: bool) -> [u8; 9] {
-    let mut out = [0u8; 9];
+fn aad(index: u64, last: bool, id: &[u8; ID]) -> [u8; 9 + ID] {
+    let mut out = [0u8; 9 + ID];
     out[..8].copy_from_slice(&index.to_le_bytes());
     out[8] = u8::from(last);
+    out[9..].copy_from_slice(id);
     out
 }
 
@@ -39,16 +44,24 @@ fn aad(index: u64, last: bool) -> [u8; 9] {
 pub struct Sealer<W: Write> {
     out: W,
     key: LessSafeKey,
+    id: [u8; ID],
     plain: Vec<u8>,
     index: u64,
 }
 
 impl<W: Write> Sealer<W> {
     pub fn new(mut out: W, key: &[u8; 32]) -> Result<Sealer<W>, String> {
+        // A random id per file: frames cannot be spliced in from another backup.
+        let mut id = [0u8; ID];
+        SystemRandom::new()
+            .fill(&mut id)
+            .map_err(|_| "No random numbers".to_string())?;
         out.write_all(MAGIC).map_err(|error| error.to_string())?;
+        out.write_all(&id).map_err(|error| error.to_string())?;
         Ok(Sealer {
             out,
             key: key_for(key)?,
+            id,
             plain: Vec::with_capacity(FRAME),
             index: 0,
         })
@@ -65,7 +78,7 @@ impl<W: Write> Sealer<W> {
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| io::Error::other("no random numbers"))?;
-        let header = aad(self.index, last);
+        let header = aad(self.index, last, &self.id);
         self.key
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
@@ -114,6 +127,7 @@ impl<W: Write> Write for Sealer<W> {
 pub struct Opener<R: Read> {
     input: R,
     key: LessSafeKey,
+    id: [u8; ID],
     index: u64,
     current: Vec<u8>,
     position: usize,
@@ -129,9 +143,14 @@ impl<R: Read> Opener<R> {
         if &magic != MAGIC {
             return Err("This file is not a FlashDB backup".to_string());
         }
+        let mut id = [0u8; ID];
+        input
+            .read_exact(&mut id)
+            .map_err(|_| "The backup file is empty or cut short".to_string())?;
         Ok(Opener {
             input,
             key: key_for(key)?,
+            id,
             index: 0,
             current: Vec::new(),
             position: 0,
@@ -155,7 +174,7 @@ impl<R: Read> Opener<R> {
         };
         let mut nonce = [0u8; NONCE];
         nonce.copy_from_slice(&body[1..1 + NONCE]);
-        let header = aad(self.index, last);
+        let header = aad(self.index, last, &self.id);
         let sealed = &mut body[1 + NONCE..];
         let opened = self
             .key
@@ -171,6 +190,13 @@ impl<R: Read> Opener<R> {
         self.position = 0;
         self.index += 1;
         self.done = last;
+        if last {
+            // Nothing may follow the last frame.
+            let mut probe = [0u8; 1];
+            if self.input.read(&mut probe)? != 0 {
+                return Err(io::Error::other("The backup is damaged"));
+            }
+        }
         Ok(())
     }
 }
@@ -202,6 +228,8 @@ mod tests {
     use std::io::{BufRead, BufReader};
 
     const KEY: [u8; 32] = [7; 32];
+    /// Where the frames start: the magic and the file id.
+    const HEADER: usize = MAGIC.len() + ID;
 
     fn seal(data: &[u8]) -> Vec<u8> {
         let mut sealer = Sealer::new(Vec::new(), &KEY).unwrap();
@@ -276,7 +304,7 @@ mod tests {
     /// The frames of a file, each with its length prefix.
     fn frames(file: &[u8]) -> Vec<&[u8]> {
         let mut out = Vec::new();
-        let mut at = MAGIC.len();
+        let mut at = HEADER;
         while at < file.len() {
             let length = u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
             out.push(&file[at..at + 4 + length]);
@@ -290,7 +318,7 @@ mod tests {
         let file = seal(&vec![3u8; FRAME * 2 + 10]);
         let parts = frames(&file);
         assert_eq!(parts.len(), 3);
-        let mut swapped = MAGIC.to_vec();
+        let mut swapped = file[..HEADER].to_vec();
         for part in [parts[1], parts[0], parts[2]] {
             swapped.extend_from_slice(part);
         }
@@ -301,11 +329,29 @@ mod tests {
     fn a_frame_dropped_from_the_middle_is_refused() {
         let file = seal(&vec![4u8; FRAME * 2 + 10]);
         let parts = frames(&file);
-        let mut dropped = MAGIC.to_vec();
+        let mut dropped = file[..HEADER].to_vec();
         for part in [parts[0], parts[2]] {
             dropped.extend_from_slice(part);
         }
         assert!(open(&dropped, &KEY).is_err());
+    }
+
+    #[test]
+    fn bytes_after_the_last_frame_are_refused() {
+        let mut file = seal(b"a\nb\n");
+        file.push(0);
+        assert!(open(&file, &KEY).is_err());
+    }
+
+    #[test]
+    fn frames_cannot_be_spliced_between_backups() {
+        let first = seal(&vec![5u8; FRAME + 10]);
+        let second = seal(&vec![5u8; FRAME + 10]);
+        let mut spliced = second[..HEADER].to_vec();
+        for part in frames(&first) {
+            spliced.extend_from_slice(part);
+        }
+        assert!(open(&spliced, &KEY).is_err());
     }
 
     #[test]

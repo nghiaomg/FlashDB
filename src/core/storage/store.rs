@@ -1,5 +1,6 @@
 use serde_json::{Map, Value};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -17,6 +18,19 @@ fn restrict_permissions(path: &Path) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn restrict_permissions(_path: &Path) -> std::io::Result<()> {
     Ok(())
+}
+
+/// Creates a new file that is private to the OS account on Unix from the start,
+/// and fails rather than reuse a file that is already there.
+fn create_private(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
 }
 
 /// Move a corrupt store aside instead of overwriting user data with defaults.
@@ -136,15 +150,28 @@ impl Store {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "flashdb.json".to_string());
-        let temp = parent.join(format!(".{}.{}.tmp", file_name, std::process::id()));
-        if let Err(error) = fs::write(&temp, text) {
+        // A name nobody else can guess, so a file planted there is not reused.
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp = parent.join(format!(
+            ".{}.{}.{}.tmp",
+            file_name,
+            std::process::id(),
+            stamp
+        ));
+        // Created private, so the text is never readable by others, then synced
+        // to disk before the rename makes it the store.
+        let mut file = create_private(&temp)
+            .map_err(|error| format!("failed to write store file: {error}"))?;
+        let written = file
+            .write_all(text.as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = written {
             let _ = fs::remove_file(&temp);
             return Err(format!("failed to write store file: {error}"));
-        }
-        // Set permissions before the rename so the target is never world-readable, even briefly.
-        if let Err(error) = restrict_permissions(&temp) {
-            let _ = fs::remove_file(&temp);
-            return Err(format!("failed to secure store file: {error}"));
         }
         if let Err(error) = fs::rename(&temp, &self.path) {
             let _ = fs::remove_file(&temp);
@@ -283,6 +310,16 @@ mod tests {
             "flashdb.json must not be world-readable"
         );
         assert_eq!(store.get("preferences.theme"), json!("dark"));
+        cleanup(&path);
+    }
+
+    #[test]
+    fn create_private_never_reuses_an_existing_file() {
+        let path = temp_path("reuse");
+        cleanup(&path);
+        fs::write(&path, "planted").unwrap();
+        assert!(create_private(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "planted");
         cleanup(&path);
     }
 

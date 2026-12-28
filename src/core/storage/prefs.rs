@@ -227,32 +227,108 @@ pub fn set_language(store: &Store, language: Language) {
 /// How many backups are kept; the oldest go, and their files with them.
 pub const BACKUP_LIMIT: usize = 200;
 
+/// The backup list as stored. An entry that cannot be read is kept as it is,
+/// so that saving the list never drops it.
+fn backup_values(store: &Store) -> Result<Vec<Value>, String> {
+    match store.get("preferences.backups") {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(values) => Ok(values),
+        _ => Err("The backup list in the settings file can't be read, so nothing can be backed up until it is fixed".to_string()),
+    }
+}
+
+fn read_backup(value: &Value) -> Option<backup::Entry> {
+    serde_json::from_value(value.clone()).ok()
+}
+
+/// Serialises every write to the backup list, which is read and written whole.
+fn backups_writing() -> std::sync::MutexGuard<'static, ()> {
+    static WRITING: Mutex<()> = Mutex::new(());
+    WRITING
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// The backups taken before writes, newest first. Their rows are in files.
+/// An entry that cannot be read is skipped.
 pub fn backups(store: &Store) -> Vec<backup::Entry> {
-    load_or_default(store, "preferences.backups")
+    let values = backup_values(store).unwrap_or_default();
+    let unreadable = values
+        .iter()
+        .filter(|value| read_backup(value).is_none())
+        .count();
+    if unreadable > 0 {
+        eprintln!("{unreadable} backup entries can't be read and are skipped");
+    }
+    values.iter().filter_map(read_backup).collect()
 }
 
 /// Records a backup and returns the older ones it pushed out, so that their
-/// files can go too.
-pub fn push_backup(store: &Store, entry: backup::Entry) -> Vec<backup::Entry> {
-    let mut all = backups(store);
-    all.insert(0, entry);
-    let dropped = all.split_off(all.len().min(BACKUP_LIMIT));
-    save(store, "preferences.backups", &all);
-    dropped
+/// files can go too. Nothing is recorded when this fails.
+pub fn push_backup(store: &Store, entry: backup::Entry) -> Result<Vec<backup::Entry>, String> {
+    let _guard = backups_writing();
+    let mut values = backup_values(store)?;
+    let new = serde_json::to_value(&entry).map_err(|error| error.to_string())?;
+    values.insert(0, new);
+    let readable: Vec<usize> = values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| read_backup(value).is_some())
+        .map(|(index, _)| index)
+        .collect();
+    let mut dropped = Vec::new();
+    for index in readable.into_iter().skip(BACKUP_LIMIT).rev() {
+        dropped.extend(read_backup(&values.remove(index)));
+    }
+    store.set("preferences.backups", Value::Array(values))?;
+    Ok(dropped)
 }
 
-pub fn remove_backup(store: &Store, id: &str) {
-    let mut all = backups(store);
-    all.retain(|entry| entry.id != id);
-    save(store, "preferences.backups", &all);
+pub fn remove_backup(store: &Store, id: &str) -> Result<(), String> {
+    let _guard = backups_writing();
+    let mut values = backup_values(store)?;
+    values.retain(|value| read_backup(value).is_none_or(|entry| entry.id != id));
+    store.set("preferences.backups", Value::Array(values))
+}
+
+/// Marks a backup as restored, so that it is not restored a second time. Fails
+/// when it already is. Undo it with [`release_restore`] if the restore fails.
+pub fn claim_restore(store: &Store, id: &str) -> Result<(), String> {
+    set_restored(store, id, true)
+}
+
+pub fn release_restore(store: &Store, id: &str) -> Result<(), String> {
+    set_restored(store, id, false)
+}
+
+fn set_restored(store: &Store, id: &str, restored: bool) -> Result<(), String> {
+    let _guard = backups_writing();
+    let mut values = backup_values(store)?;
+    let value = values
+        .iter_mut()
+        .find(|value| read_backup(value).is_some_and(|entry| entry.id == id))
+        .ok_or("That backup is gone")?;
+    if restored && read_backup(value).is_some_and(|entry| entry.restored) {
+        return Err("That backup has already been restored".to_string());
+    }
+    value["restored"] = Value::Bool(restored);
+    store.set("preferences.backups", Value::Array(values))
 }
 
 pub fn delete_history(store: &Store) -> Vec<DeleteHistoryEntry> {
     load_or_default(store, "preferences.deleteHistory")
 }
 
+/// Newest first. A deleted row that holds a password is not kept, as with the
+/// query history: its values are written to the settings file as they are.
 pub fn push_delete_history(store: &Store, entry: DeleteHistoryEntry) {
+    let names_password = entry
+        .row
+        .keys()
+        .any(|name| activity::holds_password(&format!("{name} = 'x'")));
+    if names_password || activity::holds_password(&entry.sql_used) {
+        return;
+    }
     let mut history = delete_history(store);
     history.insert(0, entry);
     save(

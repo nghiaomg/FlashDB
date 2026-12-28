@@ -865,6 +865,16 @@ impl AppView {
             _ => None,
         }
         .filter(|session| service::connection_of(session) != session.as_str());
+        // Closing the tab would end its session and roll back the open
+        // transaction, so the user commits or rolls back first.
+        if own
+            .as_ref()
+            .is_some_and(|session| self.transactions.contains(session))
+        {
+            self.set_status(i18n::t("messages.openTransaction"));
+            cx.notify();
+            return;
+        }
         if let Some(session) = own {
             self.transactions.remove(&session);
             run_backend(
@@ -1176,50 +1186,69 @@ impl AppView {
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
-            .overflow_x_hidden()
-            .children(self.tabs.iter().map(|tab| {
-                let id = tab.id;
-                let active = self.active_tab == Some(id);
-                let kind = match tab.body {
-                    TabBody::Query(_) => IconName::SquareTerminal,
-                    TabBody::Table(_) => IconName::Table2,
-                    TabBody::Diagnostics(_) => IconName::Activity,
-                    TabBody::Debugger(_) => IconName::Play,
-                    TabBody::ErDiagram(_) => IconName::Network,
-                };
-                h_flex()
-                    .id(("tab", id))
-                    .h_full()
-                    .px_3()
-                    .gap_2()
-                    .items_center()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
-                    .cursor_pointer()
-                    .map(|tab| {
-                        if active {
-                            tab.bg(cx.theme().background)
-                        } else {
-                            tab.text_color(muted)
-                        }
-                    })
-                    .child(ui::icon(kind))
-                    .child(div().whitespace_nowrap().child(tab.title.clone()))
-                    .child(
-                        Button::new(("close-tab", id))
-                            .ghost()
-                            .xsmall()
-                            .icon(ui::icon(IconName::X))
-                            .tooltip(i18n::t("tabs.closeTab"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(id, cx);
-                            })),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(id, cx)))
-            }))
+            // The tabs scroll sideways; the "+" stays in view beside them.
             .child(
-                div().px_1().child(
+                h_flex()
+                    .id("tab-strip")
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .overflow_x_scroll()
+                    .children(self.tabs.iter().map(|tab| {
+                        let id = tab.id;
+                        let active = self.active_tab == Some(id);
+                        let kind = match tab.body {
+                            TabBody::Query(_) => IconName::SquareTerminal,
+                            TabBody::Table(_) => IconName::Table2,
+                            TabBody::Diagnostics(_) => IconName::Activity,
+                            TabBody::Debugger(_) => IconName::Play,
+                            TabBody::ErDiagram(_) => IconName::Network,
+                        };
+                        h_flex()
+                            .id(("tab", id))
+                            .h_full()
+                            .max_w(px(220.))
+                            .flex_shrink_0()
+                            .px_3()
+                            .gap_2()
+                            .items_center()
+                            .border_r_1()
+                            .border_color(cx.theme().border)
+                            .cursor_pointer()
+                            .map(|tab| {
+                                if active {
+                                    tab.bg(cx.theme().background)
+                                } else {
+                                    tab.text_color(muted)
+                                }
+                            })
+                            .child(ui::icon(kind))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(tab.title.clone()),
+                            )
+                            .child(
+                                Button::new(("close-tab", id))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(ui::icon(IconName::X))
+                                    .tooltip(i18n::t("tabs.closeTab"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.close_tab(id, cx);
+                                    })),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| this.activate_tab(id, cx)))
+                    })),
+            )
+            .child(
+                div().px_1().flex_shrink_0().child(
                     Button::new("new-query")
                         .ghost()
                         .small()

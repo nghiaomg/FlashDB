@@ -88,14 +88,13 @@ impl AppView {
 
     pub(crate) fn render_start(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme();
-        let (muted, border, soft) = (theme.muted_foreground, theme.border, theme.secondary);
+        let (muted, soft) = (theme.muted_foreground, theme.secondary);
+        // One frame: the tinted box itself, without a border on top of it.
         let sample = h_flex()
             .gap_4()
             .p_4()
             .items_center()
             .rounded_xl()
-            .border_1()
-            .border_color(border)
             .bg(soft)
             .child(
                 v_flex()
@@ -167,7 +166,8 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(i18n::t("start.ownTitle")),
                     )
-                    .child(h_flex().gap_2().children(kinds))
+                    // Three to a row, so the cards keep their width as the window narrows.
+                    .child(div().grid().grid_cols(3).gap_2().children(kinds))
                     .child(
                         h_flex()
                             .gap_2()

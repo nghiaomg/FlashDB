@@ -4,7 +4,8 @@
 //! `cargo test --locked backup -- --ignored --test-threads=1`.
 
 use super::backup::{
-    COMPLEX, FLAG, NO_KEY, ONE_AT_A_TIME, UNSEEN, before_run, check, delete, restore,
+    COMPLEX, FLAG, KEY_CHANGE, NO_KEY, ONE_AT_A_TIME, UNSEEN, before_run, check, delete,
+    key_changed, restore,
 };
 use super::*;
 use crate::core::backup::{self, Entry, Kind};
@@ -27,12 +28,15 @@ fn entry(id: &str, kind: Kind) -> Entry {
         driver: Driver::Postgres,
         sql: "UPDATE t SET a = 1".into(),
         kind,
+        database: "shop".into(),
         schema: None,
         table: "t".into(),
         primary_key: vec!["id".into()],
+        changed: Vec::new(),
         rows: 1,
         bytes: 1,
         created_ms: 0,
+        restored: false,
     }
 }
 
@@ -123,7 +127,7 @@ async fn delete_removes_the_file_and_the_record() {
     std::fs::create_dir_all(&dir).unwrap();
     let id = backup::new_id(1_000).unwrap();
     std::fs::write(backup::file_of(&dir, &id), b"x").unwrap();
-    prefs::push_backup(&backend.store, entry(&id, Kind::Update));
+    prefs::push_backup(&backend.store, entry(&id, Kind::Update)).unwrap();
 
     assert_eq!(delete(&backend, &id)["ok"], true);
     assert!(!backup::file_of(&dir, &id).exists());
@@ -135,10 +139,9 @@ fn the_oldest_backups_are_pushed_out_past_the_limit() {
     let store = store_with_keychain("limit");
     let mut dropped = Vec::new();
     for n in 0..=prefs::BACKUP_LIMIT {
-        dropped.extend(prefs::push_backup(
-            &store,
-            entry(&format!("{n:013}-x"), Kind::Delete),
-        ));
+        dropped.extend(
+            prefs::push_backup(&store, entry(&format!("{n:013}-x"), Kind::Delete)).unwrap(),
+        );
     }
     assert_eq!(prefs::backups(&store).len(), prefs::BACKUP_LIMIT);
     assert_eq!(dropped.len(), 1);
@@ -310,4 +313,109 @@ async fn a_million_row_update_and_delete_are_backed_up_and_put_back() {
     for sql in ["DROP TABLE bk_big", "DROP TABLE bk_nokey"] {
         conn.run_control(sql).await.unwrap();
     }
+}
+
+#[test]
+fn a_script_or_statement_that_writes_unplanned_rows_is_refused() {
+    let pg = Driver::Postgres;
+    for sql in [
+        "WITH x AS (SELECT 1) DELETE FROM t; SELECT 1",
+        "SELECT 1; TRUNCATE t",
+        "DROP TABLE t",
+        "TRUNCATE t",
+    ] {
+        assert_eq!(check(pg, sql), Err(UNSEEN.to_string()), "{sql}");
+    }
+    assert!(
+        check(pg, "SELECT 1; CREATE TABLE u (id int)")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn an_update_of_a_key_column_is_refused_whatever_the_case() {
+    assert!(key_changed(&["id".into()], &["ID".into()]));
+    assert!(key_changed(
+        &["a".into(), "b".into()],
+        &["x".into(), "b".into()]
+    ));
+    assert!(!key_changed(&["id".into()], &["status".into()]));
+    assert!(KEY_CHANGE.contains("primary key"));
+}
+
+#[test]
+fn a_restore_is_claimed_once_and_released_on_failure() {
+    let store = store_with_keychain("claim");
+    prefs::push_backup(
+        &store,
+        entry("0000000001000-0123456789abcdef", Kind::Delete),
+    )
+    .unwrap();
+    let id = "0000000001000-0123456789abcdef";
+    assert!(prefs::claim_restore(&store, id).is_ok());
+    assert!(prefs::claim_restore(&store, id).is_err());
+    assert!(prefs::backups(&store)[0].restored);
+    prefs::release_restore(&store, id).unwrap();
+    assert!(prefs::claim_restore(&store, id).is_ok());
+}
+
+#[tokio::test]
+async fn an_id_that_is_not_ours_is_never_deleted() {
+    let backend = Backend::new(store_with_keychain("traversal"));
+    assert_eq!(delete(&backend, "../settings")["ok"], false);
+    assert_eq!(restore(&backend, "../settings").await["ok"], false);
+}
+
+#[test]
+fn a_damaged_backup_list_is_never_overwritten() {
+    let store = store_with_keychain("damaged");
+    store
+        .set("preferences.backups", serde_json::json!("oops"))
+        .unwrap();
+    assert!(
+        prefs::push_backup(
+            &store,
+            entry("0000000001000-0123456789abcdef", Kind::Delete)
+        )
+        .is_err()
+    );
+    assert_eq!(store.get("preferences.backups"), serde_json::json!("oops"));
+}
+
+#[test]
+fn an_unreadable_entry_survives_a_later_save() {
+    let store = store_with_keychain("unreadable");
+    store
+        .set("preferences.backups", serde_json::json!(["garbage"]))
+        .unwrap();
+    let id = "0000000001000-0123456789abcdef";
+    prefs::push_backup(&store, entry(id, Kind::Delete)).unwrap();
+    prefs::remove_backup(&store, id).unwrap();
+    assert_eq!(
+        store.get("preferences.backups"),
+        serde_json::json!(["garbage"])
+    );
+}
+
+#[test]
+fn a_deleted_row_with_a_password_is_not_kept() {
+    let store = store_with_keychain("history");
+    let row = serde_json::json!({"id": 1, "password": "hunter2"})
+        .as_object()
+        .unwrap()
+        .clone();
+    let deleted = crate::core::model::workspace::DeleteHistoryEntry {
+        id: "del-1".into(),
+        schema: "public".into(),
+        table: "users".into(),
+        row,
+        primary_keys: vec!["id".into()],
+        fields: Vec::new(),
+        deleted_at: 1,
+        connection_id: "c".into(),
+        sql_used: "DELETE FROM users WHERE id = 1".into(),
+    };
+    prefs::push_delete_history(&store, deleted);
+    assert!(prefs::delete_history(&store).is_empty());
 }

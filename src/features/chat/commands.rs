@@ -9,6 +9,7 @@ use crate::core::security::nosql::{Verdict, mongo_verdict, redis_verdict};
 use crate::core::security::read_only::is_read_only;
 use crate::core::security::secrets::{is_secret_name, reaches_credentials};
 use crate::core::sql::lexer::{Kind, tokenize as tokenize_sql};
+use crate::core::sql::query_guard::risks;
 
 /// What the model is told when a script is refused for what it reaches.
 pub const BLOCKED: &str = "Blocked by the app: this script could read accounts, passwords, server \
@@ -108,11 +109,13 @@ pub fn replies_unnamed_secrets(driver: Driver, script: &str) -> bool {
 
 /// Whether the chat's access lets a script run without the user. `Some(true)`
 /// means it runs with the right to write; `None` means it waits for the user.
+/// Even with full access, a script that drops, truncates, flushes or changes
+/// every row waits for the user to see it.
 pub fn unasked(access: AiAccess, driver: Driver, script: &str) -> Option<bool> {
     match access {
         AiAccess::Ask => None,
         AiAccess::Reads => only_reads(driver, script).then_some(false),
-        AiAccess::Full => Some(true),
+        AiAccess::Full => risks(driver, script).is_empty().then_some(true),
     }
 }
 
@@ -132,7 +135,28 @@ mod tests {
         );
         assert_eq!(unasked(AiAccess::Reads, Driver::Postgres, write), None);
         assert_eq!(unasked(AiAccess::Full, Driver::Postgres, read), Some(true));
-        assert_eq!(unasked(AiAccess::Full, Driver::Postgres, write), Some(true));
+        // Full access still waits for the user on a destructive script.
+        assert_eq!(unasked(AiAccess::Full, Driver::Postgres, write), None);
+        assert_eq!(
+            unasked(
+                AiAccess::Full,
+                Driver::Postgres,
+                "UPDATE orders SET paid = true WHERE id = 1"
+            ),
+            Some(true)
+        );
+        for script in [
+            "DROP TABLE orders",
+            "TRUNCATE orders",
+            "UPDATE orders SET paid = true",
+        ] {
+            assert_eq!(
+                unasked(AiAccess::Full, Driver::Postgres, script),
+                None,
+                "{script}"
+            );
+        }
+        assert_eq!(unasked(AiAccess::Full, Driver::Redis, "FLUSHALL"), None);
     }
 
     #[test]

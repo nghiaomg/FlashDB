@@ -53,6 +53,8 @@ pub struct HistoryPanel {
     pub confirming: Option<String>,
     /// The backup being put back now.
     pub restoring: Option<String>,
+    /// The query or backup whose delete waits for a yes.
+    pub confirming_delete: Option<(HistoryTab, String)>,
     /// Show only pinned or only failed queries.
     pub only: Option<Only>,
     _search_events: Subscription,
@@ -77,6 +79,7 @@ impl HistoryPanel {
             backups: Vec::new(),
             confirming: None,
             restoring: None,
+            confirming_delete: None,
             only: None,
             _search_events: search_events,
         }
@@ -151,13 +154,15 @@ impl HistoryPanel {
                 if items.is_empty() {
                     empty_line(i18n::t("query.noMatchingQueries"), muted)
                 } else {
+                    let deleting = self.confirming_delete.clone();
                     v_flex()
                         .gap_2()
-                        .children(
-                            items
-                                .into_iter()
-                                .map(|entry| query_row(id, entry, cx).into_any_element()),
-                        )
+                        .children(items.into_iter().map(|entry| {
+                            let asking = deleting.as_ref().is_some_and(|(tab, pending)| {
+                                *tab == HistoryTab::Queries && *pending == entry.id
+                            });
+                            query_row(id, entry, asking, cx).into_any_element()
+                        }))
                         .into_any_element()
                 }
             }
@@ -215,8 +220,6 @@ impl HistoryPanel {
                 if items.is_empty() {
                     empty_line(i18n::t("query.noBackups"), muted)
                 } else {
-                    let confirming = self.confirming.clone();
-                    let restoring = self.restoring.clone();
                     let today = chrono::Local::now().date_naive();
                     let days: Vec<_> = items.iter().map(|entry| day_of(entry.created_ms)).collect();
                     let mut rows: Vec<AnyElement> = Vec::new();
@@ -239,16 +242,7 @@ impl HistoryPanel {
                         }
                         let last = index + 1 == items.len() || days[index + 1] != days[index];
                         rows.push(
-                            backup_row(
-                                id,
-                                entry,
-                                index == 0,
-                                last,
-                                confirming.as_deref(),
-                                restoring.as_deref(),
-                                cx,
-                            )
-                            .into_any_element(),
+                            backup_row(id, entry, index == 0, last, self, cx).into_any_element(),
                         );
                     }
                     v_flex().children(rows).into_any_element()
@@ -341,10 +335,13 @@ fn empty_line(text: String, muted: Hsla) -> AnyElement {
         .into_any_element()
 }
 
-/// One past query: click loads it into the editor; copy and delete act on it alone.
-fn query_row(id: u64, entry: &QueryHistoryEntry, cx: &mut Context<AppView>) -> Stateful<Div> {
+/// One past query. The text is a button that loads it into the editor, so it
+/// takes the keyboard; pin, copy and delete act on it alone. A delete asks
+/// first, in a flat block of its own, as a restore does.
+fn query_row(id: u64, entry: &QueryHistoryEntry, asking: bool, cx: &mut Context<AppView>) -> Div {
     let copy_text = entry.sql.clone();
     let remove_id = entry.id.clone();
+    let confirm_id = entry.id.clone();
     let pin_id = entry.id.clone();
     let open_sql = entry.sql.clone();
     let preview: String = if entry.sql.chars().count() > PREVIEW_CHARS {
@@ -354,81 +351,128 @@ fn query_row(id: u64, entry: &QueryHistoryEntry, cx: &mut Context<AppView>) -> S
         entry.sql.clone()
     };
     let muted = cx.theme().muted_foreground;
-    v_flex()
-        .id(SharedString::from(format!("hq-{id}-{}", entry.id)))
-        .p_2()
-        .gap_1()
-        .border_1()
-        .rounded_md()
-        .border_color(cx.theme().border)
-        .cursor_pointer()
-        .child(div().text_xs().font_family(ui::MONO).child(preview))
+    let danger = cx.theme().danger;
+    let open = Button::new(SharedString::from(format!("hq-open-{id}-{}", entry.id)))
+        .ghost()
+        .w_full()
+        .h_auto()
+        .py_1()
+        .justify_start()
+        .tooltip(entry.sql.clone())
         .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format_relative_time(entry.ts))
-                        .children(entry.duration_ms.map(|ms| format!("{ms} ms")))
-                        .children(entry.failed.then(|| {
-                            div()
-                                .text_color(cx.theme().danger)
-                                .child(i18n::t("history.error"))
-                        })),
-                )
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(
-                            Button::new(SharedString::from(format!("hq-pin-{id}-{}", entry.id)))
-                                .ghost()
-                                .xsmall()
-                                .icon(ui::icon(IconName::Pin))
-                                .selected(entry.pinned)
-                                .tooltip(i18n::t("history.pin"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.pin_history_entry(id, pin_id.clone(), cx);
-                                })),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("hq-copy-{id}-{}", entry.id)))
-                                .ghost()
-                                .xsmall()
-                                .label("⧉")
-                                .tooltip(i18n::t("query.copyToClipboard"))
-                                .on_click(cx.listener(move |_, _, _, cx| {
-                                    cx.stop_propagation();
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        copy_text.clone(),
-                                    ));
-                                })),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("hq-del-{id}-{}", entry.id)))
-                                .ghost()
-                                .xsmall()
-                                .label("×")
-                                .tooltip(i18n::t("query.deleteFromHistory"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.remove_history_entry(
-                                        id,
-                                        HistoryTab::Queries,
-                                        remove_id.clone(),
-                                        cx,
-                                    );
-                                })),
-                        ),
-                ),
+            div()
+                .w_full()
+                .min_w_0()
+                .text_xs()
+                .font_family(ui::MONO)
+                .text_color(cx.theme().foreground)
+                .child(preview),
         )
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_history_sql(id, open_sql.clone(), window, cx);
-        }))
+        }));
+    let footer = if asking {
+        h_flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(danger)
+                    .child(i18n::t("history.confirmDelete")),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new(SharedString::from(format!("hq-no-{id}-{}", entry.id)))
+                            .ghost()
+                            .xsmall()
+                            .label(i18n::t("common.cancel"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cancel_delete(id, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("hq-yes-{id}-{}", entry.id)))
+                            .danger()
+                            .xsmall()
+                            .label(i18n::t("history.delete"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.remove_history_entry(
+                                    id,
+                                    HistoryTab::Queries,
+                                    confirm_id.clone(),
+                                    cx,
+                                );
+                            })),
+                    ),
+            )
+    } else {
+        h_flex()
+            .items_center()
+            .justify_between()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format_relative_time(entry.ts))
+                    .children(entry.duration_ms.map(|ms| format!("{ms} ms")))
+                    .children(
+                        entry
+                            .failed
+                            .then(|| div().text_color(danger).child(i18n::t("history.error"))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new(SharedString::from(format!("hq-pin-{id}-{}", entry.id)))
+                            .ghost()
+                            .xsmall()
+                            .icon(ui::icon(IconName::Pin))
+                            .selected(entry.pinned)
+                            .tooltip(i18n::t("history.pin"))
+                            .accessibility_label(i18n::t("history.pin"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pin_history_entry(id, pin_id.clone(), cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("hq-copy-{id}-{}", entry.id)))
+                            .ghost()
+                            .xsmall()
+                            .icon(ui::icon(IconName::Copy))
+                            .tooltip(i18n::t("query.copyToClipboard"))
+                            .accessibility_label(i18n::t("query.copyToClipboard"))
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("hq-del-{id}-{}", entry.id)))
+                            .ghost()
+                            .xsmall()
+                            .icon(ui::icon(IconName::Trash))
+                            .tooltip(i18n::t("query.deleteFromHistory"))
+                            .accessibility_label(i18n::t("query.deleteFromHistory"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ask_delete(id, HistoryTab::Queries, remove_id.clone(), cx);
+                            })),
+                    ),
+            )
+    };
+    v_flex()
+        .p_2()
+        .gap_1()
+        .rounded_md()
+        .bg(cx.theme().muted.opacity(0.5))
+        .child(open)
+        .child(footer)
 }
 
 /// One deleted row: shows its key, and offers a rollback INSERT and delete.
@@ -462,16 +506,19 @@ fn backup_row(
     entry: &backup::Entry,
     newest: bool,
     last: bool,
-    confirming: Option<&str>,
-    restoring: Option<&str>,
+    panel: &HistoryPanel,
     cx: &mut Context<AppView>,
 ) -> Div {
     let muted = cx.theme().muted_foreground;
     let line_color = muted.opacity(0.35);
     let background = cx.theme().background;
     let danger = cx.theme().danger;
-    let asking = confirming == Some(entry.id.as_str());
-    let busy = restoring == Some(entry.id.as_str());
+    let asking = panel.confirming.as_deref() == Some(entry.id.as_str());
+    let asking_delete = matches!(
+        &panel.confirming_delete,
+        Some((HistoryTab::Backups, pending)) if *pending == entry.id
+    );
+    let busy = panel.restoring.as_deref() == Some(entry.id.as_str());
     let (kind, kind_color) = match entry.kind {
         backup::Kind::Update => (i18n::t("backup.kindUpdate"), cx.theme().success),
         backup::Kind::Delete => (i18n::t("backup.kindDelete"), danger),
@@ -538,7 +585,43 @@ fn backup_row(
     let confirm_id = entry.id.clone();
     let restore_id = entry.id.clone();
     let delete_id = entry.id.clone();
-    let actions = if asking {
+    let confirm_delete_id = entry.id.clone();
+    let actions = if asking_delete {
+        v_flex()
+            .gap_1()
+            .pt_1()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(danger)
+                    .child(i18n::t("backup.confirmDelete")),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new(SharedString::from(format!("bk-dno-{tab_id}-{}", entry.id)))
+                            .ghost()
+                            .xsmall()
+                            .label(i18n::t("common.cancel"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cancel_delete(tab_id, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("bk-dyes-{tab_id}-{}", entry.id)))
+                            .danger()
+                            .xsmall()
+                            .label(i18n::t("backup.delete"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.delete_backup(tab_id, confirm_delete_id.clone(), cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    } else if asking {
         v_flex()
             .gap_1()
             .pt_1()
@@ -609,7 +692,7 @@ fn backup_row(
                     .label(i18n::t("backup.delete"))
                     .tooltip(i18n::t("backup.deleteTip"))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.delete_backup(tab_id, delete_id.clone(), cx);
+                        this.ask_delete(tab_id, HistoryTab::Backups, delete_id.clone(), cx);
                     })),
             )
             .into_any_element()
@@ -651,9 +734,8 @@ fn deletion_row(id: u64, entry: &DeleteHistoryEntry, cx: &mut Context<AppView>) 
     v_flex()
         .p_2()
         .gap_1()
-        .border_1()
         .rounded_md()
-        .border_color(cx.theme().border)
+        .bg(cx.theme().muted.opacity(0.5))
         .child(
             div()
                 .text_sm()
@@ -702,8 +784,9 @@ fn deletion_row(id: u64, entry: &DeleteHistoryEntry, cx: &mut Context<AppView>) 
                             Button::new(SharedString::from(format!("hd-del-{id}-{}", entry.id)))
                                 .ghost()
                                 .xsmall()
-                                .label("×")
+                                .icon(ui::icon(IconName::Trash))
                                 .tooltip(i18n::t("query.deleteHistoryEntry"))
+                                .accessibility_label(i18n::t("query.deleteHistoryEntry"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_history_entry(
                                         id,
@@ -744,9 +827,8 @@ fn rename_row(id: u64, entry: &RenameHistoryEntry, cx: &mut Context<AppView>) ->
     v_flex()
         .p_2()
         .gap_1()
-        .border_1()
         .rounded_md()
-        .border_color(cx.theme().border)
+        .bg(cx.theme().muted.opacity(0.5))
         .child(
             div()
                 .text_sm()
@@ -786,8 +868,9 @@ fn rename_row(id: u64, entry: &RenameHistoryEntry, cx: &mut Context<AppView>) ->
                             Button::new(SharedString::from(format!("hr-del-{id}-{}", entry.id)))
                                 .ghost()
                                 .xsmall()
-                                .label("×")
+                                .icon(ui::icon(IconName::Trash))
                                 .tooltip(i18n::t("query.deleteHistoryEntry"))
+                                .accessibility_label(i18n::t("query.deleteHistoryEntry"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_history_entry(
                                         id,
@@ -919,6 +1002,23 @@ impl AppView {
     pub fn ask_restore(&mut self, tab_id: u64, id: String, cx: &mut Context<Self>) {
         if let Some(panel) = self.history_mut(tab_id) {
             panel.confirming = Some(id);
+            panel.confirming_delete = None;
+        }
+        cx.notify();
+    }
+
+    /// Asks for a yes before a query or a backup is deleted.
+    pub fn ask_delete(&mut self, tab_id: u64, tab: HistoryTab, id: String, cx: &mut Context<Self>) {
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.confirming = None;
+            panel.confirming_delete = Some((tab, id));
+        }
+        cx.notify();
+    }
+
+    pub fn cancel_delete(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.confirming_delete = None;
         }
         cx.notify();
     }
@@ -964,8 +1064,11 @@ impl AppView {
         );
     }
 
-    /// Removes a backup and its file.
+    /// Removes a backup and its file. The panel asks first; see `ask_delete`.
     pub fn delete_backup(&mut self, tab_id: u64, id: String, cx: &mut Context<Self>) {
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.confirming_delete = None;
+        }
         let reply = service::backup::delete(&self.backend, &id);
         if reply["ok"] != true {
             self.set_status(reply["error"].as_str().unwrap_or_default().to_string());
@@ -977,6 +1080,7 @@ impl AppView {
     pub fn set_history_tab(&mut self, tab_id: u64, tab: HistoryTab, cx: &mut Context<Self>) {
         if let Some(panel) = self.history_mut(tab_id) {
             panel.tab = tab;
+            panel.confirming_delete = None;
         }
         cx.notify();
     }
@@ -1027,6 +1131,9 @@ impl AppView {
         id: String,
         cx: &mut Context<Self>,
     ) {
+        if let Some(panel) = self.history_mut(tab_id) {
+            panel.confirming_delete = None;
+        }
         let store = &self.backend.store;
         match tab {
             HistoryTab::Queries => prefs::delete_query_history(store, &id),

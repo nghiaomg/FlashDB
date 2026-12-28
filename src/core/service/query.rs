@@ -1,6 +1,6 @@
 //! Running statements: plain, scripted, read-only, tried out or in a transaction.
 
-use super::{Backend, active_connection, fail, ok_query, stored_config};
+use super::{Backend, active_connection, effective_config, fail, ok_query};
 use crate::core::engine::drivers::Conn;
 use crate::core::model::activity;
 use crate::core::model::driver::ConnectionConfig;
@@ -98,7 +98,7 @@ pub async fn query_dry_run(backend: &Backend, connection_id: &str, sql: &str) ->
     }
     // A session of its own: no other tab's statement lands in the transaction.
     if !conn.driver().is_file() {
-        let Some(config) = stored_config(backend, connection_id) else {
+        let Some(config) = effective_config(backend, connection_id).await else {
             return fail("Connection profile not found");
         };
         // It reads the statement the way the tab's session would.
@@ -147,7 +147,9 @@ pub(super) async fn open_read_only(config: &ConnectionConfig) -> Result<Conn, St
 /// Opens a read-only session for a stored profile and makes it the one the
 /// id names, for a process other than the app: nothing of it is saved.
 pub async fn attach_read_only(backend: &Backend, id: &str) -> Result<Arc<Conn>, String> {
-    let config = stored_config(backend, id).ok_or("Connection profile not found")?;
+    let config = effective_config(backend, id)
+        .await
+        .ok_or("Connection profile not found")?;
     let conn = Arc::new(Conn::open_for_reading(&config).await?);
     backend
         .conns
@@ -165,7 +167,7 @@ pub async fn query_read_only(backend: &Backend, connection_id: &str, sql: &str) 
     };
     // A DuckDB file opens once; the others get a session no other tab uses.
     if matches!(conn.driver(), Driver::Postgres | Driver::MySql) {
-        let Some(config) = stored_config(backend, connection_id) else {
+        let Some(config) = effective_config(backend, connection_id).await else {
             return fail("Connection profile not found");
         };
         conn = match open_read_only(&config).await {
@@ -214,7 +216,7 @@ pub async fn statement_error(backend: &Backend, connection_id: &str, sql: &str) 
     // A session of its own leaves what the user has open alone. A DuckDB file
     // opens once, so it is not asked while a transaction is open.
     if matches!(driver, Driver::Postgres | Driver::MySql) {
-        let config = stored_config(backend, connection_id)?;
+        let config = effective_config(backend, connection_id).await?;
         conn = Arc::new(Conn::open(&config).await.ok()?);
     } else if conn.in_transaction() {
         return None;
@@ -234,7 +236,7 @@ pub async fn statement_error(backend: &Backend, connection_id: &str, sql: &str) 
 /// [`query_read_only`] on a connection opened for this call and dropped after
 /// it, for profiles the app need not be connected to.
 pub async fn query_once_read_only(backend: &Backend, connection_id: &str, sql: &str) -> Value {
-    let Some(config) = stored_config(backend, connection_id) else {
+    let Some(config) = effective_config(backend, connection_id).await else {
         return fail("Connection profile not found");
     };
     let conn = match open_read_only(&config).await {

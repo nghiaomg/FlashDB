@@ -9,13 +9,59 @@ mod view;
 use protocol::{Incoming, Server};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::io::{BufRead as _, Write as _};
+use std::io::{BufRead, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::{AbortHandle, Id, JoinSet};
 use tools::Tools;
+
+/// The longest request line taken from stdin. A longer one is refused.
+const LARGEST_LINE: usize = 16 * 1024 * 1024;
+
+/// One line of stdin, or what stood in its place.
+#[derive(Debug)]
+enum Line {
+    Text(Vec<u8>),
+    /// Longer than the cap; the rest of it has been read and dropped.
+    TooLong,
+    End,
+}
+
+/// Reads one line, keeping at most `cap` bytes of it. A longer line is read to
+/// its end and dropped, so that its rest is not taken for a request.
+fn read_capped(input: &mut impl BufRead, cap: usize) -> std::io::Result<Line> {
+    let mut line = Vec::new();
+    let mut long = false;
+    loop {
+        let available = input.fill_buf()?;
+        if available.is_empty() {
+            return Ok(match (long, line.is_empty()) {
+                (true, _) => Line::TooLong,
+                (false, true) => Line::End,
+                (false, false) => Line::Text(line),
+            });
+        }
+        let (take, ends) = match available.iter().position(|byte| *byte == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (available.len(), false),
+        };
+        if long || line.len() + take > cap {
+            long = true;
+            line.clear();
+        } else {
+            line.extend_from_slice(&available[..take]);
+        }
+        input.consume(take);
+        if ends {
+            return Ok(match long {
+                true => Line::TooLong,
+                false => Line::Text(line),
+            });
+        }
+    }
+}
 
 /// Answers on stdout what arrives on stdin, until it closes.
 pub fn serve(settings: PathBuf) {
@@ -29,16 +75,26 @@ pub fn serve(settings: PathBuf) {
     let (sender, lines) = mpsc::channel(64);
     std::thread::spawn(move || {
         let mut input = std::io::stdin().lock();
-        let mut line = Vec::new();
-        while input
-            .read_until(b'\n', &mut line)
-            .is_ok_and(|read| read > 0)
-        {
-            let text = String::from_utf8_lossy(&line).trim().to_string();
-            if !text.is_empty() && sender.blocking_send(text).is_err() {
-                break;
+        loop {
+            match read_capped(&mut input, LARGEST_LINE) {
+                Ok(Line::Text(bytes)) => {
+                    let text = String::from_utf8_lossy(&bytes).trim().to_string();
+                    if !text.is_empty() && sender.blocking_send(text).is_err() {
+                        break;
+                    }
+                }
+                // -32600 is the JSON-RPC code for an invalid request.
+                Ok(Line::TooLong) => {
+                    let reply = protocol::error(
+                        Value::Null,
+                        -32600,
+                        "Request too large: the line is longer than 16 MiB",
+                    );
+                    let mut out = std::io::stdout().lock();
+                    let _ = writeln!(out, "{reply}").and_then(|()| out.flush());
+                }
+                Ok(Line::End) | Err(_) => break,
             }
-            line.clear();
         }
     });
     let send = |reply: Value| {
@@ -109,4 +165,34 @@ async fn run(
     // The pipe closed: what is running may still finish, briefly.
     let finish = async { while calls.join_next().await.is_some() {} };
     let _ = tokio::time::timeout(Duration::from_secs(5), finish).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_longer_than_the_cap_is_dropped_to_its_end() {
+        let mut input = std::io::Cursor::new(b"abcdefghijklmnop\nok\n".to_vec());
+        assert!(matches!(read_capped(&mut input, 8).unwrap(), Line::TooLong));
+        assert!(matches!(
+            read_capped(&mut input, 8).unwrap(),
+            Line::Text(text) if text == b"ok\n"
+        ));
+        assert!(matches!(read_capped(&mut input, 8).unwrap(), Line::End));
+    }
+
+    #[test]
+    fn a_line_within_the_cap_is_kept_whole() {
+        let mut input = std::io::Cursor::new(b"{\"a\":1}\nlast".to_vec());
+        assert!(matches!(
+            read_capped(&mut input, 64).unwrap(),
+            Line::Text(text) if text == b"{\"a\":1}\n"
+        ));
+        // A line without its newline at the end of the input is still a line.
+        assert!(matches!(
+            read_capped(&mut input, 64).unwrap(),
+            Line::Text(text) if text == b"last"
+        ));
+    }
 }

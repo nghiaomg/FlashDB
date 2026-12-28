@@ -21,6 +21,12 @@ pub(super) const NO_TRANSACTIONS: &str = "ClickHouse has no transactions: each s
 /// Above this, a JSON number would lose digits, so the server's text is kept.
 const SAFE_INTEGER: i64 = 9_007_199_254_740_992;
 
+/// The answer format of a query: its columns, then rows.
+const JSON_COMPACT: &str = "JSONCompact";
+/// The answer format of an export: one JSON line for the names, one for the
+/// types, then one line per row, so it can be read as it arrives.
+const EXPORT_FORMAT: &str = "JSONCompactEachRowWithNamesAndTypes";
+
 /// One connection to a ClickHouse server.
 pub struct ClickHouseSession {
     client: reqwest::Client,
@@ -112,19 +118,20 @@ impl ClickHouseSession {
         self.read_only.store(true, Ordering::Relaxed);
     }
 
-    /// Sends one statement and reads the server's answer, as text.
-    async fn post(
+    /// Sends one statement. The request stays in flight until its guard is
+    /// marked finished, so a read that is dropped stops the statement too.
+    async fn send(
         self: &Arc<Self>,
         statement: &str,
-        default_format: bool,
-    ) -> Result<Answer, String> {
+        format: Option<&str>,
+    ) -> Result<(Running, reqwest::Response), String> {
         let query_id = next_query_id();
         let mut url = self.endpoint.clone();
         {
             let mut pairs = url.query_pairs_mut();
             pairs.append_pair("query_id", &query_id);
-            if default_format {
-                pairs.append_pair("default_format", "JSONCompact");
+            if let Some(format) = format {
+                pairs.append_pair("default_format", format);
             }
             if !self.database.is_empty() {
                 pairs.append_pair("database", &self.database);
@@ -134,7 +141,7 @@ impl ClickHouseSession {
             }
         }
         // A request that is dropped before its answer stops the statement too.
-        let mut running = Running {
+        let running = Running {
             session: self.clone(),
             query_id,
             finished: false,
@@ -145,18 +152,18 @@ impl ClickHouseSession {
             .send()
             .await
             .map_err(driver_error)?;
+        Ok((running, response))
+    }
+
+    /// Sends one statement and reads the server's whole answer, as text.
+    async fn post(
+        self: &Arc<Self>,
+        statement: &str,
+        format: Option<&str>,
+    ) -> Result<Answer, String> {
+        let (mut running, response) = self.send(statement, format).await?;
+        let written_rows = summary_rows(&response);
         let status = response.status();
-        let written_rows = response
-            .headers()
-            .get("X-ClickHouse-Summary")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-            .and_then(|summary| {
-                summary["written_rows"]
-                    .as_str()
-                    .and_then(|text| text.parse::<u64>().ok())
-                    .or_else(|| summary["written_rows"].as_u64())
-            });
         let body = response.text().await.map_err(driver_error)?;
         running.finished = true;
         if !status.is_success() {
@@ -191,7 +198,7 @@ impl ClickHouseSession {
         statement: &str,
     ) -> Result<QueryOutput, String> {
         let command = crate::core::sql::split::leading_keyword(statement).unwrap_or_default();
-        let answer = self.post(statement, true).await?;
+        let answer = self.post(statement, Some(JSON_COMPACT)).await?;
         let (fields, rows) = match parse_rows(&answer.body) {
             Some(parsed) => parsed,
             None => text_rows(&answer.body),
@@ -208,7 +215,7 @@ impl ClickHouseSession {
     /// format, such as `SHOW CREATE TABLE ... FORMAT TSVRaw`.
     pub(super) async fn raw_text(self: &Arc<Self>, statement: &str) -> Result<String, String> {
         Ok(self
-            .post(statement, false)
+            .post(statement, None)
             .await?
             .body
             .trim_end()
@@ -253,24 +260,220 @@ pub(super) async fn run_clickhouse_script(
     Ok(outputs)
 }
 
-/// Writes every row of a statement's result to the export.
+/// Writes every row of a statement's result to the export as the answer
+/// arrives, so cancelling it leaves the rows read so far.
 pub(super) async fn export_clickhouse(
     session: &Arc<ClickHouseSession>,
     statement: &str,
     writer: &mut RowWriter,
 ) -> Result<(), String> {
-    let output = session.run_statement(statement).await?;
-    writer.columns(
-        output
-            .fields
-            .iter()
-            .map(|field| field.name.clone())
-            .collect(),
-    )?;
-    for row in &output.rows {
-        writer.row(row)?;
+    let (mut running, mut response) = session.send(statement, Some(EXPORT_FORMAT)).await?;
+    if !response.status().is_success() {
+        let body = response.text().await.map_err(driver_error)?;
+        running.finished = true;
+        return Err(refusal_text(&body));
+    }
+    let mut reader = AnswerReader::default();
+    while let Some(chunk) = response.chunk().await.map_err(driver_error)? {
+        reader.push(&chunk)?;
+        write_pieces(writer, reader.take_pieces())?;
+    }
+    write_pieces(writer, reader.finish()?)?;
+    running.finished = true;
+    Ok(())
+}
+
+/// What an export writes, in order.
+#[derive(Debug, PartialEq)]
+enum Piece {
+    Columns(Vec<String>),
+    Row(Map<String, Value>),
+}
+
+fn write_pieces(writer: &mut RowWriter, pieces: Vec<Piece>) -> Result<(), String> {
+    for piece in pieces {
+        match piece {
+            Piece::Columns(columns) => writer.columns(columns)?,
+            Piece::Row(row) => writer.row(&row)?,
+        }
     }
     Ok(())
+}
+
+/// Reads an answer a chunk at a time, line by line.
+#[derive(Default)]
+struct AnswerReader {
+    lines: Lines,
+    /// The bytes of a line whose end has not arrived yet.
+    partial: Vec<u8>,
+    /// What the lines read so far give the export, not yet taken.
+    pieces: Vec<Piece>,
+}
+
+impl AnswerReader {
+    fn push(&mut self, chunk: &[u8]) -> Result<(), String> {
+        self.partial.extend_from_slice(chunk);
+        while let Some(end) = self.partial.iter().position(|&byte| byte == b'\n') {
+            let line: Vec<u8> = self.partial.drain(..=end).collect();
+            let text = String::from_utf8_lossy(&line[..end]);
+            self.lines.feed(&text, &mut self.pieces)?;
+        }
+        Ok(())
+    }
+
+    fn take_pieces(&mut self) -> Vec<Piece> {
+        std::mem::take(&mut self.pieces)
+    }
+
+    /// The end of the answer: its last line, if it has no newline.
+    fn finish(mut self) -> Result<Vec<Piece>, String> {
+        if !self.partial.is_empty() {
+            let text = String::from_utf8_lossy(&self.partial);
+            self.lines.feed(&text, &mut self.pieces)?;
+        }
+        std::mem::take(&mut self.lines).finish(&mut self.pieces);
+        Ok(self.pieces)
+    }
+}
+
+/// The lines of an answer as they come, by what they say. A
+/// `JSONCompactEachRowWithNamesAndTypes` answer starts with the names and the
+/// types of its columns, then has a line per row; any other answer is text,
+/// one row per line, as `text_rows` reads it.
+#[derive(Default)]
+enum Lines {
+    /// No line yet.
+    #[default]
+    Start,
+    /// The first line, waiting for the second to tell which answer this is.
+    Header(String),
+    /// A JSON answer, with its columns.
+    Json(Vec<(String, String)>),
+    Text(TextLines),
+}
+
+impl Lines {
+    fn feed(&mut self, line: &str, out: &mut Vec<Piece>) -> Result<(), String> {
+        *self = match std::mem::take(self) {
+            Lines::Start => Lines::Header(line.to_string()),
+            Lines::Header(names) => match json_columns(&names, line) {
+                Some(columns) => {
+                    out.push(Piece::Columns(
+                        columns.iter().map(|(name, _)| name.clone()).collect(),
+                    ));
+                    Lines::Json(columns)
+                }
+                None => {
+                    let mut text = TextLines::default();
+                    text.feed(&names, out);
+                    text.feed(line, out);
+                    Lines::Text(text)
+                }
+            },
+            Lines::Json(columns) => {
+                if !line.is_empty() {
+                    out.push(Piece::Row(json_row(&columns, line)?));
+                }
+                Lines::Json(columns)
+            }
+            Lines::Text(mut text) => {
+                text.feed(line, out);
+                Lines::Text(text)
+            }
+        };
+        Ok(())
+    }
+
+    fn finish(self, out: &mut Vec<Piece>) {
+        match self {
+            Lines::Start => out.push(Piece::Columns(Vec::new())),
+            Lines::Header(line) => {
+                let mut text = TextLines::default();
+                text.feed(&line, out);
+                text.finish(out);
+            }
+            Lines::Json(_) => {}
+            Lines::Text(text) => text.finish(out),
+        }
+    }
+}
+
+/// A text answer. Blank lines are held back until a line with text follows
+/// them, so trailing blank lines are dropped as `text_rows` drops them.
+#[derive(Default)]
+struct TextLines {
+    blank: usize,
+    named: bool,
+}
+
+impl TextLines {
+    fn feed(&mut self, line: &str, out: &mut Vec<Piece>) {
+        if line.is_empty() {
+            self.blank += 1;
+            return;
+        }
+        if !self.named {
+            self.named = true;
+            out.push(Piece::Columns(vec!["result".to_string()]));
+        }
+        for _ in 0..self.blank {
+            out.push(Piece::Row(text_row("")));
+        }
+        self.blank = 0;
+        out.push(Piece::Row(text_row(line)));
+    }
+
+    fn finish(self, out: &mut Vec<Piece>) {
+        if !self.named {
+            out.push(Piece::Columns(Vec::new()));
+        }
+    }
+}
+
+fn text_row(line: &str) -> Map<String, Value> {
+    let mut row = Map::new();
+    row.insert("result".to_string(), Value::String(line.to_string()));
+    row
+}
+
+/// The columns of a `JSONCompactEachRowWithNamesAndTypes` answer, from its
+/// first two lines. `None` when they are not the names and the types.
+fn json_columns(names: &str, types: &str) -> Option<Vec<(String, String)>> {
+    let names: Vec<String> = serde_json::from_str(names).ok()?;
+    let types: Vec<String> = serde_json::from_str(types).ok()?;
+    if names.len() != types.len() {
+        return None;
+    }
+    Some(names.into_iter().zip(types).collect())
+}
+
+/// One row of a JSON answer, cells read as `parse_rows` reads them.
+fn json_row(columns: &[(String, String)], line: &str) -> Result<Map<String, Value>, String> {
+    let cells: Vec<Value> =
+        serde_json::from_str(line).map_err(|_| "The answer could not be read".to_string())?;
+    Ok(columns
+        .iter()
+        .enumerate()
+        .map(|(index, (name, ty))| {
+            let cell = cells.get(index).cloned().unwrap_or(Value::Null);
+            (name.clone(), cell_value(cell, ty))
+        })
+        .collect())
+}
+
+/// How many rows the server says a statement wrote, from its summary header.
+fn summary_rows(response: &reqwest::Response) -> Option<u64> {
+    response
+        .headers()
+        .get("X-ClickHouse-Summary")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|summary| {
+            summary["written_rows"]
+                .as_str()
+                .and_then(|text| text.parse::<u64>().ok())
+                .or_else(|| summary["written_rows"].as_u64())
+        })
 }
 
 /// The rows of a `JSONCompact` answer: its column names and types, then the
@@ -437,6 +640,69 @@ mod tests {
     #[test]
     fn each_query_gets_an_id_of_its_own() {
         assert_ne!(next_query_id(), next_query_id());
+    }
+
+    /// The pieces of an answer, read `size` bytes at a time.
+    fn pieces_in_chunks(body: &str, size: usize) -> Vec<Piece> {
+        let mut reader = AnswerReader::default();
+        let mut pieces = Vec::new();
+        for chunk in body.as_bytes().chunks(size) {
+            reader.push(chunk).unwrap();
+            pieces.extend(reader.take_pieces());
+        }
+        pieces.extend(reader.finish().unwrap());
+        pieces
+    }
+
+    fn row(value: Value) -> Piece {
+        Piece::Row(value.as_object().unwrap().clone())
+    }
+
+    #[test]
+    fn an_export_answer_gives_the_same_pieces_in_any_chunks() {
+        let body = "[\"id\",\"name\"]\n[\"UInt32\",\"String\"]\n[1,\"é\"]\n[2,null]\n";
+        let whole = pieces_in_chunks(body, body.len());
+        assert_eq!(
+            whole,
+            vec![
+                Piece::Columns(vec!["id".to_string(), "name".to_string()]),
+                row(json!({"id": 1, "name": "é"})),
+                row(json!({"id": 2, "name": null})),
+            ]
+        );
+        for size in 1..body.len() {
+            assert_eq!(
+                pieces_in_chunks(body, size),
+                whole,
+                "chunks of {size} bytes"
+            );
+        }
+    }
+
+    #[test]
+    fn an_export_answer_with_no_rows_still_gives_its_columns() {
+        let pieces = pieces_in_chunks("[\"a\"]\n[\"UInt8\"]\n", 3);
+        assert_eq!(pieces, vec![Piece::Columns(vec!["a".to_string()])]);
+    }
+
+    #[test]
+    fn a_text_answer_gives_the_rows_text_rows_gives() {
+        for body in ["1\n\n2\n\n", "\n", "", "a\n", "x", "[\"a\"]\nx\n"] {
+            let (fields, rows) = text_rows(body);
+            let expected = match fields.is_empty() {
+                true => vec![Piece::Columns(Vec::new())],
+                false => std::iter::once(Piece::Columns(vec!["result".to_string()]))
+                    .chain(rows.into_iter().map(Piece::Row))
+                    .collect(),
+            };
+            assert_eq!(pieces_in_chunks(body, 1), expected, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_that_is_not_json_fails_the_export() {
+        let mut reader = AnswerReader::default();
+        assert!(reader.push(b"[\"a\"]\n[\"UInt8\"]\n[1\n").is_err());
     }
 
     /// Needs a ClickHouse server on `FLASHDB_TEST_CH` (`host:port`), with the

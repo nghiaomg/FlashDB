@@ -73,8 +73,8 @@ impl ConnectionFix {
     }
 }
 
-/// The error with the secrets of `config` and the chat key taken out, and the
-/// server address replaced by a word.
+/// The error with the secrets of `config`, its account names and the chat key
+/// taken out, and the server address replaced by a word.
 fn sanitize(config: &ConnectionConfig, api_key: &str, text: &str) -> String {
     let secrets = Secrets::collect([config], api_key);
     let host = config.host.trim();
@@ -83,7 +83,8 @@ fn sanitize(config: &ConnectionConfig, api_key: &str, text: &str) -> String {
     } else {
         text.replace(host, "<server>")
     };
-    secrets.redact(&text)
+    // The error comes from the server, which may name the account that failed.
+    secrets.redact_database_text(&text)
 }
 
 /// The instructions and the one message sent about a failed connection.
@@ -338,9 +339,15 @@ mod tests {
             password: "s3cret-pass".into(),
             ..ConnectionConfig::default()
         };
-        let error = "db.internal.example:8123: password s3cret-pass rejected\nSign in failed";
+        let error = "db.internal.example:8123: password s3cret-pass rejected\nSign in failed \
+                     for reporting";
         let sent = sanitize(&config, "sk-test-key", error);
-        for secret in ["db.internal.example", "s3cret-pass", "sk-test-key"] {
+        for secret in [
+            "db.internal.example",
+            "s3cret-pass",
+            "sk-test-key",
+            "reporting",
+        ] {
             assert!(!sent.contains(secret), "{secret}: {sent}");
         }
         assert!(sent.contains("<server>"), "{sent}");

@@ -100,6 +100,8 @@ pub struct ConnectionForm {
     ssh_agent: bool,
     testing: bool,
     message: Option<(bool, SharedString)>,
+    /// The first click on "forget the saved key" was made; the next one forgets it.
+    forget_armed: bool,
     /// A profile not saved yet: it is tried before it is kept.
     is_new: bool,
     /// The last try to connect a new profile failed.
@@ -212,6 +214,7 @@ impl ConnectionForm {
             ssh_agent: config.ssh_auth_method == "agent",
             testing: false,
             message: None,
+            forget_armed: false,
             is_new,
             failed: false,
             advanced,
@@ -502,18 +505,33 @@ impl ConnectionForm {
                             &[("key", fingerprint)],
                         )),
                 )
-                .child(
-                    Button::new("ssh-forget-key")
-                        .ghost()
-                        .small()
-                        .label(i18n::t("connectionDialog.sshForgetKey"))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            if let Err(error) = KnownHosts::standard().forget(&host, port) {
-                                eprintln!("{error}");
-                            }
+                .child({
+                    // Forgetting a key makes the next connection trust the server's new key,
+                    // so the first click only asks for the second.
+                    let button = Button::new("ssh-forget-key").small();
+                    let button = if self.forget_armed {
+                        button
+                            .danger()
+                            .label(i18n::t("connectionDialog.sshForgetConfirm"))
+                    } else {
+                        button
+                            .ghost()
+                            .label(i18n::t("connectionDialog.sshForgetKey"))
+                    };
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.forget_armed {
+                            this.forget_armed = true;
                             cx.notify();
-                        })),
-                ),
+                            return;
+                        }
+                        this.forget_armed = false;
+                        this.message = match KnownHosts::standard().forget(&host, port) {
+                            Ok(()) => None,
+                            Err(error) => Some((false, error.to_string().into())),
+                        };
+                        cx.notify();
+                    }))
+                }),
         )
     }
 

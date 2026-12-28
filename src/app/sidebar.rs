@@ -15,7 +15,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -251,7 +253,9 @@ impl AppView {
                 .item(ui::menu_item(
                     &app,
                     i18n::t("settings.delete"),
-                    move |this, _, cx| this.delete_profile(&delete, cx),
+                    move |this, window, cx| {
+                        this.confirm_delete_profile(delete.clone(), window, cx);
+                    },
                 ))
             });
 
@@ -269,6 +273,8 @@ impl AppView {
 
         h_flex()
             .id(SharedString::from(format!("connection-{id}")))
+            // A tab stop: Enter or Space opens it, as a click does.
+            .tab_index(0)
             .pl_1()
             .pr_1()
             .py_1()
@@ -342,6 +348,44 @@ impl AppView {
             }))
     }
 
+    /// Asks before a saved connection is deleted: the saved details are gone
+    /// for good, so the menu item only opens this dialog.
+    fn confirm_delete_profile(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.profile(&id).map(|profile| profile.config.name.clone()) else {
+            return;
+        };
+        let app = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (app, id) = (app.clone(), id.clone());
+            let footer = h_flex()
+                .gap_2()
+                .justify_end()
+                .child(
+                    Button::new("delete-profile-cancel")
+                        .outline()
+                        .label(i18n::t("common.cancel"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("delete-profile-confirm")
+                        .danger()
+                        .label(i18n::t("settings.delete"))
+                        .on_click(move |_, window, cx| {
+                            let _ = app.update(cx, |this, cx| this.delete_profile(&id, cx));
+                            window.close_dialog(cx);
+                        }),
+                );
+            dialog
+                .title(i18n::tv(
+                    "connectionList.deleteTitle",
+                    &[("name", name.clone())],
+                ))
+                .width(px(420.))
+                .child(i18n::t("connectionList.deleteBody"))
+                .footer(footer)
+        });
+    }
+
     /// A small heading between the groups of an expanded schema or table.
     fn render_section(&self, label: String, cx: &mut Context<Self>) -> AnyElement {
         div()
@@ -366,7 +410,6 @@ impl AppView {
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let name = table.name.clone();
-        let group = SharedString::from(format!("row-{schema}.{name}"));
         let shown = self.tabs.iter().any(|tab| {
             Some(tab.id) == self.active_tab
                 && matches!(&tab.body, TabBody::Table(view)
@@ -387,7 +430,8 @@ impl AppView {
         };
         let row = h_flex()
             .id(SharedString::from(format!("table-{schema}.{name}")))
-            .group(group.clone())
+            // A tab stop: Enter or Space opens the table, as a click does.
+            .tab_index(0)
             .pr_1()
             .h(px(26.))
             .gap_1()
@@ -419,28 +463,24 @@ impl AppView {
                     .text_ellipsis()
                     .child(name.clone()),
             )
+            // Always shown, so the rename can be found and reached by keyboard.
             .when(can_rename, |row| {
                 row.child(
-                    div()
-                        .invisible()
-                        .group_hover(group.clone(), |s| s.visible())
-                        .child(
-                            Button::new(SharedString::from(format!("rename-{schema}.{name}")))
-                                .ghost()
-                                .xsmall()
-                                .icon(ui::icon(IconName::Pencil))
-                                .tooltip(i18n::t("explorer.renameTable"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    // The rename must not also open the table.
-                                    cx.stop_propagation();
-                                    this.open_rename_table_dialog(
-                                        rename_schema.clone(),
-                                        rename_table.clone(),
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        ),
+                    Button::new(SharedString::from(format!("rename-{schema}.{name}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(ui::icon(IconName::Pencil))
+                        .tooltip(i18n::t("explorer.renameTable"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // The rename must not also open the table.
+                            cx.stop_propagation();
+                            this.open_rename_table_dialog(
+                                rename_schema.clone(),
+                                rename_table.clone(),
+                                window,
+                                cx,
+                            );
+                        })),
                 )
             })
             .on_click(cx.listener(move |this, _, window, cx| {

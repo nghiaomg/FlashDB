@@ -88,21 +88,37 @@ impl Cached {
     }
 
     /// Moves a secret about to be written into the keychain. `stored` is what
-    /// the file holds now.
-    pub fn conceal(&self, key: &str, value: &mut String, stored: &str) {
+    /// the file holds now. When the keychain refuses, the secret stays in the
+    /// file, and the returned text says so for the user to be shown.
+    pub fn conceal(&self, key: &str, value: &mut String, stored: &str) -> Option<String> {
         if value == MARK {
-            return;
+            return None;
         }
         if value.is_empty() {
             if stored == MARK {
                 self.forget(key);
             }
-            return;
+            return None;
         }
         let unchanged = stored == MARK && self.seen().get(key) == Some(value);
-        if unchanged || self.vault.set(key, value).is_ok() {
-            self.seen().insert(key.to_string(), value.clone());
-            *value = MARK.to_string();
+        let kept = match unchanged {
+            true => Ok(()),
+            false => self.vault.set(key, value),
+        };
+        match kept {
+            Ok(()) => {
+                self.seen().insert(key.to_string(), value.clone());
+                *value = MARK.to_string();
+                None
+            }
+            Err(error) => {
+                let warning = format!(
+                    "The system keychain did not keep a secret ({error}), so it is saved \
+                     in the settings file in plain text."
+                );
+                eprintln!("flashdb: {warning}");
+                Some(warning)
+            }
         }
     }
 
@@ -162,6 +178,23 @@ pub mod tests {
             self.entries.lock().unwrap().remove(key);
             Ok(())
         }
+    }
+
+    /// A secret the keychain refuses stays in plain text, and the caller is
+    /// told so rather than left to assume it was moved.
+    #[test]
+    fn a_refused_secret_is_reported_and_kept_in_the_file() {
+        let vault = MemoryVault::default();
+        let cached = Cached::new(Box::new(vault.clone()));
+        let mut value = "hunter2".to_string();
+        vault.broken.store(true, Ordering::Relaxed);
+        let warning = cached.conceal("llm", &mut value, "");
+        assert_eq!(value, "hunter2");
+        assert!(warning.is_some_and(|text| text.contains("plain text")));
+        vault.broken.store(false, Ordering::Relaxed);
+        let mut value = "hunter2".to_string();
+        assert!(cached.conceal("llm", &mut value, "").is_none());
+        assert_eq!(value, MARK);
     }
 
     /// Writes to and reads from the machine's own keychain.

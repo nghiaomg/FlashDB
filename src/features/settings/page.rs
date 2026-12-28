@@ -6,6 +6,7 @@ use crate::core::llm::llm_client;
 use crate::core::llm::{Config, Message, Provider};
 use crate::core::model::ai_access::AiAccess;
 use crate::core::model::theme as palettes;
+use crate::core::sql::dialect::driver_label;
 use crate::core::storage::prefs;
 use crate::features::update::view::Stage;
 use crate::i18n::{self, Language};
@@ -57,6 +58,9 @@ enum Status {
     Works,
     Failed(String),
 }
+
+/// How long a removal waits for its second click.
+const ARMED_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Something that cannot be undone and waits for a second click.
 #[derive(Clone, PartialEq)]
@@ -311,8 +315,21 @@ impl AppView {
             return;
         };
         if page.confirm.as_ref() != Some(&removal) {
-            page.confirm = Some(removal);
+            page.confirm = Some(removal.clone());
             cx.notify();
+            // An armed removal does not stay armed: it is dropped after a while.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(ARMED_FOR).await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(page) = &mut this.settings
+                        && page.confirm.as_ref() == Some(&removal)
+                    {
+                        page.confirm = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
             return;
         }
         page.confirm = None;
@@ -335,12 +352,17 @@ impl AppView {
             .settings
             .as_ref()
             .is_some_and(|page| page.confirm.as_ref() == Some(&removal));
+        // Each removal says what the second click does.
+        let armed_label = match removal {
+            Removal::Connection(_) => "settings.confirm",
+            Removal::Chats | Removal::Queries => "settings.confirmClear",
+        };
         Button::new(id)
             .small()
             .icon(ui::icon(IconName::Trash))
             .map(|button| {
                 if armed {
-                    button.danger().label(i18n::t("settings.confirm"))
+                    button.danger().label(i18n::t(armed_label))
                 } else {
                     button.ghost().label(i18n::t(label))
                 }
@@ -459,11 +481,16 @@ impl AppView {
                 .gap_1()
                 .items_center()
                 .child(
-                    div()
-                        .id(SharedString::from(format!("theme-{id}")))
-                        .cursor_pointer()
+                    // A button, so the keyboard picks a theme too.
+                    Button::new(SharedString::from(format!("theme-{id}")))
+                        .ghost()
+                        .h_auto()
+                        .px_0()
+                        .py_0()
                         .rounded_lg()
                         .child(ui::theme::preview(id, selected))
+                        .tooltip(name.clone())
+                        .accessibility_label(name.clone())
                         .on_click(cx.listener(move |this, _, _, cx| this.set_theme(id, cx))),
                 )
                 .child(
@@ -551,6 +578,8 @@ impl AppView {
                     .ghost()
                     .small()
                     .icon(ui::icon(IconName::ChevronRight))
+                    .tooltip(i18n::t("settings.openSection"))
+                    .accessibility_label(i18n::t("settings.openSection"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_settings(section, window, cx);
                     })),
@@ -680,7 +709,7 @@ impl AppView {
             let config = &profile.config;
             let id = config.id.clone();
             let connected = self.connected.contains(&id);
-            let mut details = format!("{:?} · {}", config.driver, profile.env_name());
+            let mut details = format!("{} · {}", driver_label(config.driver), profile.env_name());
             if !config.host.is_empty() {
                 details.push_str(&format!(" · {}", config.host));
             }

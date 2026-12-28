@@ -10,7 +10,7 @@ use crate::ui;
 use crate::ui::logo::driver_logo;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 /// How many tables and queries the page lists.
@@ -161,7 +161,7 @@ impl AppView {
         let grid = div().grid().grid_cols(3).gap_3();
         Some(grid.children(tools.into_iter().map(|tool| {
             let (id, label, icon) = tool.face();
-            tile(id, cx)
+            tile(id)
                 .min_w_0()
                 .child(badge(icon, cx))
                 .child(div().min_w_0().child(i18n::t(label)))
@@ -185,14 +185,15 @@ impl AppView {
             .get(connection_id)
             .map(|cache| cache.borrow().locations.clone())
             .unwrap_or_default();
-        let title = format!("{} ({})", i18n::t("classic.tables"), locations.len());
+        let total = locations.len();
+        let title = format!("{} ({total})", i18n::t("classic.tables"));
         let mut panel = panel(title, IconName::Table2, cx);
         if locations.is_empty() {
             panel = panel.child(empty_line(i18n::t("classic.noTables"), cx));
         }
-        panel.children(locations.into_iter().take(LISTED).enumerate().map(
+        let panel = panel.children(locations.into_iter().take(LISTED).enumerate().map(
             |(index, (schema, table))| {
-                line(("home-table", index), cx)
+                line(("home-table", index))
                     .child(
                         div()
                             .text_color(cx.theme().muted_foreground)
@@ -203,7 +204,19 @@ impl AppView {
                         this.open_table(schema.clone(), table.clone(), window, cx)
                     }))
             },
-        ))
+        ));
+        // Only the first tables are listed here; the palette searches them all.
+        if total > LISTED {
+            panel.child(
+                Button::new("home-show-all-tables")
+                    .ghost()
+                    .small()
+                    .label(i18n::tv("classic.showAll", &[("count", total.to_string())]))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+            )
+        } else {
+            panel
+        }
     }
 
     fn render_recent_queries(&self, connection_id: &str, cx: &mut Context<Self>) -> Div {
@@ -227,7 +240,8 @@ impl AppView {
                 .collect::<Vec<_>>()
                 .join(" ");
             let id = id.clone();
-            line(("home-query", index), cx)
+            line(("home-query", index))
+                .tooltip(sql.clone())
                 .child(
                     div()
                         .min_w_0()
@@ -254,7 +268,7 @@ impl AppView {
             .children(self.profiles.iter().enumerate().map(|(index, profile)| {
                 let id = profile.config.id.clone();
                 let accent = rgb(parse_hex_color(&profile.accent()));
-                tile(("home-connection", index), cx)
+                tile(("home-connection", index))
                     .w_full()
                     .child(
                         div()
@@ -282,7 +296,7 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| this.connect(id.clone(), cx)))
             }))
             .child({
-                let add = tile("home-add-connection", cx)
+                let add = tile("home-add-connection")
                     .w_full()
                     .border_dashed()
                     .child(badge(IconName::Plus, cx))
@@ -321,19 +335,17 @@ fn heading(title: String, subtitle: String, cx: &App) -> Div {
         )
 }
 
-/// A large thing to click.
-fn tile(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let hover = cx.theme().muted;
-    h_flex()
-        .id(id)
+/// A large thing to click. It is a button, so the keyboard reaches it and
+/// Enter and Space press it.
+fn tile(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .outline()
+        .h_auto()
+        .px_3()
+        .py_3()
         .gap_3()
-        .p_3()
-        .items_center()
         .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
-        .cursor_pointer()
-        .hover(move |tile| tile.bg(hover))
+        .justify_start()
 }
 
 fn badge(icon: IconName, cx: &App) -> Div {
@@ -368,17 +380,16 @@ fn panel(title: String, icon: IconName, cx: &App) -> Div {
         )
 }
 
-fn line(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
-    let hover = cx.theme().muted;
-    h_flex()
-        .id(id)
+/// One row of a list: a button, so it takes the keyboard too.
+fn line(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .ghost()
         .h(px(30.))
         .px_2()
         .gap_1()
-        .items_center()
+        .w_full()
         .rounded_md()
-        .cursor_pointer()
-        .hover(move |line| line.bg(hover))
+        .justify_start()
 }
 
 fn empty_line(text: String, cx: &App) -> Div {

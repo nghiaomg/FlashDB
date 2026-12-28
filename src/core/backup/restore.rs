@@ -52,6 +52,13 @@ fn key_condition(
     Ok(parts.join(" AND "))
 }
 
+/// Whether an update's restore sets `column` back. Only the columns the
+/// statement assigned are set, so that later changes to other columns survive.
+/// A backup without the list sets every column, as it always did.
+fn restores(entry: &Entry, column: &str) -> bool {
+    entry.changed.is_empty() || entry.changed.iter().any(|c| c.eq_ignore_ascii_case(column))
+}
+
 /// The statements that undo one batch of backed-up rows, in order. A delete
 /// gives one `INSERT` for the batch; an update gives one `UPDATE` per row.
 pub fn statements(
@@ -89,7 +96,7 @@ pub fn statements(
             for row in rows {
                 let sets: Vec<String> = row
                     .iter()
-                    .filter(|(name, _)| !entry.primary_key.contains(name))
+                    .filter(|(name, _)| !entry.primary_key.contains(name) && restores(entry, name))
                     .map(|(name, value)| {
                         format!("{} = {}", quote_ident(driver, name), literal(driver, value))
                     })
@@ -121,13 +128,28 @@ mod tests {
             driver: Driver::Postgres,
             sql: String::new(),
             kind,
+            database: "shop".into(),
             schema: Some("public".into()),
             table: "orders".into(),
             primary_key: key.iter().map(|k| k.to_string()).collect(),
+            changed: Vec::new(),
             rows: 0,
             bytes: 0,
             created_ms: 0,
+            restored: false,
         }
+    }
+
+    #[test]
+    fn an_update_sets_back_only_the_columns_it_assigned() {
+        let mut only_status = entry(Kind::Update, &["id"]);
+        only_status.changed = vec!["STATUS".into()];
+        let rows = vec![row(json!({"id": 1, "status": "open", "note": "x"}))];
+        let sql = statements(Driver::Postgres, &only_status, &rows).unwrap();
+        assert_eq!(
+            sql,
+            [r#"UPDATE "public"."orders" SET "status" = 'open' WHERE "id" = 1"#]
+        );
     }
 
     fn row(value: Value) -> Map<String, Value> {

@@ -367,6 +367,28 @@ async fn status_bar_names_the_connection_of_the_visible_tab(cx: &mut TestAppCont
     assert!(without_tabs.starts_with(PRODUCTION), "{without_tabs}");
 }
 
+/// Closing a tab ends its session, which rolls back an open transaction, so
+/// the tab stays until the transaction is committed or rolled back.
+#[gpui_kit::test]
+async fn a_tab_with_an_open_transaction_stays_open(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    let (tab, session) = app.update(cx, |view, window, cx| {
+        view.active_connection = Some(PRODUCTION.to_string());
+        view.new_query_tab(None, window, cx);
+        let tab = view.active_tab.unwrap();
+        let session = view.session_for_tab(tab, PRODUCTION);
+        view.transactions.insert(session.clone());
+        view.close_tab(tab, cx);
+        (tab, session)
+    });
+    app.update(cx, |view, _, cx| {
+        assert!(view.tabs.iter().any(|item| item.id == tab));
+        view.transactions.remove(&session);
+        view.close_tab(tab, cx);
+        assert!(view.tabs.iter().all(|item| item.id != tab));
+    });
+}
+
 /// The palette and the monitor open dialogs and start background loads; none
 /// of that may panic, and a palette action must reach the app.
 #[gpui_kit::test]

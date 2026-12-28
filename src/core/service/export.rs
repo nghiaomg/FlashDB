@@ -2,7 +2,7 @@
 
 use super::cancel::with_cancellation;
 use super::query::open_read_only;
-use super::{Backend, active_connection, fail, stored_config};
+use super::{Backend, active_connection, effective_config, fail};
 use crate::core::export::{FileFormat, RowWriter};
 use crate::core::model::driver::Driver;
 use serde_json::{Value, json};
@@ -42,7 +42,7 @@ pub async fn query_export(
             matches!(shared.driver(), Driver::Postgres | Driver::MySql) && !shared.in_transaction();
         let conn = match own {
             true => {
-                let Some(mut config) = stored_config(backend, connection_id) else {
+                let Some(mut config) = effective_config(backend, connection_id).await else {
                     return fail("Connection profile not found");
                 };
                 // A long export outlives the limit meant for a query on screen.

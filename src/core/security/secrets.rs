@@ -203,7 +203,7 @@ pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
                 })
             })))
         || (driver == Driver::Sqlite && all.contains(&"attach"));
-    let clickhouse = driver == Driver::ClickHouse && clickhouse_reaches_out(&lower);
+    let clickhouse = driver == Driver::ClickHouse && clickhouse_reaches_out(driver, sql);
     hidden
         || named
         || switches
@@ -215,41 +215,74 @@ pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
 }
 
 /// ClickHouse reads files and other servers through table functions such as
-/// `file(…)` and `remote(…)`, and keeps its accounts in `system.users`.
-fn clickhouse_reaches_out(lower: &str) -> bool {
-    const CALLS: [&str; 12] = [
+/// `file(…)` and `remote(…)`, and keeps its accounts, and other sessions'
+/// statements, in `system` tables. Read from the token stream, so that a
+/// comment or a space between the parts does not hide one. Refused in every
+/// mode of the chat: no table function is needed to answer a question.
+fn clickhouse_reaches_out(driver: Driver, sql: &str) -> bool {
+    const CALLS: &[&str] = &[
         "file",
         "url",
         "s3",
+        "s3cluster",
+        "hdfs",
         "remote",
         "remotesecure",
         "cluster",
         "clusterallreplicas",
         "mysql",
         "postgresql",
+        "mongodb",
+        "redis",
         "jdbc",
         "odbc",
-        "hdfs",
+        "sqlite",
+        "azureblobstorage",
+        "input",
+        "executable",
     ];
-    let unquoted = lower.replace(['"', '`'], "");
-    if ["system.users", "system.grants", "system.role_grants"]
-        .iter()
-        .any(|table| unquoted.contains(table))
-    {
-        return true;
-    }
-    lower.match_indices('(').any(|(at, _)| {
-        let name: String = lower[..at]
-            .trim_end()
-            .chars()
-            .rev()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect::<Vec<char>>()
-            .into_iter()
-            .rev()
-            .collect();
-        CALLS.contains(&name.as_str())
-    })
+    const SYSTEM_TABLES: &[&str] = &[
+        "users",
+        "grants",
+        "role_grants",
+        "roles",
+        "quotas",
+        "quota_usage",
+        "quota_limits",
+        "row_policies",
+        "settings_profiles",
+        "settings_profile_elements",
+        "user_directories",
+        "processes",
+        "query_log",
+        "query_thread_log",
+        "query_views_log",
+        "session_log",
+        "text_log",
+        "opentelemetry_span_log",
+    ];
+    let code: Vec<&str> = tokenize(driver, sql)
+        .into_iter()
+        .filter(|(kind, _)| !matches!(kind, Kind::Space | Kind::Comment))
+        .map(|(_, text)| text)
+        .collect();
+    // Quotes or backticks around a name do not change which name it is.
+    let name = |text: &str| text.trim_matches(['`', '"']).to_ascii_lowercase();
+    let calls = code
+        .windows(2)
+        .any(|pair| pair[1] == "(" && CALLS.contains(&name(pair[0]).as_str()));
+    let tables = code.windows(3).any(|three| {
+        name(three[0]) == "system"
+            && three[1] == "."
+            && SYSTEM_TABLES.contains(&name(three[2]).as_str())
+    });
+    // `"system.users"` as one quoted name is the same table to a reader that unquotes it.
+    let joined = code.iter().any(|text| {
+        SYSTEM_TABLES
+            .iter()
+            .any(|table| name(text) == format!("system.{table}"))
+    });
+    calls || tables || joined
 }
 
 fn forbidden_kind(driver: Driver, statement: &str) -> bool {
@@ -317,7 +350,8 @@ impl Secrets {
                 .accounts
                 .extend([config.user.clone(), config.ssh_user.clone()]);
         }
-        secrets.passwords.retain(|s| s.len() >= 3);
+        // An empty one would match everywhere; a short one is cut as a word.
+        secrets.passwords.retain(|s| !s.is_empty());
         // Longest first, so that one secret inside another goes whole.
         secrets
             .passwords
@@ -329,7 +363,7 @@ impl Secrets {
     /// Account names the database itself knows, to be cut like the app's own.
     pub fn add_accounts(&mut self, names: impl IntoIterator<Item = String>) {
         self.accounts.extend(names);
-        self.accounts.retain(|s| s.len() >= 3);
+        self.accounts.retain(|s| !s.is_empty());
         self.accounts.sort_by_key(|s| std::cmp::Reverse(s.len()));
     }
 
@@ -338,7 +372,9 @@ impl Secrets {
         let text = self
             .passwords
             .iter()
-            .fold(text.to_string(), |text, secret| cut(&text, secret));
+            .fold(text.to_string(), |text, secret| {
+                cut(&text, secret, secret.len() >= 3)
+            });
         redact_credentials(&text)
     }
 
@@ -347,7 +383,9 @@ impl Secrets {
     pub fn redact_database_text(&self, text: &str) -> String {
         self.accounts
             .iter()
-            .fold(self.redact(text), |text, account| cut(&text, account))
+            .fold(self.redact(text), |text, account| {
+                cut(&text, account, account.len() >= 8)
+            })
     }
 
     /// What the model is told of a statement that failed. A server's message
@@ -492,16 +530,19 @@ fn is_code(text: &str) -> bool {
     !text.is_empty() && text.len() <= 5 && text.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// Replaces `secret` where it is not part of a longer word.
-fn cut(text: &str, secret: &str) -> String {
+/// Replaces `secret` where it is not part of a longer word. Inside a word too
+/// when `anywhere`: a secret that is recognisable there is cut there as well.
+fn cut(text: &str, secret: &str, anywhere: bool) -> String {
+    if secret.is_empty() {
+        return text.to_string();
+    }
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for (at, found) in text.match_indices(secret) {
         let end = at + found.len();
         let inside = text[..at].ends_with(char::is_alphanumeric)
             || text[end..].starts_with(char::is_alphanumeric);
-        // A long secret is recognisable wherever it stands.
-        if !inside || secret.len() >= 8 {
+        if anywhere || !inside {
             out.push_str(&text[last..at]);
             out.push_str(HIDDEN);
             last = end;
@@ -865,6 +906,29 @@ mod tests {
         );
     }
 
+    /// A two-character secret is cut where it stands as a word, a longer one
+    /// wherever it is, and an empty key cuts nothing at all.
+    #[test]
+    fn short_and_embedded_secrets_are_cut() {
+        let config = ConnectionConfig {
+            user: "dbuser".into(),
+            password: "pw".into(),
+            ..ConnectionConfig::default()
+        };
+        let secrets = Secrets::collect([&config], "");
+        assert_eq!(secrets.redact("login pw ok"), "login [hidden] ok");
+        assert_eq!(secrets.redact("pwned"), "pwned");
+        assert_eq!(secrets.redact("plain text"), "plain text");
+
+        let config = ConnectionConfig {
+            password: "hunter2".into(),
+            ..ConnectionConfig::default()
+        };
+        let secrets = Secrets::collect([&config], "");
+        let told = secrets.redact("xhunter2y and hunter2");
+        assert!(!told.contains("hunter2"), "{told}");
+    }
+
     #[test]
     fn the_message_of_a_failure_never_reaches_the_model() {
         let secrets = secrets();
@@ -982,6 +1046,34 @@ mod comment_tests {
             "SELECT count() FROM system.tables",
             "SELECT name FROM items WHERE profile('x') = 1",
             "SELECT create_table_query FROM system.tables WHERE database = 'shop'",
+        ] {
+            assert!(!reaches_credentials(Driver::ClickHouse, sql), "{sql}");
+        }
+    }
+
+    /// Comments, spaces and line breaks do not hide a ClickHouse table function
+    /// or a `system` account table, and a string that only names one is no call.
+    #[test]
+    fn clickhouse_comments_and_spaces_do_not_hide_a_reach() {
+        for sql in [
+            "SELECT * FROM file/**/('/etc/passwd','LineAsString')",
+            "SELECT * FROM url /* x */ ( 'http://example.com/x' )",
+            "SELECT * FROM s3\n(\t'https://bucket/x.csv', 'CSV')",
+            "SELECT * FROM \"file\"('/etc/passwd')",
+            "SELECT * FROM system . users",
+            "SELECT * FROM system/**/.users",
+            "SELECT * FROM `system`.`users`",
+            "SELECT * FROM system\n.\tprocesses",
+            "SELECT * FROM system.query_log",
+            "SELECT * FROM system.session_log",
+            "SELECT * FROM \"system.users\"",
+        ] {
+            assert!(reaches_credentials(Driver::ClickHouse, sql), "{sql}");
+        }
+        for sql in [
+            "SELECT 'system.users' AS note FROM items",
+            "SELECT url FROM items",
+            "SELECT * FROM system.numbers LIMIT 3",
         ] {
             assert!(!reaches_credentials(Driver::ClickHouse, sql), "{sql}");
         }

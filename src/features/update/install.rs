@@ -1,6 +1,7 @@
 //! Putting a downloaded version in place of this one, and starting it once this
 //! one has quit.
 
+use crate::features::update::download;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -132,30 +133,51 @@ fn replace_file(new: &Path, target: &Path) -> Result<(), String> {
 
 /// Installs `file`. The caller quits afterwards; the new version then starts.
 pub fn install(kind: &InstallKind, file: &Path) -> Result<(), String> {
+    // Checked again just before the file is used: one swapped since its
+    // download was verified is refused, not run.
+    let still_verified = || download::unchanged_since_download(file);
     match kind {
         // The setup program closes FlashDB, replaces it and starts it again.
         // Forced, as an AI app may be running `flashdb mcp`, which has no
         // window to be asked through; it only reads, so nothing is lost.
-        InstallKind::WindowsSetup => Command::new(file)
-            .args([
-                "/SILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-                "/CLOSEAPPLICATIONS",
-                "/FORCECLOSEAPPLICATIONS",
-            ])
-            .spawn()
-            .map(drop)
-            .map_err(|error| error.to_string()),
+        InstallKind::WindowsSetup => {
+            still_verified()?;
+            Command::new(file)
+                .args([
+                    "/SILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                    "/CLOSEAPPLICATIONS",
+                    "/FORCECLOSEAPPLICATIONS",
+                ])
+                .spawn()
+                .map(drop)
+                .map_err(|error| error.to_string())
+        }
         InstallKind::MacApp(bundle) => {
+            still_verified()?;
             replace_bundle(file, bundle)?;
             after_exit(std::process::id(), "open -n \"$0\"", bundle)
         }
         InstallKind::AppImage(target) => {
+            still_verified()?;
             replace_file(file, target)?;
             after_exit(std::process::id(), "exec \"$0\"", target)
         }
         InstallKind::Manual => Err("this copy is updated by hand".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod install_check_tests {
+    use super::*;
+
+    /// The installer refuses a file that was never downloaded and checked.
+    #[test]
+    fn an_installer_that_was_not_checked_is_not_run() {
+        let path = Path::new("/nonexistent/flashdb-never-downloaded.exe");
+        assert!(install(&InstallKind::WindowsSetup, path).is_err());
+        assert!(install(&InstallKind::AppImage(PathBuf::from("/x")), path).is_err());
     }
 }
 

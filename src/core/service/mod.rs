@@ -126,10 +126,9 @@ pub async fn tab_session_close(backend: &Backend, session: &str) -> bool {
 
 /// Opens a session for a stored profile, read-only when the profile is.
 async fn open_session(backend: &Backend, id: &str) -> Result<Conn, String> {
-    let mut config = stored_config(backend, id).ok_or("Connection profile not found")?;
-    if let Some(database) = backend.picked_databases.lock().await.get(id) {
-        config.database = database.clone();
-    }
+    let config = effective_config(backend, id)
+        .await
+        .ok_or("Connection profile not found")?;
     let mut conn = Conn::open(&config).await?;
     let read_only = prefs::connections(&backend.store)
         .iter()
@@ -146,6 +145,16 @@ fn stored_config(backend: &Backend, id: &str) -> Option<ConnectionConfig> {
         .into_iter()
         .map(|profile| profile.config)
         .find(|config| config.id == id)
+}
+
+/// The config a connection uses now: the saved profile, pointed at the
+/// database the user switched to. Every session of the profile is opened from it.
+async fn effective_config(backend: &Backend, id: &str) -> Option<ConnectionConfig> {
+    let mut config = stored_config(backend, id)?;
+    if let Some(database) = backend.picked_databases.lock().await.get(connection_of(id)) {
+        config.database = database.clone();
+    }
+    Some(config)
 }
 
 /// Opens a session for a stored profile and makes it the active connection.

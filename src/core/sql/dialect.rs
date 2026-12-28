@@ -49,11 +49,10 @@ pub fn quote_qualified(driver: Driver, schema: &str, table: &str) -> String {
     }
 }
 
+/// One implementation of literal quoting, shared with `quote.rs`: ClickHouse
+/// reads a backslash as an escape, so it is doubled there too.
 pub fn string_literal(driver: Driver, value: &str) -> String {
-    match driver {
-        Driver::MySql => format!("'{}'", value.replace('\\', "\\\\").replace('\'', "''")),
-        _ => format!("'{}'", value.replace('\'', "''")),
-    }
+    crate::core::sql::quote::string_literal(driver, value)
 }
 
 pub fn text_cast(driver: Driver, expression: &str) -> String {
@@ -81,4 +80,23 @@ pub fn json_cast(driver: Driver, literal: &str) -> String {
 
 pub fn uuid_expr(driver: Driver) -> &'static str {
     crate::core::sql::quote::uuid_expr(driver)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A key ending in a backslash must not escape its closing quote, and a
+    /// quote in it must not end the literal, in ClickHouse as in MySQL.
+    #[test]
+    fn dialect_literal_cannot_break_out() {
+        assert_eq!(
+            string_literal(Driver::ClickHouse, r"\' OR 1=1 --"),
+            r"'\\'' OR 1=1 --'"
+        );
+        assert_eq!(string_literal(Driver::ClickHouse, r"a\"), r"'a\\'");
+        assert_eq!(string_literal(Driver::MySql, r"a\"), r"'a\\'");
+        assert_eq!(string_literal(Driver::Postgres, r"a\"), r"'a\'");
+        assert_eq!(string_literal(Driver::DuckDb, "it's"), "'it''s'");
+    }
 }

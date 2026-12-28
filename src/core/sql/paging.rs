@@ -138,24 +138,45 @@ pub fn writer_check(driver: Driver, statement: &str) -> Option<String> {
             .collect(),
     );
     match driver {
-        Driver::Postgres => Some(
-            POSTGRES_WRITERS
-                .replace("{called}", &called)
-                .replace("{named}", &named),
-        ),
+        Driver::Postgres => Some(fill(
+            POSTGRES_WRITERS,
+            &[("{called}", &called), ("{named}", &named)],
+        )),
         Driver::MySql => {
             let or_null = |list: String| match list.is_empty() {
                 true => "NULL".to_string(),
                 false => list,
             };
-            Some(
-                MYSQL_WRITERS
-                    .replace("{called}", &or_null(called))
-                    .replace("{named}", &or_null(named)),
-            )
+            Some(fill(
+                MYSQL_WRITERS,
+                &[("{called}", &or_null(called)), ("{named}", &or_null(named))],
+            ))
         }
         _ => None,
     }
+}
+
+/// Puts each value in place of its mark in one pass. A value is never read
+/// for marks itself, so a name that spells `{named}` stays a name.
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        match values.iter().find(|(mark, _)| tail.starts_with(mark)) {
+            Some((mark, value)) => {
+                out.push_str(value);
+                rest = &tail[mark.len()..];
+            }
+            None => {
+                out.push('{');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Only a volatile function can write. One is reached by its name, through a
@@ -271,6 +292,23 @@ mod tests {
         ] {
             assert_eq!(read(sql), None, "{sql}");
         }
+    }
+
+    #[test]
+    fn a_name_that_spells_a_mark_is_not_filled_again() {
+        assert_eq!(
+            fill(
+                "a {called} b {named}",
+                &[("{called}", "'{named}'"), ("{named}", "'x'")]
+            ),
+            "a '{named}' b 'x'"
+        );
+        let sql = writer_check(Driver::Postgres, r#"SELECT "{named}"(1)"#).unwrap();
+        assert!(sql.contains("ARRAY['{named}']::text[]"), "{sql}");
+        assert!(
+            !sql.contains("{called}") && !sql.contains("{named}]"),
+            "{sql}"
+        );
     }
 
     #[test]

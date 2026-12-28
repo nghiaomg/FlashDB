@@ -26,6 +26,9 @@ pub struct Plan {
     pub source: Option<String>,
     /// The columns `select` has new values for.
     pub changed: Vec<String>,
+    /// Every column an `UPDATE` assigns, `DEFAULT` ones included. `None` when
+    /// the `SET` list is not plain `column = value` items, such as `(a, b) = …`.
+    pub assigned: Option<Vec<String>>,
     /// Schema and name of the one table changed, when it is plain to see.
     pub table: Option<(Option<String>, String)>,
     pub insert: bool,
@@ -78,6 +81,7 @@ pub fn plan(driver: Driver, sql: &str) -> Option<Plan> {
         select: None,
         source: None,
         changed: Vec::new(),
+        assigned: None,
         table: None,
         insert: verb == "insert",
         update: verb == "update",
@@ -145,6 +149,7 @@ pub fn plan(driver: Driver, sql: &str) -> Option<Plan> {
     if verb == "update" {
         let stop = condition.unwrap_or(end);
         let mut start = at("set")? + 1;
+        let mut assigned = Some(Vec::new());
         let commas = (start..stop).filter(|i| depths[*i] == 0 && tokens[*i].1 == ",");
         for comma in commas.chain([stop]).collect::<Vec<_>>() {
             let part = start..comma;
@@ -153,18 +158,27 @@ pub fn plan(driver: Driver, sql: &str) -> Option<Plan> {
                 .clone()
                 .find(|i| depths[*i] == 0 && tokens[*i].1 == "=")
             else {
+                assigned = None;
                 continue;
             };
-            // `a`, `t.a` or `"A"`; a `(a, b) = …` list is left out.
+            // `a`, `t.a` or `"A"`; a `(a, b) = …` list is not read.
             let left = text(part.start..equals);
             let value = text(equals + 1..part.end);
-            if left.starts_with('(') || value.is_empty() || value.eq_ignore_ascii_case("default") {
+            if left.starts_with('(') {
+                assigned = None;
                 continue;
             }
             let column = unquote(left.rsplit('.').next().unwrap_or(&left));
+            if let Some(list) = assigned.as_mut() {
+                list.push(column.clone());
+            }
+            if value.is_empty() || value.eq_ignore_ascii_case("default") {
+                continue;
+            }
             columns += &format!(", ({value}) AS {NEW}{}", plan.changed.len());
             plan.changed.push(column);
         }
+        plan.assigned = assigned;
     }
     let mut source = format!("SELECT * FROM {target}");
     let mut select = format!("SELECT {columns} FROM {target}");
@@ -304,5 +318,22 @@ mod tests {
         assert_eq!(rows[0]["publish"], "false → true");
         assert_eq!(rows[1]["publish"], true);
         assert!(!rows[0].contains_key("flashdb_new_0"));
+    }
+
+    #[test]
+    fn the_assigned_columns_are_listed_unless_the_set_list_is_a_tuple() {
+        let plain = plan(
+            Driver::Postgres,
+            "UPDATE t SET a = DEFAULT, b = 2 WHERE id = 1",
+        )
+        .unwrap();
+        assert_eq!(plain.assigned, Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(plain.changed, ["b"]);
+        let tuple = plan(
+            Driver::Postgres,
+            "UPDATE t SET (a, b) = (1, 2) WHERE id = 1",
+        )
+        .unwrap();
+        assert_eq!(tuple.assigned, None);
     }
 }

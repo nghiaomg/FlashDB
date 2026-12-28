@@ -3,12 +3,18 @@
 use crate::features::update::release::{Release, Version, client};
 use ring::digest::{Context, SHA256};
 use ring::signature::{ED25519, UnparsedPublicKey};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-/// The public half of the release signing key, as 64 hex digits. While the file
-/// is empty, a download is checked against the release's checksums only.
+/// The public half of the release signing key, as hex. It is built into the
+/// program, so the checksums are always checked against it; an empty key would
+/// switch that signature check off.
 const UPDATE_KEY: &str = include_str!("../../../packaging/update-key.pub");
+
+/// The checksum each download was verified with, by path. The installer checks
+/// the file against it again just before it runs.
+static VERIFIED: Mutex<Vec<(PathBuf, Vec<u8>)>> = Mutex::new(Vec::new());
 
 const SUMS: &str = "SHA256SUMS";
 const SIGNATURE: &str = "SHA256SUMS.sig";
@@ -156,7 +162,45 @@ async fn fetch(
         let _ = std::fs::remove_file(&path);
         return Err(format!("{name} does not match its checksum"));
     }
+    remember(&path, &expected);
     Ok(path)
+}
+
+fn remember(path: &Path, digest: &[u8]) {
+    let mut verified = VERIFIED.lock().unwrap_or_else(|error| error.into_inner());
+    verified.retain(|(known, _)| known != path);
+    verified.push((path.to_path_buf(), digest.to_vec()));
+}
+
+/// The SHA-256 of the file at `path`.
+fn digest_of(path: &Path) -> Result<Vec<u8>, String> {
+    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut hash = Context::new(&SHA256);
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hash.update(&buffer[..read]);
+    }
+    Ok(hash.finish().as_ref().to_vec())
+}
+
+/// Whether the file at `path` still holds what was verified when it was
+/// downloaded. A file this run never verified is refused.
+pub fn unchanged_since_download(path: &Path) -> Result<(), String> {
+    let known = VERIFIED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .iter()
+        .find(|(known, _)| known == path)
+        .map(|(_, digest)| digest.clone())
+        .ok_or_else(|| format!("{} was not downloaded and checked", path.display()))?;
+    match digest_of(path)? == known {
+        true => Ok(()),
+        false => Err(format!("{} changed after it was checked", path.display())),
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +212,23 @@ mod tests {
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// A file that changes between its check and its run is refused, and one
+    /// that was never checked is refused too.
+    #[test]
+    fn a_file_swapped_after_its_check_is_refused() {
+        let directory =
+            std::env::temp_dir().join(format!("flashdb-checked-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("FlashDB-setup.exe");
+        std::fs::write(&path, b"release").unwrap();
+        assert!(unchanged_since_download(&path).is_err(), "never checked");
+        remember(&path, &digest_of(&path).unwrap());
+        assert!(unchanged_since_download(&path).is_ok());
+        std::fs::write(&path, b"swapped").unwrap();
+        assert!(unchanged_since_download(&path).is_err());
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

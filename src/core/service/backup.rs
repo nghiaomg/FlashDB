@@ -1,11 +1,15 @@
 //! The rows a write is about to change are backed up before it runs, and can
 //! be put back from the backup. See [`crate::core::backup`] for the file.
 
-use super::{Backend, active_connection, connection_of, fail, open_session, with_cancellation};
+use super::{
+    Backend, active_connection, connection_of, effective_config, fail, open_session,
+    with_cancellation,
+};
 use crate::core::backup::seal::Opener;
 use crate::core::backup::{self, Entry, Kind, restore};
 use crate::core::engine::drivers::Conn;
 use crate::core::export::RowWriter;
+use crate::core::model::activity;
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::now_millis;
 use crate::core::sql::dry_run::{self, Plan};
@@ -21,11 +25,21 @@ use std::sync::atomic::AtomicU64;
 /// The preference that turns backups on.
 pub const FLAG: &str = "preferences.backupBeforeRun";
 
+/// The most rows one backup may hold. A larger write is refused, not backed up.
+pub(super) const MAX_ROWS: u64 = 1_000_000;
+
 pub(super) const NO_KEYCHAIN: &str = "Backups need the system keychain to hold their key. Turn off \"Always backup before run query\" or make the keychain available.";
 pub(super) const ONE_AT_A_TIME: &str = "Run one statement at a time while \"Always backup before run query\" is on: a script can change the same rows in several steps, and each step needs a backup of its own.";
-pub(super) const UNSEEN: &str = "This statement changes rows in a way the backup cannot read (a MERGE, REPLACE, an upsert, or a WITH that writes). Turn off \"Always backup before run query\" to run it.";
+pub(super) const UNSEEN: &str = "This statement changes rows in a way the backup cannot read (a MERGE, REPLACE, an upsert, a TRUNCATE or DROP, or a WITH that writes). Turn off \"Always backup before run query\" to run it.";
 pub(super) const COMPLEX: &str = "This statement reads its rows through a join, ORDER BY, LIMIT or similar, so its rows cannot be backed up. Rewrite it with a plain WHERE, or turn off \"Always backup before run query\".";
 pub(super) const NO_KEY: &str = "An UPDATE can only be backed up when its table has a primary key, because a restore finds each row by its key.";
+pub(super) const KEY_CHANGE: &str = "This UPDATE changes a primary key column, so a restore could not find its rows again. Turn off \"Always backup before run query\" to run it.";
+
+fn too_many_rows() -> String {
+    format!(
+        "This statement would change more than {MAX_ROWS} rows, which is too many to back up. Narrow its WHERE clause, or turn off \"Always backup before run query\"."
+    )
+}
 
 /// Backs up the rows `statement` is about to change, when the preference is on.
 /// `Some` is the reply to give instead of running the statement: the backup
@@ -57,19 +71,32 @@ pub async fn before_run(
         Ok(key) => key,
         Err(error) => return Some(fail(error)),
     };
+    let database = effective_config(backend, session)
+        .await
+        .map(|config| config.database)
+        .unwrap_or_default();
     let dir = backup::dir(&backend.store);
     let connection_id = connection_of(session).to_string();
     let sql = statement.trim().to_string();
     let work = async {
-        let made = make(&conn, &connection_id, &plan, &sql, &key, &dir, now_millis()).await;
+        let made = make(&conn, &connection_id, &database, &plan, &sql, &key, &dir).await;
         match made {
             Ok(entry) => {
                 let id = entry.id.clone();
                 let rows = entry.rows;
-                for old in prefs::push_backup(&backend.store, entry) {
-                    let _ = fs::remove_file(backup::file_of(&dir, &old.id));
+                match prefs::push_backup(&backend.store, entry) {
+                    Ok(dropped) => {
+                        for old in dropped {
+                            let _ = fs::remove_file(backup::file_of(&dir, &old.id));
+                        }
+                        json!({ "ok": true, "id": id, "rows": rows })
+                    }
+                    Err(error) => {
+                        // Not recorded, so the file is of no use; the statement does not run.
+                        let _ = fs::remove_file(backup::file_of(&dir, &id));
+                        fail(error)
+                    }
                 }
-                json!({ "ok": true, "id": id, "rows": rows })
             }
             Err(error) => fail(error),
         }
@@ -85,9 +112,18 @@ pub async fn before_run(
 pub(super) fn check(driver: Driver, statement: &str) -> Result<Option<Plan>, String> {
     let statements = split_sql_statements(driver, statement);
     if statements.len() > 1 {
-        let writes = statements
-            .iter()
-            .any(|one| dry_run::plan(driver, one).is_some_and(|plan| !plan.insert));
+        // Every statement is checked, including those the planner cannot read.
+        let mut writes = false;
+        for one in &statements {
+            if changes_unseen(one) {
+                return Err(UNSEEN.to_string());
+            }
+            match dry_run::plan(driver, one) {
+                Some(plan) => writes |= !plan.insert,
+                None if writes_rows(one) => return Err(UNSEEN.to_string()),
+                None => {}
+            }
+        }
         return match writes {
             true => Err(ONE_AT_A_TIME.to_string()),
             false => Ok(None),
@@ -97,7 +133,10 @@ pub(super) fn check(driver: Driver, statement: &str) -> Result<Option<Plan>, Str
         return Err(UNSEEN.to_string());
     }
     let Some(plan) = dry_run::plan(driver, statement) else {
-        return Ok(None);
+        return match writes_rows(statement) {
+            true => Err(UNSEEN.to_string()),
+            false => Ok(None),
+        };
     };
     // Inserts are not backed up: undoing one is a delete, not a restore.
     if plan.insert {
@@ -109,22 +148,40 @@ pub(super) fn check(driver: Driver, statement: &str) -> Result<Option<Plan>, Str
     Ok(Some(plan))
 }
 
+/// The lower-case words of a statement.
+fn words(statement: &str) -> Vec<String> {
+    statement
+        .to_ascii_lowercase()
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 /// A statement whose effect on rows the planner does not follow.
 fn changes_unseen(statement: &str) -> bool {
     let lower = statement.to_ascii_lowercase();
-    let words: Vec<&str> = lower
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let first = words.first().copied().unwrap_or_default();
+    let words = words(statement);
+    let first = words.first().map_or("", String::as_str);
     let writes_in_with = first == "with"
         && words
             .iter()
-            .any(|word| matches!(*word, "insert" | "update" | "delete" | "merge"));
+            .any(|word| matches!(word.as_str(), "insert" | "update" | "delete" | "merge"));
     matches!(first, "merge" | "replace" | "upsert")
         || writes_in_with
         || lower.contains("on conflict")
         || lower.contains("on duplicate key")
+}
+
+/// Whether a statement the planner cannot read may still change rows or
+/// tables. Such a statement is refused while backups are on.
+fn writes_rows(statement: &str) -> bool {
+    let words = words(statement);
+    let first = words.first().map_or("", String::as_str);
+    matches!(
+        first,
+        "update" | "delete" | "truncate" | "drop" | "copy" | "call" | "do" | "exec" | "execute"
+    )
 }
 
 /// Writes the rows `plan` changes into a new backup in `dir`, and describes it.
@@ -132,12 +189,13 @@ fn changes_unseen(statement: &str) -> bool {
 pub async fn make(
     conn: &Conn,
     connection_id: &str,
+    database: &str,
     plan: &Plan,
     sql: &str,
     key: &[u8; 32],
     dir: &Path,
-    created_ms: i64,
 ) -> Result<Entry, String> {
+    let created_ms = now_millis();
     let kind = match plan.update {
         true => Kind::Update,
         false => Kind::Delete,
@@ -146,17 +204,29 @@ pub async fn make(
         "The table this statement changes can't be told apart, so its rows can't be backed up",
     )?;
     let source = plan.source.as_deref().ok_or_else(|| COMPLEX.to_string())?;
-    let primary_key = match kind {
+    // Resolved now: a restore runs later, perhaps with another search path.
+    let schema = match schema {
+        Some(schema) => schema,
+        None => current_schema(conn).await?,
+    };
+    let (primary_key, changed) = match kind {
         Kind::Update => {
-            let keys = primary_key(conn, schema.as_deref(), &table).await?;
+            let assigned = plan.assigned.clone().ok_or_else(|| COMPLEX.to_string())?;
+            let keys = primary_key(conn, &schema, &table).await?;
             // `ctid` moves when a row is updated, so it cannot find the row again.
-            if keys.is_empty() || keys.iter().any(|key| key == "ctid") {
+            if keys.is_empty() || keys.iter().any(|name| name == "ctid") {
                 return Err(NO_KEY.to_string());
             }
-            keys
+            if key_changed(&keys, &assigned) {
+                return Err(KEY_CHANGE.to_string());
+            }
+            (keys, assigned)
         }
-        Kind::Delete => Vec::new(),
+        Kind::Delete => (Vec::new(), Vec::new()),
     };
+    if count_rows(conn, source).await? > MAX_ROWS {
+        return Err(too_many_rows());
+    }
     fs::create_dir_all(dir).map_err(|error| format!("The backup folder can't be made: {error}"))?;
     let id = backup::new_id(created_ms)?;
     let path = backup::file_of(dir, &id);
@@ -173,29 +243,46 @@ pub async fn make(
         id,
         connection_id: connection_id.to_string(),
         driver: conn.driver(),
-        sql: sql.to_string(),
+        // Masked when it names a password, and cut short, as the activity log keeps it.
+        sql: activity::sanitize(sql),
         kind,
-        schema,
+        database: database.to_string(),
+        schema: Some(schema),
         table,
         primary_key,
+        changed,
         rows,
         bytes,
         created_ms,
+        restored: false,
     })
 }
 
-/// The key columns of a table, in key order. An unqualified table is looked up
-/// in the schema the connection is using.
-async fn primary_key(
-    conn: &Conn,
-    schema: Option<&str>,
-    table: &str,
-) -> Result<Vec<String>, String> {
-    let schema = match schema {
-        Some(schema) => schema.to_string(),
-        None => current_schema(conn).await?,
-    };
-    let rows = conn.primary_keys(&schema, table).await?;
+/// Whether an update assigns one of the key columns. Names are compared without
+/// case, which errs towards refusing.
+pub(super) fn key_changed(keys: &[String], assigned: &[String]) -> bool {
+    assigned
+        .iter()
+        .any(|column| keys.iter().any(|key| key.eq_ignore_ascii_case(column)))
+}
+
+/// How many rows `source` reads, counted before any of them is written out.
+async fn count_rows(conn: &Conn, source: &str) -> Result<u64, String> {
+    let sql = format!("SELECT count(*) AS n FROM ({source}) AS flashdb_rows");
+    conn.run_query(&sql)
+        .await?
+        .rows
+        .first()
+        .and_then(|row| match row.get("n")? {
+            Value::String(text) => text.parse().ok(),
+            other => other.as_u64(),
+        })
+        .ok_or_else(|| "The rows to back up can't be counted".to_string())
+}
+
+/// The key columns of a table, in key order.
+async fn primary_key(conn: &Conn, schema: &str, table: &str) -> Result<Vec<String>, String> {
+    let rows = conn.primary_keys(schema, table).await?;
     Ok(rows
         .iter()
         .filter_map(|row| row.get("column_name")?.as_str().map(str::to_string))
@@ -225,6 +312,14 @@ fn key_of(backend: &Backend) -> Result<[u8; 32], String> {
 /// Puts the rows of a backup back, in one transaction on a session of its own.
 /// Nothing is changed unless every row goes back.
 pub async fn restore(backend: &Backend, id: &str) -> Value {
+    restore_with_key(backend, &format!("restore-{id}"), id).await
+}
+
+/// [`restore`] under `run_key`, so that [`super::query_cancel`] can stop it.
+pub async fn restore_with_key(backend: &Backend, run_key: &str, id: &str) -> Value {
+    if !backup::is_id(id) {
+        return fail("That backup is gone");
+    }
     let Some(entry) = prefs::backups(&backend.store)
         .into_iter()
         .find(|entry| entry.id == id)
@@ -235,15 +330,41 @@ pub async fn restore(backend: &Backend, id: &str) -> Value {
         Ok(key) => key,
         Err(error) => return fail(error),
     };
-    let path = backup::file_of(&backup::dir(&backend.store), id);
-    let conn = match open_session(backend, &entry.connection_id).await {
-        Ok(conn) => conn,
-        Err(error) => return fail(error),
-    };
-    match restore_into(&conn, &entry, &key, &path).await {
-        Ok(rows) => json!({ "ok": true, "rows": rows }),
-        Err(error) => fail(error),
+    // The rows go back to the database they came from, or not at all.
+    if entry.database.is_empty() {
+        return fail("This backup does not record its database, so it cannot be restored");
     }
+    let current = match effective_config(backend, &entry.connection_id).await {
+        Some(config) => config.database,
+        None => return fail("Connection profile not found"),
+    };
+    if current != entry.database {
+        return fail(format!(
+            "This backup was taken on database {}, and the connection now uses {current}. Switch back to that database to restore it.",
+            entry.database
+        ));
+    }
+    if let Err(error) = prefs::claim_restore(&backend.store, id) {
+        return fail(error);
+    }
+    let path = backup::file_of(&backup::dir(&backend.store), id);
+    // The session is dropped with the work, so a cancelled restore is rolled back.
+    let work = async {
+        let conn = match open_session(backend, &entry.connection_id).await {
+            Ok(conn) => conn,
+            Err(error) => return fail(error),
+        };
+        match restore_into(&conn, &entry, &key, &path).await {
+            Ok(rows) => json!({ "ok": true, "rows": rows }),
+            Err(error) => fail(error),
+        }
+    };
+    let reply = with_cancellation(backend, run_key, work).await;
+    if reply["ok"] != true {
+        // Nothing was put back, so the backup can be restored later.
+        let _ = prefs::release_restore(&backend.store, id);
+    }
+    reply
 }
 
 /// Restores the rows of the backup file at `path` through `conn`.
@@ -311,12 +432,17 @@ async fn run_all(conn: &Conn, entry: &Entry, rows: &[Map<String, Value>]) -> Res
 
 /// Removes a backup and its file.
 pub fn delete(backend: &Backend, id: &str) -> Value {
+    if !backup::is_id(id) {
+        return fail("That backup is gone");
+    }
     let path = backup::file_of(&backup::dir(&backend.store), id);
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return fail(format!("The backup file can't be removed: {error}")),
     }
-    prefs::remove_backup(&backend.store, id);
-    json!({ "ok": true })
+    match prefs::remove_backup(&backend.store, id) {
+        Ok(()) => json!({ "ok": true }),
+        Err(error) => fail(error),
+    }
 }

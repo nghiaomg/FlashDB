@@ -93,8 +93,32 @@ pub async fn start(
     let base = postgres_base(backend, connection_id).await?;
     let listener = Arc::new(open_session(backend, &base).await?);
     let target = Arc::new(open_session(backend, &base).await?);
+    // The backends started so far, ended when a later step fails.
+    let mut pids = Vec::new();
+    match attach(backend, &base, listener, target, routine, args, &mut pids).await {
+        Ok(reply) => Ok(reply),
+        Err(error) => {
+            let ended = terminate(backend, &base, &pids).await;
+            Err(with_cleanup(error, ended))
+        }
+    }
+}
+
+/// Runs the routine on the two sessions and waits for the debugger to stop it.
+/// The pid of each backend is added to `pids` once it is known.
+async fn attach(
+    backend: &Backend,
+    base: &str,
+    listener: Arc<Conn>,
+    target: Arc<Conn>,
+    routine: &Routine,
+    args: &[Option<String>],
+    pids: &mut Vec<i64>,
+) -> Result<Reply, String> {
     let listener_pid = pid(&listener).await?;
+    pids.push(listener_pid);
     let target_pid = pid(&target).await?;
+    pids.push(target_pid);
     let session = first_int(&listener, pldebug::LISTENER_SQL).await?;
     listener
         .run_control(&pldebug::global_breakpoint_sql(
@@ -119,14 +143,11 @@ pub async fn start(
         waited = &mut waiting => flatten(waited),
         ran = &mut run => {
             // The routine returned without reaching the debugger: nothing to attach.
-            terminate(backend, &base, &[listener_pid]).await;
+            terminate(backend, base, &[listener_pid]).await?;
             return Ok(Reply::Finished(outcome(flatten(ran))));
         }
     };
-    if let Err(error) = attached {
-        terminate(backend, &base, &[listener_pid, target_pid]).await;
-        return Err(error);
-    }
+    attached?;
 
     let entry = listener
         .run_control(&pldebug::wait_for_breakpoint_sql(session))
@@ -135,16 +156,9 @@ pub async fn start(
     let snapshot = match entry {
         Ok(()) => snapshot(&listener, session, 0).await,
         Err(error) => Err(error),
-    };
-    let snapshot = match snapshot {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            terminate(backend, &base, &[listener_pid, target_pid]).await;
-            return Err(error);
-        }
-    };
+    }?;
     let debugger = Arc::new(Debugger {
-        connection: base,
+        connection: base.to_string(),
         listener,
         listener_pid,
         target_pid,
@@ -243,7 +257,7 @@ pub async fn stop(backend: &Backend, id: u64) -> Result<(), String> {
     let Some(debugger) = backend.debuggers.lock().await.remove(&id) else {
         return Ok(());
     };
-    terminate(
+    let ended = terminate(
         backend,
         &debugger.connection,
         &[debugger.target_pid, debugger.listener_pid],
@@ -252,7 +266,7 @@ pub async fn stop(backend: &Backend, id: u64) -> Result<(), String> {
     if let Some(run) = debugger.run.lock().await.take() {
         run.abort();
     }
-    Ok(())
+    ended
 }
 
 /// Sends a command that moves the routine on, and waits for the stop it gives.
@@ -278,17 +292,19 @@ async fn advance(debugger: &Debugger, sql: String) -> Result<(), String> {
 async fn finish(backend: &Backend, id: u64, debugger: &Debugger) -> Result<Reply, String> {
     backend.debuggers.lock().await.remove(&id);
     let run = debugger.run.lock().await.take();
+    let mut pids = Vec::new();
     let outcome = match run {
         Some(run) => match timeout(FINISH_WAIT, run).await {
             Ok(joined) => outcome(flatten(joined)),
             Err(_) => {
-                terminate(backend, &debugger.connection, &[debugger.target_pid]).await;
+                pids.push(debugger.target_pid);
                 Err("The routine did not return in time.".to_string())
             }
         },
         None => Err("The debugger already finished.".to_string()),
     };
-    terminate(backend, &debugger.connection, &[debugger.listener_pid]).await;
+    pids.push(debugger.listener_pid);
+    terminate(backend, &debugger.connection, &pids).await?;
     Ok(Reply::Finished(outcome))
 }
 
@@ -396,14 +412,30 @@ async fn pid(conn: &Conn) -> Result<i64, String> {
 }
 
 /// Ends the backends with these pids, from a connection of its own so a busy
-/// session of the profile does not hold it back.
-async fn terminate(backend: &Backend, base: &str, pids: &[i64]) {
-    let Ok(conn) = open_session(backend, base).await else {
-        return;
+/// session of the profile does not hold it back. When no session can be
+/// opened, the profile's shared connection ends them. A failure is returned:
+/// a backend that stays up keeps its locks.
+async fn terminate(backend: &Backend, base: &str, pids: &[i64]) -> Result<(), String> {
+    let conn = match open_session(backend, base).await {
+        Ok(conn) => Arc::new(conn),
+        Err(error) => connected(backend, base).await.map_err(|_| error)?,
     };
+    let mut failure = None;
     for pid in pids {
-        let _ = conn
+        if let Err(error) = conn
             .run_control(&format!("SELECT pg_terminate_backend({pid})"))
-            .await;
+            .await
+        {
+            failure.get_or_insert(error);
+        }
+    }
+    failure.map_or(Ok(()), Err)
+}
+
+/// The error of a step, with the failure to end its backends added to it.
+fn with_cleanup(error: String, ended: Result<(), String>) -> String {
+    match ended {
+        Ok(()) => error,
+        Err(ended) => format!("{error} The backends were not ended: {ended}"),
     }
 }
