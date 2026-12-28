@@ -1022,6 +1022,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.exportCsv", "Export as CSV"),
     ("result.exportJson", "Export as JSON"),
     ("result.noRows", "Query returned no rows."),
+    ("error.copy", "Copy"),
     ("fix.button", "Explain and fix"),
     (
         "fix.sends",

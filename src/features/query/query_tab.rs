@@ -7,6 +7,7 @@ use crate::core::model::driver::Driver;
 use crate::core::model::workspace::{QueryHistoryEntry, now_millis};
 use crate::core::service;
 use crate::core::storage::prefs;
+use crate::features::connections::connection_fix::copy_button;
 use crate::features::query::chart_view::{ChartChoice, ChartTarget, render_chart};
 use crate::features::query::fix::{Fix, FixState, fix_button, render_fix};
 use crate::features::query::history::HistoryPanel;
@@ -382,6 +383,7 @@ impl QueryTab {
                         .text_color(cx.theme().danger)
                         .child(error.clone()),
                 )
+                .child(copy_button(("query-error-copy", id), error.to_string()))
                 .when(offered, |row| row.child(fix_button(id, cx))),
             None => div()
                 .text_color(cx.theme().muted_foreground)

@@ -8,6 +8,7 @@ use crate::core::model::driver::{ConnectionConfig, Driver, SslSetting};
 use crate::core::model::profile::{Environment, Profile, new_profile_id};
 use crate::core::service::Backend;
 use crate::core::sql::dialect::driver_label;
+use crate::features::connections::connection_fix::{FixSource, card};
 use crate::features::connections::connection_hint::hint;
 use crate::features::connections::connection_url::{format_connection_url, url_to_profile};
 use crate::features::connections::diagnose;
@@ -193,7 +194,11 @@ impl ConnectionForm {
         url.update(cx, |input, cx| {
             input.set_placeholder("postgres://user:password@host:5432/database", window, cx)
         });
-        let subscriptions = vec![cx.subscribe_in(&host, window, Self::on_host)];
+        let mut subscriptions = vec![cx.subscribe_in(&host, window, Self::on_host)];
+        // The offer about a failed test lives in the window: redraw when it changes.
+        if let Some(app) = app.upgrade() {
+            subscriptions.push(cx.observe(&app, |_, _, cx| cx.notify()));
+        }
         let mut form = Self {
             app,
             backend,
@@ -710,6 +715,36 @@ impl ConnectionForm {
         }
     }
 
+    /// Shows what a test said. A failure is also offered to the assistant.
+    fn show_report(&mut self, reply: &Value, config: &ConnectionConfig, cx: &mut Context<Self>) {
+        let (ok, text) = test_report(reply);
+        self.message = Some((ok, text.clone()));
+        if let Some(app) = self.app.upgrade() {
+            let config = config.clone();
+            app.update(cx, |app, cx| {
+                if ok {
+                    app.drop_connection_fix(FixSource::Form);
+                } else {
+                    app.offer_connection_fix(FixSource::Form, &config, text.to_string(), cx);
+                }
+            });
+        }
+    }
+
+    /// Sends the failed test to the assistant.
+    fn ask_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(app) = self.app.upgrade() {
+            app.update(cx, |app, cx| app.ask_connection_fix(window, cx));
+        }
+    }
+
+    /// Takes the offer away.
+    fn close_fix(&mut self, cx: &mut Context<Self>) {
+        if let Some(app) = self.app.upgrade() {
+            app.update(cx, |app, cx| app.dismiss_connection_fix(cx));
+        }
+    }
+
     fn test(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let profile = match self.collect(cx) {
             Ok(profile) => profile,
@@ -724,13 +759,14 @@ impl ConnectionForm {
         cx.notify();
         let backend = self.backend.clone();
         let config = profile.config.clone();
+        let shown = config.clone();
         run_backend(
             cx,
             backend,
             move |_| async move { diagnose::connection_test(config).await },
             move |this, reply, cx| {
                 this.testing = false;
-                this.message = Some(test_report(&reply));
+                this.show_report(&reply, &shown, cx);
                 cx.notify();
             },
         );
@@ -775,6 +811,7 @@ impl ConnectionForm {
         cx.notify();
         let dialog = window.window_handle();
         let config = profile.config.clone();
+        let shown = config.clone();
         run_backend(
             cx,
             self.backend.clone(),
@@ -786,7 +823,7 @@ impl ConnectionForm {
                     if quick && hint(reply["error"].as_str().unwrap_or("")) == Some("auth") {
                         this.notice = Some(i18n::t("connectionDialog.needsPassword").into());
                     } else {
-                        this.message = Some(test_report(&reply));
+                        this.show_report(&reply, &shown, cx);
                     }
                     cx.notify();
                     return;
@@ -1240,6 +1277,20 @@ impl Render for ConnectionForm {
                 )
         });
 
+        let fix = self
+            .app
+            .upgrade()
+            .and_then(|app| app.read(cx).connection_fix_view(FixSource::Form))
+            .map(|view| {
+                card(
+                    &view,
+                    1,
+                    false,
+                    cx,
+                    |form: &mut Self, window, cx| form.ask_fix(window, cx),
+                    |form: &mut Self, _, cx| form.close_fix(cx),
+                )
+            });
         let message = self.message.as_ref().map(|(ok, text)| {
             div()
                 .text_color(if *ok {
@@ -1315,6 +1366,7 @@ impl Render for ConnectionForm {
             .child(advanced_toggle)
             .children(advanced)
             .children(message)
+            .children(fix)
             .child(buttons)
     }
 }
@@ -1425,6 +1477,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<ConnectionForm> {
+        // An offer left from an earlier dialog is not this one's.
+        self.drop_connection_fix(FixSource::Form);
         let app = cx.weak_entity();
         let backend = self.backend.clone();
         cx.new(|cx| ConnectionForm::new(app, backend, existing, window, cx))

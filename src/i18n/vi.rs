@@ -1016,6 +1016,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("result.exportCsv", "Xuất CSV"),
     ("result.exportJson", "Xuất JSON"),
     ("result.noRows", "Truy vấn không trả về dòng nào."),
+    ("error.copy", "Sao chép"),
     ("fix.button", "Giải thích và sửa"),
     (
         "fix.sends",

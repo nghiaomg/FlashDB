@@ -23,6 +23,7 @@ use crate::core::storage::store::Store;
 use crate::core::storage::vault::SystemVault;
 use crate::features::admin::diagnostics::DiagnosticsTab;
 use crate::features::chat::session as chat;
+use crate::features::connections::connection_fix::{ConnectionFix, FixSource};
 use crate::features::connections::local;
 use crate::features::query::completion;
 use crate::features::query::query_tab::QueryTab;
@@ -341,6 +342,8 @@ pub struct AppView {
     pub(crate) export_runs: u64,
     /// Fixes asked of the model, to tell their replies apart.
     pub(crate) fix_asked: u64,
+    /// A failed connection, with the offer to ask the assistant about it.
+    pub(crate) connection_fix: Option<ConnectionFix>,
     /// Table and column names per connection, for editor completion.
     pub(crate) schemas: std::collections::HashMap<String, completion::SharedSchema>,
     filter: Entity<InputState>,
@@ -466,6 +469,7 @@ impl AppView {
             export: None,
             export_runs: 0,
             fix_asked: 0,
+            connection_fix: None,
             filter,
             snippet_search,
             closed_folders: Default::default(),
@@ -660,6 +664,7 @@ impl AppView {
                     this.reconnecting = None;
                 }
                 if reply["ok"].as_bool() == Some(true) {
+                    this.drop_connection_fix(FixSource::List);
                     this.connected.insert(id.clone());
                     this.load_tables_of(&id, cx);
                     this.active_connection = Some(id.clone());
@@ -684,6 +689,9 @@ impl AppView {
                         "{}: {message}",
                         i18n::t("connectionList.connectionFailed")
                     ));
+                    if let Some(config) = this.profile(&id).map(|profile| profile.config.clone()) {
+                        this.offer_connection_fix(FixSource::List, &config, message, cx);
+                    }
                 }
                 cx.notify();
             },
@@ -1377,6 +1385,7 @@ impl Render for AppView {
                             .child(self.render_sidebar(cx))
                             .child(self.render_main(cx)),
                     )
+                    .children(self.connection_list_card(cx))
                     .child(self.render_statusbar(cx)),
             })
     }
