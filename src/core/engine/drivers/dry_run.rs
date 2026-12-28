@@ -1,5 +1,6 @@
 //! Trying a change out and taking it back.
 
+use super::clickhouse::NO_TRANSACTIONS;
 use super::duck::run_duckdb;
 use super::mysql::{one_mysql_statement, run_mysql_locked};
 use super::postgres::run_pg;
@@ -192,6 +193,7 @@ impl Conn {
                 guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
                 Ok(DryRun::new(before, done?))
             }
+            ConnKind::ClickHouse(_) => Err(NO_TRANSACTIONS.to_string()),
             ConnKind::Sqlite(conn) => {
                 let (conn, statement) = (conn.clone(), statement.to_string());
                 let select = select.map(str::to_string);

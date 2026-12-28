@@ -11,6 +11,7 @@ pub enum Driver {
     MySql,
     DuckDb,
     Sqlite,
+    ClickHouse,
     MongoDb,
     Redis,
 }
@@ -27,6 +28,7 @@ impl Driver {
             Driver::Postgres => 5432,
             Driver::MySql => 3306,
             Driver::DuckDb | Driver::Sqlite => 0,
+            Driver::ClickHouse => 8123,
             Driver::MongoDb => 27017,
             Driver::Redis => 6379,
         }
@@ -40,7 +42,7 @@ impl Driver {
     pub fn is_sql(self) -> bool {
         matches!(
             self,
-            Driver::Postgres | Driver::MySql | Driver::DuckDb | Driver::Sqlite
+            Driver::Postgres | Driver::MySql | Driver::DuckDb | Driver::Sqlite | Driver::ClickHouse
         )
     }
 }

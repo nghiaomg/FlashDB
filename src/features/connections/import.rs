@@ -167,6 +167,7 @@ fn dbeaver_driver(provider: &str) -> Option<Driver> {
         "postgresql" => Driver::Postgres,
         "mysql" => Driver::MySql,
         "duckdb" => Driver::DuckDb,
+        "clickhouse" => Driver::ClickHouse,
         "sqlite" => Driver::Sqlite,
         "mongodb" => Driver::MongoDb,
         "redis" => Driver::Redis,

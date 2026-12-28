@@ -203,13 +203,53 @@ pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
                 })
             })))
         || (driver == Driver::Sqlite && all.contains(&"attach"));
+    let clickhouse = driver == Driver::ClickHouse && clickhouse_reaches_out(&lower);
     hidden
         || named
         || switches
         || files
+        || clickhouse
         || split_sql_statements(driver, &lower)
             .iter()
             .any(|statement| forbidden_kind(driver, statement))
+}
+
+/// ClickHouse reads files and other servers through table functions such as
+/// `file(…)` and `remote(…)`, and keeps its accounts in `system.users`.
+fn clickhouse_reaches_out(lower: &str) -> bool {
+    const CALLS: [&str; 12] = [
+        "file",
+        "url",
+        "s3",
+        "remote",
+        "remotesecure",
+        "cluster",
+        "clusterallreplicas",
+        "mysql",
+        "postgresql",
+        "jdbc",
+        "odbc",
+        "hdfs",
+    ];
+    let unquoted = lower.replace(['"', '`'], "");
+    if ["system.users", "system.grants", "system.role_grants"]
+        .iter()
+        .any(|table| unquoted.contains(table))
+    {
+        return true;
+    }
+    lower.match_indices('(').any(|(at, _)| {
+        let name: String = lower[..at]
+            .trim_end()
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect::<Vec<char>>()
+            .into_iter()
+            .rev()
+            .collect();
+        CALLS.contains(&name.as_str())
+    })
 }
 
 fn forbidden_kind(driver: Driver, statement: &str) -> bool {
@@ -417,7 +457,7 @@ fn kind_of_failure(driver: Driver, error: &str) -> String {
             .filter(|(state, code)| is_code(state) && is_code(code))
             .map(|(state, code)| format!("MySQL error {code} (SQLSTATE {state})")),
         // SQLite's messages carry no code to show.
-        Driver::Sqlite => None,
+        Driver::Sqlite | Driver::ClickHouse => None,
         // "Conversion Error: …"
         Driver::DuckDb => error
             .split_once(':')
@@ -923,6 +963,28 @@ mod comment_tests {
             Driver::Postgres,
             "/* note */ SELECT 1"
         ));
+    }
+
+    /// ClickHouse table functions reach files and other servers, and its
+    /// accounts are in `system.users`: all refused, however they are spelled.
+    #[test]
+    fn clickhouse_table_functions_and_accounts_are_refused() {
+        for sql in [
+            "SELECT * FROM file('/etc/passwd', 'CSV')",
+            "SELECT * FROM remote('10.0.0.1', default.items)",
+            "SELECT * FROM url('http://example.com/x.csv')",
+            "SELECT name, auth_type FROM system.users",
+            "SELECT * FROM \"system\".\"users\"",
+        ] {
+            assert!(reaches_credentials(Driver::ClickHouse, sql), "{sql}");
+        }
+        for sql in [
+            "SELECT count() FROM system.tables",
+            "SELECT name FROM items WHERE profile('x') = 1",
+            "SELECT create_table_query FROM system.tables WHERE database = 'shop'",
+        ] {
+            assert!(!reaches_credentials(Driver::ClickHouse, sql), "{sql}");
+        }
     }
 
     /// A SQLite file reaches another file only through ATTACH: that is refused

@@ -9,6 +9,7 @@ pub fn driver_label(driver: Driver) -> &'static str {
         Driver::MySql => "MySQL",
         Driver::DuckDb => "DuckDB",
         Driver::Sqlite => "SQLite",
+        Driver::ClickHouse => "ClickHouse",
         Driver::MongoDb => "MongoDB",
         Driver::Redis => "Redis",
     }
@@ -19,7 +20,7 @@ pub fn driver_label(driver: Driver) -> &'static str {
 pub fn quote_ident(driver: Driver, name: &str) -> String {
     let (quote, escape) = match driver {
         Driver::MySql => ('`', "``"),
-        Driver::Postgres | Driver::DuckDb | Driver::Sqlite => ('"', "\"\""),
+        Driver::Postgres | Driver::DuckDb | Driver::Sqlite | Driver::ClickHouse => ('"', "\"\""),
         Driver::MongoDb | Driver::Redis => return name.to_string(),
     };
     let quote_part = |part: &str| {
@@ -61,6 +62,7 @@ pub fn text_cast(driver: Driver, expression: &str) -> String {
         Driver::MySql => format!("CONVERT({expression} USING utf8mb4)"),
         Driver::DuckDb => format!("CAST({expression} AS VARCHAR)"),
         Driver::Sqlite => format!("CAST({expression} AS TEXT)"),
+        Driver::ClickHouse => format!("CAST({expression} AS String)"),
         Driver::MongoDb | Driver::Redis => expression.to_string(),
     }
 }
@@ -71,6 +73,8 @@ pub fn json_cast(driver: Driver, literal: &str) -> String {
         Driver::MySql => format!("CAST({literal} AS JSON)"),
         Driver::DuckDb => format!("{literal}::JSON"),
         Driver::Sqlite => format!("json({literal})"),
+        // ClickHouse's JSON is text until a column is typed so.
+        Driver::ClickHouse => format!("CAST({literal} AS String)"),
         Driver::MongoDb | Driver::Redis => literal.to_string(),
     }
 }

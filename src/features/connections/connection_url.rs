@@ -374,6 +374,30 @@ fn parse_mongo_url(raw: &str) -> Result<ParsedConnection, UrlParseError> {
     Ok(parsed)
 }
 
+/// `clickhouse://user:password@host:port/database`, or `clickhouses://` over TLS.
+fn parse_clickhouse_url(text: &str) -> Result<ParsedConnection, UrlParseError> {
+    let trimmed = text.trim();
+    let tls = trimmed.to_ascii_lowercase().starts_with("clickhouses:");
+    // The URL is read as HTTP, which the server speaks on this port.
+    let rest = trimmed
+        .split_once(':')
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    let http = format!("{}:{rest}", if tls { "https" } else { "http" });
+    let url = Url::parse(&http).map_err(UrlParseError::invalid)?;
+    let mut parsed = base_parsed(Driver::ClickHouse, url.port().unwrap_or(8123));
+    parsed.host = url
+        .host_str()
+        .filter(|h| !h.is_empty())
+        .unwrap_or("localhost")
+        .to_string();
+    parsed.database = pathname_database(&url);
+    parsed.user = decode_component(url.username());
+    parsed.password = decode_component(url.password().unwrap_or(""));
+    parsed.ssl = if tls { Ssl::On } else { Ssl::Off };
+    Ok(parsed)
+}
+
 fn parse_redis_url(text: &str) -> Result<ParsedConnection, UrlParseError> {
     let trimmed = text.trim();
     let url = Url::parse(trimmed).map_err(UrlParseError::invalid)?;
@@ -460,6 +484,9 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnection, UrlParseErr
     }
     if lower.starts_with("duckdb:") {
         return parse_duckdb_url(trimmed);
+    }
+    if lower.starts_with("clickhouse://") || lower.starts_with("clickhouses://") {
+        return parse_clickhouse_url(trimmed);
     }
     if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
         let parsed = parse_postgres_url(trimmed)?;
@@ -668,6 +695,20 @@ pub fn format_connection_url(config: &ConnectionConfig, include_password: bool) 
         Driver::Sqlite => {
             let path = config.database.clone();
             format!("sqlite://{path}")
+        }
+        Driver::ClickHouse => {
+            let scheme = if Ssl::from_setting(config.ssl.as_ref()).is_enabled() {
+                "clickhouses"
+            } else {
+                "clickhouse"
+            };
+            format!(
+                "{scheme}://{}{}:{}/{}",
+                credentials(config, include_password),
+                config.host,
+                config.port,
+                encode_component(&config.database)
+            )
         }
     }
 }

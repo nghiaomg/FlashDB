@@ -288,6 +288,9 @@ impl Conn {
         match self.driver() {
             Driver::MongoDb => Err("EXPLAIN is not available for MongoDB".to_string()),
             Driver::Redis => Err("EXPLAIN is not available for Redis".to_string()),
+            Driver::ClickHouse => {
+                Err("EXPLAIN is not available for ClickHouse in FlashDB yet".to_string())
+            }
             Driver::Postgres => {
                 let out = self
                     .run_query(&format!("EXPLAIN (FORMAT JSON) {sql}"))

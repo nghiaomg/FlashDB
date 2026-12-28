@@ -18,6 +18,8 @@ pub(crate) enum Kind {
 /// sees a string or a comment, or the other way round.
 pub(crate) fn tokenize(driver: Driver, sql: &str) -> Vec<(Kind, &str)> {
     let mysql = driver == Driver::MySql;
+    // MySQL and ClickHouse escape with `\` inside a string.
+    let backslash_strings = matches!(driver, Driver::MySql | Driver::ClickHouse);
     // DuckDB reads strings and comments as PostgreSQL does.
     let postgres = matches!(driver, Driver::Postgres | Driver::DuckDb);
     let mut tokens: Vec<(Kind, &str)> = Vec::new();
@@ -26,8 +28,8 @@ pub(crate) fn tokenize(driver: Driver, sql: &str) -> Vec<(Kind, &str)> {
         let next = rest[first.len_utf8()..].chars().next();
         let (kind, length) = match first {
             '\'' => {
-                // MySQL escapes with `\` in every string, PostgreSQL in E'…'.
-                let escapes = mysql
+                // MySQL and ClickHouse escape with `\` in every string, PostgreSQL in E'…'.
+                let escapes = backslash_strings
                     || tokens.last().is_some_and(|(kind, text)| {
                         *kind == Kind::Word && text.eq_ignore_ascii_case("e")
                     });

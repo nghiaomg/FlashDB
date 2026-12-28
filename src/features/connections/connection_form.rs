@@ -23,11 +23,12 @@ use gpui_kit::*;
 use serde_json::Value;
 use std::sync::Arc;
 
-const DRIVERS: [Driver; 6] = [
+const DRIVERS: [Driver; 7] = [
     Driver::Postgres,
     Driver::MySql,
     Driver::DuckDb,
     Driver::Sqlite,
+    Driver::ClickHouse,
     Driver::MongoDb,
     Driver::Redis,
 ];
@@ -1343,6 +1344,7 @@ fn defaults(driver: Driver) -> (&'static str, &'static str) {
     match driver {
         Driver::Postgres => ("postgres", "postgres"),
         Driver::MySql => ("root", ""),
+        Driver::ClickHouse => ("default", "default"),
         Driver::DuckDb | Driver::Sqlite | Driver::MongoDb | Driver::Redis => ("", ""),
     }
 }

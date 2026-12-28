@@ -58,6 +58,8 @@ impl Conn {
             Driver::DuckDb => "SELECT DISTINCT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'pg_catalog') ORDER BY schema_name".to_string(),
             // A SQLite file is one database, whose tables all sit in `main`.
             Driver::Sqlite => return Ok(vec!["main".to_string()]),
+            // ClickHouse calls its schemas databases.
+            Driver::ClickHouse => "SELECT name FROM system.databases ORDER BY name".to_string(),
             Driver::MongoDb | Driver::Redis => unreachable!(),
         };
         let out = self.run_query(&sql).await?;
@@ -78,6 +80,8 @@ impl Conn {
             Driver::MySql => {
                 "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') ORDER BY schema_name"
             }
+            // ClickHouse's databases are its schemas, which the tree already lists.
+            Driver::ClickHouse => return self.schemas().await,
             // A DuckDB connection is one file: there is no server to switch databases on.
             Driver::DuckDb | Driver::Sqlite => {
                 return Err(
@@ -102,6 +106,15 @@ impl Conn {
                 return Ok(Vec::new());
             }
             return Ok(self.run_query(SQLITE_TABLES).await?.rows);
+        }
+        if self.driver() == Driver::ClickHouse {
+            let sql = format!(
+                "SELECT database AS table_schema, name AS table_name, \
+                 if(engine LIKE '%View', 'VIEW', 'BASE TABLE') AS table_type \
+                 FROM system.tables WHERE database = {} ORDER BY table_type, table_name",
+                crate::core::sql::quote::string_literal(Driver::ClickHouse, schema)
+            );
+            return Ok(self.run_query(&sql).await?.rows);
         }
         let driver = self.driver();
         let columns = ["table_schema", "table_name", "table_type"]
@@ -139,6 +152,23 @@ impl Conn {
                 crate::core::sql::quote::string_literal(Driver::Sqlite, table)
             );
             return Ok(self.run_query(&sql).await?.rows);
+        }
+        if self.driver() == Driver::ClickHouse {
+            let sql = format!(
+                "SELECT name AS column_name, type AS data_type, \
+                 if(type LIKE 'Nullable(%', 'YES', 'NO') AS is_nullable, \
+                 nullIf(default_expression, '') AS column_default, \
+                 NULL AS character_maximum_length \
+                 FROM system.columns WHERE database = {} AND table = {}",
+                crate::core::sql::quote::string_literal(Driver::ClickHouse, schema),
+                crate::core::sql::quote::string_literal(Driver::ClickHouse, table)
+            );
+            // The server keeps no column position, so the table's order is numbered here.
+            let mut rows = self.run_query(&sql).await?.rows;
+            for (index, row) in rows.iter_mut().enumerate() {
+                row.insert("ordinal_position".to_string(), Value::from(index + 1));
+            }
+            return Ok(rows);
         }
         let driver = self.driver();
         let columns = [
@@ -299,6 +329,22 @@ impl Conn {
                     .and_then(|value| value.as_str().map(str::to_string))
                     .ok_or_else(|| "The object was not found".to_string())
             }
+            Driver::ClickHouse => {
+                if !matches!(kind, "table" | "view") {
+                    return Err(format!("No source for a {kind} here"));
+                }
+                let ConnKind::ClickHouse(session) = &self.inner else {
+                    return Err("This needs a ClickHouse connection".to_string());
+                };
+                let object = format!(
+                    "{}.{}",
+                    crate::core::sql::quote::quote_ident(driver, schema),
+                    crate::core::sql::quote::quote_ident(driver, name)
+                );
+                session
+                    .raw_text(&format!("SHOW CREATE TABLE {object} FORMAT TSVRaw"))
+                    .await
+            }
             _ => Err("This engine has no source for this object".to_string()),
         }
     }
@@ -323,6 +369,13 @@ impl Conn {
                  FROM pragma_index_list({table}) AS il JOIN pragma_index_info(il.name) AS ii \
                  GROUP BY il.name ORDER BY il.name",
                 table = crate::core::sql::quote::string_literal(driver, table)
+            ),
+            // ClickHouse's index is its sorting key, which orders the rows on disk.
+            Driver::ClickHouse => format!(
+                "SELECT 'ORDER BY' AS indexname, sorting_key AS indexdef FROM system.tables \
+                 WHERE database = {} AND name = {} AND sorting_key != ''",
+                crate::core::sql::quote::string_literal(driver, schema),
+                crate::core::sql::quote::string_literal(driver, table)
             ),
             Driver::Postgres => format!(
                 "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = {} AND tablename = {} ORDER BY indexname",
@@ -369,6 +422,15 @@ impl Conn {
             let sql = format!(
                 "SELECT name AS column_name FROM pragma_table_info({}) WHERE pk > 0 ORDER BY pk",
                 crate::core::sql::quote::string_literal(Driver::Sqlite, table)
+            );
+            return Ok(self.run_query(&sql).await?.rows);
+        }
+        if self.driver() == Driver::ClickHouse {
+            let sql = format!(
+                "SELECT name AS column_name FROM system.columns \
+                 WHERE database = {} AND table = {} AND is_in_primary_key = 1",
+                crate::core::sql::quote::string_literal(Driver::ClickHouse, schema),
+                crate::core::sql::quote::string_literal(Driver::ClickHouse, table)
             );
             return Ok(self.run_query(&sql).await?.rows);
         }

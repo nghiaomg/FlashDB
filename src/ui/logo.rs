@@ -9,7 +9,7 @@ use gpui_kit::*;
 use std::sync::{Arc, LazyLock};
 
 /// In the order of [`index`].
-static LOGOS: LazyLock<[Arc<Image>; 6]> = LazyLock::new(|| {
+static LOGOS: LazyLock<[Arc<Image>; 7]> = LazyLock::new(|| {
     [
         include_bytes!("../../assets/logos/postgresql.svg").as_slice(),
         include_bytes!("../../assets/logos/mysql.svg").as_slice(),
@@ -17,6 +17,7 @@ static LOGOS: LazyLock<[Arc<Image>; 6]> = LazyLock::new(|| {
         include_bytes!("../../assets/logos/mongodb.svg").as_slice(),
         include_bytes!("../../assets/logos/redis.svg").as_slice(),
         include_bytes!("../../assets/logos/sqlite.svg").as_slice(),
+        include_bytes!("../../assets/logos/clickhouse.svg").as_slice(),
     ]
     .map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes.to_vec())))
 });
@@ -29,6 +30,7 @@ fn index(driver: Driver) -> usize {
         Driver::MongoDb => 3,
         Driver::Redis => 4,
         Driver::Sqlite => 5,
+        Driver::ClickHouse => 6,
     }
 }
 

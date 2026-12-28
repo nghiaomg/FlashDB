@@ -33,7 +33,7 @@ pub fn activity_query(driver: Driver) -> Option<&'static str> {
              FROM information_schema.processlist ORDER BY time DESC LIMIT 500;",
         ),
         Driver::Redis => Some("CLIENT LIST"),
-        Driver::DuckDb | Driver::Sqlite | Driver::MongoDb => None,
+        Driver::DuckDb | Driver::Sqlite | Driver::ClickHouse | Driver::MongoDb => None,
     }
 }
 
@@ -122,7 +122,7 @@ pub fn kill_command(driver: Driver, id: &str, terminate: bool) -> Option<String>
         )),
         // Redis can only close the connection.
         Driver::Redis => Some(format!("CLIENT KILL ID {id}")),
-        Driver::DuckDb | Driver::Sqlite | Driver::MongoDb => None,
+        Driver::DuckDb | Driver::Sqlite | Driver::ClickHouse | Driver::MongoDb => None,
     }
 }
 

@@ -4,7 +4,7 @@
 
 # FlashDB
 
-**One small, fast desktop client for PostgreSQL, MySQL, DuckDB, MongoDB and Redis.**<br>
+**One small, fast desktop client for PostgreSQL, MySQL, SQLite, ClickHouse, DuckDB, MongoDB and Redis.**<br>
 Ask in plain words, or write the query yourself. Pure Rust, GPU-rendered, no web view.
 
 [![Release](https://img.shields.io/github/v/release/nghiaomg/FlashDB?style=flat-square&color=111)](https://github.com/nghiaomg/FlashDB/releases/latest)
@@ -187,6 +187,8 @@ an app reads it.
 | ----------------- | ---------------------------------------- | ----- |
 | PostgreSQL        | `tokio-postgres` 0.7 + `postgres-native-tls` | TLS modes `off`, `prefer`, `require`. Statement and connect timeouts. |
 | MySQL / MariaDB   | `mysql_async` 0.34 (minimal features)    | Plans normalised for the grid. |
+| SQLite            | `rusqlite` 0.44 (bundled)                | One file, or `:memory:`. Compiles SQLite from source. |
+| ClickHouse        | HTTP interface through `reqwest`         | Port 8123, or 8443 over TLS. No transactions: a script is not one unit. Edits are `ALTER TABLE … UPDATE/DELETE` mutations. |
 | DuckDB            | `duckdb` 1 (bundled)                     | Compiles DuckDB from source, which is slow on the first build. |
 | MongoDB           | `mongodb` 3.x                            | Collections browsed as tables. |
 | Redis             | `redis` 1.x (tokio, connection manager)  | Key browsing via the schema explorer. |
@@ -207,7 +209,7 @@ src/
                        session restore
   core/                What features share and that draws nothing
     model/             Drivers, profiles, snapshots and other saved types
-    engine/            PostgreSQL, MySQL, DuckDB, MongoDB, Redis, SSH tunnel
+    engine/            PostgreSQL, MySQL, SQLite, ClickHouse, DuckDB, MongoDB, Redis, SSH tunnel
       drivers/         One connection type over the five engines
     sql/               Lexer, statement splitting, quoting, builders, dry run
     security/          Read-only rules and secret masking

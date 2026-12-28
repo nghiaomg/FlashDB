@@ -293,6 +293,15 @@ async fn describe(
             table.create = rows.first().map(|row| text(row, "sql")).unwrap_or_default();
             table.columns = plain(&table.info);
         }
+        Driver::ClickHouse => {
+            let rows = query(backend, id, &format!("SHOW CREATE TABLE {name}")).await?;
+            let create = rows
+                .first()
+                .map(|row| text(row, "statement"))
+                .unwrap_or_default();
+            table.create = format!("{create};");
+            table.columns = plain(&table.info);
+        }
         Driver::Sqlite => {
             let rows = query(
                 backend,

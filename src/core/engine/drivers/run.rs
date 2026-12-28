@@ -1,5 +1,6 @@
 //! Running statements and scripts, in pages and in transactions.
 
+use super::clickhouse::{NO_TRANSACTIONS, export_clickhouse, run_clickhouse_script};
 use super::duck::{duckdb_transaction, export_duckdb, run_duckdb_async, run_duckdb_statement};
 use super::mysql::{
     export_mysql, mysql_transaction, one_mysql_statement, run_mysql_all, run_mysql_locked,
@@ -249,6 +250,10 @@ impl Conn {
             Driver::Sqlite => {
                 format!("SELECT name FROM pragma_table_info({table}) WHERE pk > 0 ORDER BY pk")
             }
+            Driver::ClickHouse => format!(
+                "SELECT name FROM system.columns WHERE database = COALESCE({schema}, currentDatabase()) \
+                 AND table = {table} AND is_in_primary_key = 1"
+            ),
             Driver::MongoDb | Driver::Redis => return Vec::new(),
         };
         let Ok(output) = self.run_query(&sql).await else {
@@ -381,6 +386,9 @@ impl Conn {
                 })
                 .await;
             }
+            ConnKind::ClickHouse(session) => {
+                export_clickhouse(session, statement, &mut writer).await?;
+            }
             ConnKind::Mongo(_) | ConnKind::Redis(_) => {}
         }
         writer.finish()
@@ -415,6 +423,8 @@ impl Conn {
             ConnKind::Sqlite(conn) => {
                 run_sqlite_script(conn.clone(), &self.canceller, statements.to_vec()).await
             }
+            // Each statement is its own request; the server refuses writes when the session is read-only.
+            ConnKind::ClickHouse(session) => run_clickhouse_script(session, statements).await,
             ConnKind::DuckDb(conn) => {
                 let statements = statements.to_vec();
                 on_local_db(conn.clone(), &self.canceller, move |guard, run| {
@@ -492,6 +502,7 @@ impl Conn {
                 // `PRAGMA query_only` set by `make_read_only` keeps the file unwritten.
                 run_sqlite_script(conn.clone(), &self.canceller, statements.to_vec()).await
             }
+            ConnKind::ClickHouse(session) => run_clickhouse_script(session, statements).await,
             ConnKind::DuckDb(conn) => {
                 let statements = statements.to_vec();
                 on_local_db(conn.clone(), &self.canceller, move |guard, run| {
@@ -547,6 +558,12 @@ impl Conn {
                 let outputs = run_sqlite_script(conn.clone(), &self.canceller, statements).await?;
                 Ok(QueryOutput::last_row_output(outputs))
             }
+            ConnKind::ClickHouse(session) => {
+                let statements =
+                    crate::core::sql::split::split_sql_statements(Driver::ClickHouse, sql);
+                let outputs = run_clickhouse_script(session, &statements).await?;
+                Ok(QueryOutput::last_row_output(outputs))
+            }
             ConnKind::DuckDb(conn) => {
                 run_duckdb_async(conn.clone(), &self.canceller, sql.to_string()).await
             }
@@ -594,6 +611,7 @@ impl Conn {
                 .await
                 .err()
                 .filter(|error| error.starts_with("Server error: ")),
+            ConnKind::ClickHouse(_) => None,
             ConnKind::Sqlite(conn) => {
                 if statement.contains(';') {
                     return None;
@@ -644,6 +662,7 @@ impl Conn {
                 mysql_transaction(&mut guard, statements).await
             }
             ConnKind::Sqlite(conn) => sqlite_transaction(conn.clone(), statements.to_vec()).await,
+            ConnKind::ClickHouse(_) => Err(NO_TRANSACTIONS.to_string()),
             ConnKind::DuckDb(conn) => duckdb_transaction(conn.clone(), statements.to_vec()).await,
             ConnKind::Mongo(session) => session.transaction(statements).await,
             ConnKind::Redis(session) => session.transaction(statements).await,

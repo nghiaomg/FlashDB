@@ -1,6 +1,7 @@
 //! One live session per connection, whatever the engine: opening it, keeping it
 //! read-only and the calls only MongoDB and Redis answer.
 
+mod clickhouse;
 mod dry_run;
 mod duck;
 mod mysql;
@@ -17,6 +18,7 @@ pub use plan::EXPLAIN_ONE;
 pub use run::RUNS_ONCE;
 pub use run::first_rows;
 
+use self::clickhouse::{ClickHouseSession, open_clickhouse};
 use self::duck::{open_duckdb, open_duckdb_for_reading};
 use self::mysql::open_mysql;
 use self::postgres::{open_postgres, postgres_error};
@@ -51,6 +53,7 @@ enum ConnKind {
     MySql(Arc<AsyncMutex<mysql_async::Conn>>),
     DuckDb(Arc<StdMutex<duckdb::Connection>>),
     Sqlite(Arc<StdMutex<rusqlite::Connection>>),
+    ClickHouse(Arc<ClickHouseSession>),
     Mongo(MongoSession),
     Redis(RedisSession),
 }
@@ -86,6 +89,7 @@ impl Conn {
             ConnKind::MySql(_) => Driver::MySql,
             ConnKind::DuckDb(_) => Driver::DuckDb,
             ConnKind::Sqlite(_) => Driver::Sqlite,
+            ConnKind::ClickHouse(_) => Driver::ClickHouse,
             ConnKind::Mongo(_) => Driver::MongoDb,
             ConnKind::Redis(_) => Driver::Redis,
         }
@@ -135,6 +139,7 @@ impl Conn {
             Driver::DuckDb => open_duckdb(&config)?,
             Driver::Sqlite if reading => open_sqlite_for_reading(&config)?,
             Driver::Sqlite => open_sqlite(&config)?,
+            Driver::ClickHouse => (open_clickhouse(&config).await?, Canceller::None),
             Driver::MongoDb => (
                 ConnKind::Mongo(MongoSession::open(&config).await?),
                 Canceller::None,
@@ -210,6 +215,7 @@ impl Conn {
                     .execute_batch("PRAGMA query_only = ON")
                     .map_err(driver_error)?;
             }
+            ConnKind::ClickHouse(session) => session.make_read_only(),
             ConnKind::DuckDb(_) | ConnKind::Mongo(_) | ConnKind::Redis(_) => {}
         }
         self.read_only = true;

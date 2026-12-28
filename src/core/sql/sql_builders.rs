@@ -219,10 +219,14 @@ pub fn build_row_updates(
             .map(|pk| holds(driver, pk, pk_values.get(pk), None))
             .collect::<Vec<_>>()
             .join(" AND ");
-        statements.push(format!(
-            "UPDATE {} SET {set_clause} WHERE {where_clause}",
-            dialect::quote_qualified(driver, schema, table)
-        ));
+        let target = dialect::quote_qualified(driver, schema, table);
+        statements.push(match driver {
+            // ClickHouse changes rows by a mutation of the table, not an UPDATE.
+            Driver::ClickHouse => {
+                format!("ALTER TABLE {target} UPDATE {set_clause} WHERE {where_clause}")
+            }
+            _ => format!("UPDATE {target} SET {set_clause} WHERE {where_clause}"),
+        });
     }
     statements
 }
@@ -261,7 +265,10 @@ pub fn build_delete_sql(
             .collect::<Vec<_>>()
             .join(" AND ")
     };
-    format!("DELETE FROM {table_ident} WHERE {where_clause}")
+    match driver {
+        Driver::ClickHouse => format!("ALTER TABLE {table_ident} DELETE WHERE {where_clause}"),
+        _ => format!("DELETE FROM {table_ident} WHERE {where_clause}"),
+    }
 }
 
 /// Best-guess PostgreSQL OID from a declared SQL type name.
