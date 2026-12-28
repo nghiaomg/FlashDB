@@ -31,6 +31,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "chat.accessHint",
         "Full access runs writes too, without asking. A read-only connection still refuses writes.",
     ),
+    ("chat.accessFullNote", "Writes run too, without asking."),
     ("chat.shareRows", "AI sees results"),
     (
         "chat.shareRowsHint",

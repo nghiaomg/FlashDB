@@ -31,6 +31,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "chat.accessHint",
         "Toàn quyền chạy cả lệnh ghi mà không hỏi. Kết nối chỉ đọc vẫn không ghi được.",
     ),
+    ("chat.accessFullNote", "Lệnh ghi cũng chạy, không hỏi."),
     ("chat.shareRows", "AI thấy kết quả"),
     (
         "chat.shareRowsHint",

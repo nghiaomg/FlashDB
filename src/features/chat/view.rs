@@ -713,16 +713,19 @@ impl AppView {
                         });
                     menu = menu.item(item.checked(choice == access));
                 }
-                menu.separator()
-                    .item(
-                        ui::menu_item(&this, i18n::t("chat.shareRows"), move |this, _, cx| {
-                            let on = !this.chat.share_rows;
-                            this.set_share_rows(on, cx)
-                        })
-                        .checked(share_rows),
-                    )
-                    .separator()
-                    .label(i18n::t("chat.accessHint"))
+                let menu = menu.separator().item(
+                    ui::menu_item(&this, i18n::t("chat.shareRows"), move |this, _, cx| {
+                        let on = !this.chat.share_rows;
+                        this.set_share_rows(on, cx)
+                    })
+                    .checked(share_rows),
+                );
+                // A menu line does not wrap, so the note is short and only says
+                // what full access changes; Settings has the whole explanation.
+                match access {
+                    AiAccess::Full => menu.separator().label(i18n::t("chat.accessFullNote")),
+                    _ => menu,
+                }
             })
             .into_any_element()
     }
