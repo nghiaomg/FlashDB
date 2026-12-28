@@ -81,15 +81,36 @@ impl AppView {
             .child(self.render_sidebar_footer(cx))
     }
 
-    /// The icon row at the foot of the sidebar, where Settings lives.
+    /// The row at the foot of the sidebar: Activity and Snippets, and Settings
+    /// as an icon on the right.
     fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         h_flex()
             .h(px(36.))
             .flex_shrink_0()
             .px_2()
+            .gap_1()
             .items_center()
             .border_t_1()
             .border_color(cx.theme().border)
+            .child(
+                Button::new("sidebar-activity")
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Activity))
+                    .label(i18n::t("activity.title"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx))),
+            )
+            .child(
+                Button::new("sidebar-snippets")
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::BookOpen))
+                    .label(i18n::t("titlebar.snippets"))
+                    .selected(self.show_snippets)
+                    .tooltip(i18n::t("titlebar.toggleSnippets"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx))),
+            )
+            .child(div().flex_1())
             .child(
                 Button::new("sidebar-settings")
                     .ghost()

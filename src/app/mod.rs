@@ -1104,23 +1104,14 @@ impl AppView {
             .child(div().flex_1())
             .children((!self.is_first_run()).then(|| self.render_mode_switch(cx)))
             .child(div().flex_1())
-            .children((!self.is_first_run()).then(|| {
+            // Classic mode keeps Activity and Snippets at the foot of the sidebar.
+            .children((self.mode == Mode::Chat && !self.is_first_run()).then(|| {
                 Button::new("toolbar-activity")
                     .ghost()
                     .small()
                     .label(i18n::t("activity.title"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
             }))
-            .children(
-                (self.mode == Mode::Classic && !self.is_first_run()).then(|| {
-                    Button::new("toolbar-snippets")
-                        .ghost()
-                        .small()
-                        .label(i18n::t("titlebar.snippets"))
-                        .tooltip(i18n::t("titlebar.toggleSnippets"))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx)))
-                }),
-            )
             // Classic mode puts Settings at the foot of the left sidebar; chat and
             // the first-run screen have no sidebar, so they keep it here.
             .children((self.mode == Mode::Chat || self.is_first_run()).then(|| {
