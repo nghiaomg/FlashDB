@@ -1,7 +1,7 @@
 //! The settings page. It takes over the window; choices apply at once, except
 //! the model connection, which is saved as one.
 
-use crate::app::{AppView, backend_runtime};
+use crate::app::{AppView, SHORTCUTS, backend_runtime, describe_keys};
 use crate::core::llm::llm_client;
 use crate::core::llm::{Config, Message, Provider};
 use crate::core::model::theme as palettes;
@@ -829,19 +829,8 @@ impl AppView {
 }
 
 fn render_shortcuts(cx: &App) -> Div {
-    let modifier = if cfg!(target_os = "macos") {
-        "Cmd"
-    } else {
-        "Ctrl"
-    };
     let mut list = card("settings.shortcuts", IconName::Keyboard, cx);
-    for (label, key) in [
-        ("settings.shortcutNew", "T"),
-        ("settings.shortcutRun", "Enter"),
-        ("settings.shortcutClose", "W"),
-        ("settings.shortcutPalette", "K"),
-        ("settings.shortcutSettings", ","),
-    ] {
+    for shortcut in SHORTCUTS {
         let keys = div()
             .text_xs()
             .px_2()
@@ -850,8 +839,8 @@ fn render_shortcuts(cx: &App) -> Div {
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().muted)
-            .child(format!("{modifier} + {key}"));
-        list = list.child(row(label, None, keys, cx));
+            .child(describe_keys(shortcut.keys()));
+        list = list.child(row(shortcut.label, None, keys, cx));
     }
     v_flex().child(list)
 }

@@ -188,6 +188,17 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("settings.shortcutClose", "Close the tab or the settings"),
     ("settings.shortcutPalette", "Command palette"),
     ("settings.shortcutSettings", "Open settings"),
+    ("settings.shortcutNextTab", "Next tab"),
+    ("settings.shortcutPreviousTab", "Previous tab"),
+    ("settings.shortcutMode", "Switch between Chat and Classic"),
+    (
+        "settings.shortcutTheme",
+        "Switch between light and dark theme",
+    ),
+    ("settings.shortcutNewConnection", "New connection"),
+    ("settings.shortcutEr", "ER diagram of the active connection"),
+    ("settings.shortcutSnippets", "Show or hide snippets"),
+    ("settings.shortcutRefresh", "Refresh the explorer"),
     (
         "settings.aboutText",
         "A database client with a chat mode, written in Rust with GPUI.",

@@ -179,6 +179,17 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("settings.shortcutClose", "Đóng tab hoặc Cài đặt"),
     ("settings.shortcutPalette", "Bảng lệnh"),
     ("settings.shortcutSettings", "Mở Cài đặt"),
+    ("settings.shortcutNextTab", "Tab kế tiếp"),
+    ("settings.shortcutPreviousTab", "Tab trước"),
+    ("settings.shortcutMode", "Chuyển giữa Chat và Classic"),
+    (
+        "settings.shortcutTheme",
+        "Chuyển giữa giao diện sáng và tối",
+    ),
+    ("settings.shortcutNewConnection", "Kết nối mới"),
+    ("settings.shortcutEr", "Sơ đồ ER của kết nối đang chọn"),
+    ("settings.shortcutSnippets", "Hiện hoặc ẩn snippet"),
+    ("settings.shortcutRefresh", "Làm mới Explorer"),
     (
         "settings.aboutText",
         "Ứng dụng quản lý database có chế độ chat, viết bằng Rust và GPUI.",

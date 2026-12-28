@@ -20,6 +20,16 @@ pub struct SchemaNode {
 }
 
 impl AppView {
+    /// Reads the schema list of the connection being browsed again.
+    pub fn refresh_explorer(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.active_connection.clone() else {
+            return;
+        };
+        if self.connected.contains(&id) {
+            self.load_schemas(id, cx);
+        }
+    }
+
     pub fn load_schemas(&mut self, connection_id: String, cx: &mut Context<Self>) {
         self.explorer = Explorer {
             connection: Some(connection_id.clone()),

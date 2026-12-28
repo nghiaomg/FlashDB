@@ -51,26 +51,163 @@ const LANGUAGE_PICKED: &str = "preferences.languagePicked";
 
 actions!(
     flashdb,
-    [NewQuery, RunQuery, CloseTab, OpenPalette, OpenSettings]
+    [
+        NewQuery,
+        RunQuery,
+        CloseTab,
+        OpenPalette,
+        OpenSettings,
+        NextTab,
+        PreviousTab,
+        SwitchMode,
+        ToggleTheme,
+        NewConnection,
+        OpenErDiagram,
+        ToggleSnippets,
+        RefreshExplorer
+    ]
 );
+
+/// A window shortcut: its keystroke on macOS and elsewhere, and the name that
+/// Settings shows for it. The bindings and Settings both read `SHORTCUTS`, so
+/// the list cannot drift from what the keys do.
+pub struct Shortcut {
+    pub label: &'static str,
+    mac: &'static str,
+    other: &'static str,
+}
+
+impl Shortcut {
+    /// The keystroke for this platform, as GPUI reads it.
+    pub fn keys(&self) -> &'static str {
+        if cfg!(target_os = "macos") {
+            self.mac
+        } else {
+            self.other
+        }
+    }
+}
+
+// GPUI's `secondary-` alias needs the operating system at parse time, which
+// `KeyBinding::new` does not have, so each platform's modifier is spelled out.
+pub const NEW_QUERY: Shortcut = Shortcut {
+    label: "settings.shortcutNew",
+    mac: "cmd-t",
+    other: "ctrl-t",
+};
+pub const RUN_QUERY: Shortcut = Shortcut {
+    label: "settings.shortcutRun",
+    mac: "cmd-enter",
+    other: "ctrl-enter",
+};
+pub const CLOSE_TAB: Shortcut = Shortcut {
+    label: "settings.shortcutClose",
+    mac: "cmd-w",
+    other: "ctrl-w",
+};
+pub const OPEN_PALETTE: Shortcut = Shortcut {
+    label: "settings.shortcutPalette",
+    mac: "cmd-k",
+    other: "ctrl-k",
+};
+pub const OPEN_SETTINGS: Shortcut = Shortcut {
+    label: "settings.shortcutSettings",
+    mac: "cmd-,",
+    other: "ctrl-,",
+};
+pub const NEXT_TAB: Shortcut = Shortcut {
+    label: "settings.shortcutNextTab",
+    mac: "ctrl-tab",
+    other: "ctrl-tab",
+};
+pub const PREVIOUS_TAB: Shortcut = Shortcut {
+    label: "settings.shortcutPreviousTab",
+    mac: "ctrl-shift-tab",
+    other: "ctrl-shift-tab",
+};
+pub const SWITCH_MODE: Shortcut = Shortcut {
+    label: "settings.shortcutMode",
+    mac: "cmd-shift-m",
+    other: "ctrl-shift-m",
+};
+pub const TOGGLE_THEME: Shortcut = Shortcut {
+    label: "settings.shortcutTheme",
+    mac: "cmd-shift-d",
+    other: "ctrl-shift-d",
+};
+pub const NEW_CONNECTION: Shortcut = Shortcut {
+    label: "settings.shortcutNewConnection",
+    mac: "cmd-shift-n",
+    other: "ctrl-shift-n",
+};
+pub const OPEN_ER_DIAGRAM: Shortcut = Shortcut {
+    label: "settings.shortcutEr",
+    mac: "cmd-shift-e",
+    other: "ctrl-shift-e",
+};
+pub const TOGGLE_SNIPPETS: Shortcut = Shortcut {
+    label: "settings.shortcutSnippets",
+    mac: "cmd-shift-s",
+    other: "ctrl-shift-s",
+};
+pub const REFRESH_EXPLORER: Shortcut = Shortcut {
+    label: "settings.shortcutRefresh",
+    mac: "f5",
+    other: "f5",
+};
+
+/// Every window shortcut, in the order Settings lists them.
+pub const SHORTCUTS: [Shortcut; 13] = [
+    NEW_QUERY,
+    RUN_QUERY,
+    CLOSE_TAB,
+    OPEN_PALETTE,
+    OPEN_SETTINGS,
+    NEXT_TAB,
+    PREVIOUS_TAB,
+    SWITCH_MODE,
+    TOGGLE_THEME,
+    NEW_CONNECTION,
+    OPEN_ER_DIAGRAM,
+    TOGGLE_SNIPPETS,
+    REFRESH_EXPLORER,
+];
+
+/// Writes a keystroke the way Settings shows it: "ctrl-shift-d" is
+/// "Ctrl + Shift + D".
+pub fn describe_keys(keys: &str) -> String {
+    keys.split('-')
+        .map(|part| match part {
+            "cmd" => "Cmd".to_string(),
+            "ctrl" => "Ctrl".to_string(),
+            "shift" => "Shift".to_string(),
+            "enter" => "Enter".to_string(),
+            "tab" => "Tab".to_string(),
+            "f5" => "F5".to_string(),
+            key => key.to_uppercase(),
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
 
 pub use crate::ui::load_fonts;
 
 /// Key bindings for the window-level actions.
 pub fn bind_keys(cx: &mut App) {
-    // GPUI's `secondary-` alias needs the operating system at parse time, which
-    // `KeyBinding::new` does not have, so spell out the platform modifier.
-    let [new_query, run_query, close_tab, palette, settings] = if cfg!(target_os = "macos") {
-        ["cmd-t", "cmd-enter", "cmd-w", "cmd-k", "cmd-,"]
-    } else {
-        ["ctrl-t", "ctrl-enter", "ctrl-w", "ctrl-k", "ctrl-,"]
-    };
     cx.bind_keys([
-        KeyBinding::new(new_query, NewQuery, Some("FlashDB")),
-        KeyBinding::new(run_query, RunQuery, Some("FlashDB")),
-        KeyBinding::new(close_tab, CloseTab, Some("FlashDB")),
-        KeyBinding::new(palette, OpenPalette, Some("FlashDB")),
-        KeyBinding::new(settings, OpenSettings, Some("FlashDB")),
+        KeyBinding::new(NEW_QUERY.keys(), NewQuery, Some("FlashDB")),
+        KeyBinding::new(RUN_QUERY.keys(), RunQuery, Some("FlashDB")),
+        KeyBinding::new(CLOSE_TAB.keys(), CloseTab, Some("FlashDB")),
+        KeyBinding::new(OPEN_PALETTE.keys(), OpenPalette, Some("FlashDB")),
+        KeyBinding::new(OPEN_SETTINGS.keys(), OpenSettings, Some("FlashDB")),
+        KeyBinding::new(NEXT_TAB.keys(), NextTab, Some("FlashDB")),
+        KeyBinding::new(PREVIOUS_TAB.keys(), PreviousTab, Some("FlashDB")),
+        KeyBinding::new(SWITCH_MODE.keys(), SwitchMode, Some("FlashDB")),
+        KeyBinding::new(TOGGLE_THEME.keys(), ToggleTheme, Some("FlashDB")),
+        KeyBinding::new(NEW_CONNECTION.keys(), NewConnection, Some("FlashDB")),
+        KeyBinding::new(OPEN_ER_DIAGRAM.keys(), OpenErDiagram, Some("FlashDB")),
+        KeyBinding::new(TOGGLE_SNIPPETS.keys(), ToggleSnippets, Some("FlashDB")),
+        KeyBinding::new(REFRESH_EXPLORER.keys(), RefreshExplorer, Some("FlashDB")),
     ]);
 }
 
@@ -544,6 +681,22 @@ impl AppView {
         cx.notify();
     }
 
+    /// Moves to the next (`step` 1) or the previous (`step` -1) tab, wrapping
+    /// round. Only Classic has tabs.
+    pub fn step_tab(&mut self, step: isize, cx: &mut Context<Self>) {
+        if self.mode != Mode::Classic || self.settings.is_some() || self.tabs.is_empty() {
+            return;
+        }
+        let current = self
+            .tabs
+            .iter()
+            .position(|tab| Some(tab.id) == self.active_tab)
+            .unwrap_or(0);
+        let next = (current as isize + step).rem_euclid(self.tabs.len() as isize) as usize;
+        let id = self.tabs[next].id;
+        self.activate_tab(id, cx);
+    }
+
     pub fn close_tab(&mut self, id: u64, cx: &mut Context<Self>) {
         self.tabs.retain(|tab| tab.id != id);
         if self.active_tab == Some(id) {
@@ -990,6 +1143,30 @@ impl Render for AppView {
                 } else if let (Mode::Classic, Some(id)) = (this.mode, this.active_tab) {
                     this.close_tab(id, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| this.step_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| this.step_tab(-1, cx)))
+            .on_action(cx.listener(|this, _: &SwitchMode, window, cx| {
+                let mode = match this.mode {
+                    Mode::Chat => Mode::Classic,
+                    Mode::Classic => Mode::Chat,
+                };
+                this.set_mode(mode, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| this.toggle_theme(cx)))
+            .on_action(cx.listener(|this, _: &NewConnection, window, cx| {
+                this.open_connection_dialog(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenErDiagram, window, cx| {
+                this.open_er_diagram(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSnippets, _, cx| {
+                if this.mode == Mode::Classic {
+                    this.toggle_snippets(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RefreshExplorer, _, cx| {
+                this.refresh_explorer(cx);
             }))
             .child(self.render_toolbar(cx))
             .children(self.render_update_banner(cx))

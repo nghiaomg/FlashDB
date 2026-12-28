@@ -846,3 +846,53 @@ async fn a_newcomer_can_open_the_sample_data(cx: &mut TestAppContext) {
         assert_eq!(sample.config.database, file.display().to_string());
     });
 }
+
+#[gpui_kit::test]
+async fn every_shortcut_is_a_keystroke_that_settings_can_show(_cx: &mut TestAppContext) {
+    for shortcut in super::SHORTCUTS {
+        assert!(
+            gpui_kit::Keystroke::parse(shortcut.keys()).is_ok(),
+            "{} is not a keystroke",
+            shortcut.keys()
+        );
+    }
+    assert_eq!(super::describe_keys("ctrl-shift-tab"), "Ctrl + Shift + Tab");
+    assert_eq!(super::describe_keys("cmd-,"), "Cmd + ,");
+    assert_eq!(super::describe_keys("f5"), "F5");
+}
+
+#[gpui_kit::test]
+async fn ctrl_tab_moves_through_the_tabs_and_wraps(cx: &mut TestAppContext) {
+    let app = TestApp::open(cx).await;
+    cx.update(super::bind_keys);
+    app.update(cx, |view, window, cx| {
+        view.set_mode(super::Mode::Classic, window, cx);
+        view.active_connection = Some(PRODUCTION.to_string());
+        for _ in 0..3 {
+            view.new_query_tab(None, window, cx);
+        }
+    });
+    let ids = app.update(cx, |view, _, _| {
+        view.tabs.iter().map(|tab| tab.id).collect::<Vec<_>>()
+    });
+    let [first, second, third]: [u64; 3] = ids.try_into().expect("three tabs");
+    let active = |cx: &mut TestAppContext| app.update(cx, |view, _, _| view.active_tab);
+    let press = |cx: &mut TestAppContext, keys: &'static str| {
+        app.in_window(cx, |window, cx| {
+            window.dispatch_keystroke(gpui_kit::Keystroke::parse(keys).expect("keystroke"), cx);
+        })
+    };
+    assert_eq!(active(cx), Some(third));
+    press(cx, "ctrl-tab");
+    assert_eq!(active(cx), Some(first), "the last tab wraps to the first");
+    press(cx, "ctrl-tab");
+    assert_eq!(active(cx), Some(second));
+    press(cx, "ctrl-shift-tab");
+    assert_eq!(active(cx), Some(first));
+    press(cx, "ctrl-shift-tab");
+    assert_eq!(
+        active(cx),
+        Some(third),
+        "the first tab wraps back to the last"
+    );
+}
