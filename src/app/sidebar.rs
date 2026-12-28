@@ -6,6 +6,7 @@ use crate::app::{AppView, TabBody, parse_hex_color};
 use crate::core::model::driver::Driver;
 use crate::core::model::profile::Environment;
 use crate::core::sql::dialect::driver_label;
+use crate::features::settings::page::Section;
 use crate::i18n;
 use crate::ui;
 use crate::ui::logo::driver_logo;
@@ -13,7 +14,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -77,6 +78,30 @@ impl AppView {
             )
             .child(self.render_explorer(cx))
             .children(snippets_panel)
+            .child(self.render_sidebar_footer(cx))
+    }
+
+    /// The icon row at the foot of the sidebar, where Settings lives.
+    fn render_sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        h_flex()
+            .h(px(36.))
+            .flex_shrink_0()
+            .px_2()
+            .items_center()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("sidebar-settings")
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Settings))
+                    .selected(self.settings.is_some())
+                    .tooltip(i18n::t("settings.title"))
+                    .on_click(cx.listener(|this, _, window, cx| match this.settings {
+                        Some(_) => this.close_settings(window, cx),
+                        None => this.open_settings(Section::General, window, cx),
+                    })),
+            )
     }
 
     fn render_connection_list(&self, cx: &mut Context<Self>) -> impl IntoElement {

@@ -1086,16 +1086,17 @@ impl AppView {
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let accent = cx.theme().primary;
         h_flex()
-            .h(px(40.))
+            .h(px(32.))
             .flex_shrink_0()
-            .px_3()
-            .gap_2()
+            .px_2()
+            .gap_1()
             .items_center()
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().title_bar)
             .child(
                 div()
+                    .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(accent)
                     .child("FlashDB"),
@@ -1120,7 +1121,9 @@ impl AppView {
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_snippets(cx)))
                 }),
             )
-            .child(
+            // Classic mode puts Settings at the foot of the left sidebar; chat and
+            // the first-run screen have no sidebar, so they keep it here.
+            .children((self.mode == Mode::Chat || self.is_first_run()).then(|| {
                 Button::new("toolbar-settings")
                     .ghost()
                     .small()
@@ -1129,8 +1132,8 @@ impl AppView {
                     .on_click(cx.listener(|this, _, window, cx| match this.settings {
                         Some(_) => this.close_settings(window, cx),
                         None => this.open_settings(Section::General, window, cx),
-                    })),
-            )
+                    }))
+            }))
     }
 
     fn render_mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
