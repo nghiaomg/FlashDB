@@ -296,7 +296,7 @@ impl AppView {
                     }));
                 // With an odd count of cells the add tile takes the whole row,
                 // so no row is left half empty.
-                if self.profiles.len() % 2 == 0 {
+                if self.profiles.len().is_multiple_of(2) {
                     add.col_span_full()
                 } else {
                     add
