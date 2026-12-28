@@ -46,6 +46,13 @@ pub struct ChatState {
     pub model_menu_open: bool,
     /// The search box of the context panel's table list.
     pub table_search: Entity<InputState>,
+    /// The search box over the saved conversations.
+    pub history_search: Entity<InputState>,
+    /// The conversation being renamed; its new title is typed in `rename_input`.
+    pub renaming: Option<String>,
+    pub rename_input: Entity<InputState>,
+    /// The index of the question being edited: sending replaces it and what followed.
+    pub editing: Option<usize>,
     /// Whether the context panel on the right is shown.
     pub panel_open: bool,
     /// The panel's table list: what each table holds, once it is opened.
@@ -107,6 +114,27 @@ impl ChatState {
                     cx.notify();
                 }
             });
+        let history_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::t("chat.searchHistory")));
+        let history_events = cx.subscribe_in(
+            &history_search,
+            window,
+            |_, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        let rename_input = cx.new(|cx| InputState::new(window, cx));
+        let rename_events = cx.subscribe_in(
+            &rename_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.commit_rename(cx);
+                }
+            },
+        );
         let state = Self {
             history: prefs::chats(store),
             current: Conversation::default(),
@@ -114,6 +142,10 @@ impl ChatState {
             model_search,
             model_menu_open: false,
             table_search,
+            history_search,
+            renaming: None,
+            rename_input,
+            editing: None,
             panel_open: !prefs::flag(store, "preferences.chatPanelHidden"),
             scroll: ScrollHandle::new(),
             config: prefs::llm(store),
@@ -132,7 +164,10 @@ impl ChatState {
         };
         (
             state,
-            Subscription::join(Subscription::join(events, search_events), table_events),
+            Subscription::join(
+                Subscription::join(Subscription::join(events, search_events), table_events),
+                Subscription::join(history_events, rename_events),
+            ),
         )
     }
 
@@ -406,8 +441,87 @@ impl AppView {
         }
     }
 
+    /// Puts a question back in the box to be sent again in place of the one it was.
+    pub fn edit_question(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.is_busy() {
+            return;
+        }
+        let Some(Item::User(text)) = self.chat.current.items.get(index).cloned() else {
+            return;
+        };
+        self.chat.editing = Some(index);
+        self.chat
+            .input
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.chat
+            .input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chat.editing = None;
+        self.chat
+            .input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Asks again for the answer to the last question, in place of the answer shown.
+    pub fn regenerate(&mut self, cx: &mut Context<Self>) {
+        if self.chat.is_busy() {
+            return;
+        }
+        if matches!(self.chat.current.items.last(), Some(Item::Assistant { .. })) {
+            self.chat.current.items.pop();
+        }
+        if !matches!(self.chat.current.items.last(), Some(Item::User(_))) {
+            return;
+        }
+        self.chat.steps = 0;
+        self.request_reply(cx);
+    }
+
+    pub fn start_rename(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.chat.history.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let title = chat.title.clone();
+        self.chat.renaming = Some(id.to_string());
+        self.chat
+            .rename_input
+            .update(cx, |input, cx| input.set_value(title, window, cx));
+        self.chat
+            .rename_input
+            .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Saves the typed title. An empty one keeps the old title.
+    pub fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.chat.renaming.take() else {
+            return;
+        };
+        let title = self.chat.rename_input.read(cx).value().trim().to_string();
+        if !title.is_empty() {
+            let open = std::iter::once(&mut self.chat.current);
+            for chat in self.chat.history.iter_mut().chain(open) {
+                if chat.id == id {
+                    chat.title = title.clone();
+                }
+            }
+            prefs::set_chats(&self.backend.store, &self.chat.history);
+        }
+        cx.notify();
+    }
+
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_chat(cx);
+        if self.chat.editing.take().is_some() {
+            self.chat
+                .input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
         self.chat.current = Conversation::default();
         self.chat.error = None;
         self.chat
@@ -418,6 +532,7 @@ impl AppView {
 
     pub fn open_chat(&mut self, id: &str, cx: &mut Context<Self>) {
         self.stop_chat(cx);
+        self.chat.editing = None;
         if let Some(found) = self.chat.history.iter().find(|c| c.id == id) {
             self.chat.current = found.clone();
             self.chat.error = None;
@@ -487,8 +602,17 @@ impl AppView {
             cx.notify();
             return;
         }
-        if self.chat.current.items.is_empty() {
+        // Replacing the first question empties the chat but keeps its id.
+        if let Some(index) = self.chat.editing.take() {
+            self.chat.current.items.truncate(index);
+            if index == 0 {
+                self.chat.current.title.clear();
+            }
+        }
+        if self.chat.current.id.is_empty() {
             self.chat.current.id = format!("chat-{}", now_millis());
+        }
+        if self.chat.current.items.is_empty() {
             self.chat.current.connection_id = self.chat_connection().unwrap_or_default();
         }
         self.chat

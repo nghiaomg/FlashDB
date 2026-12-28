@@ -617,6 +617,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.usageTokens", "{count} tokens"),
     ("chat.usageCache", "{percent}% from cache"),
     ("chat.usageCost", "about ${cost}"),
+    ("chat.searchHistory", "Search conversations"),
+    ("chat.rename", "Rename"),
+    ("chat.saveTitle", "Save name"),
+    ("chat.editQuestion", "Edit this question"),
+    (
+        "chat.editing",
+        "Editing a question. Sending replaces it and every answer after it.",
+    ),
+    ("chat.cancelEdit", "Cancel"),
+    ("chat.regenerate", "Regenerate"),
     ("connectionDialog.notes", "Notes for the AI"),
     (
         "connectionDialog.notesHint",

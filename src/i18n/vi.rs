@@ -617,6 +617,16 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.usageTokens", "{count} token"),
     ("chat.usageCache", "{percent}% từ bộ nhớ đệm"),
     ("chat.usageCost", "khoảng ${cost}"),
+    ("chat.searchHistory", "Tìm trong các cuộc trò chuyện"),
+    ("chat.rename", "Đổi tên"),
+    ("chat.saveTitle", "Lưu tên"),
+    ("chat.editQuestion", "Sửa câu hỏi này"),
+    (
+        "chat.editing",
+        "Đang sửa một câu hỏi. Gửi sẽ thay thế nó và mọi câu trả lời sau đó.",
+    ),
+    ("chat.cancelEdit", "Hủy"),
+    ("chat.regenerate", "Tạo lại"),
     ("connectionDialog.notes", "Ghi chú cho AI"),
     (
         "connectionDialog.notesHint",

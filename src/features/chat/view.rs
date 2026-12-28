@@ -76,46 +76,91 @@ impl AppView {
             theme.secondary,
             theme.sidebar,
         );
-        let history = self.chat.history.iter().enumerate().map(|(index, chat)| {
-            let (open, delete) = (chat.id.clone(), chat.id.clone());
-            h_flex()
-                .id(("chat", index))
-                .group("chat-row")
-                .flex_shrink_0()
-                .h(px(30.))
-                .px_2()
-                .gap_1()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|row| row.bg(selected))
-                .when(chat.id == self.chat.current.id, |row| row.bg(selected))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(chat.title.clone()),
-                )
-                .child(
-                    div()
-                        .invisible()
-                        .group_hover("chat-row", |d| d.visible())
-                        .child(
-                            Button::new(("delete-chat", index))
-                                .ghost()
-                                .xsmall()
-                                .label("×")
-                                .tooltip(i18n::t("chat.delete"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.delete_chat(&delete, cx);
-                                })),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.open_chat(&open, cx)))
-        });
+        let query = self
+            .chat
+            .history_search
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let history: Vec<_> = self
+            .chat
+            .history
+            .iter()
+            .enumerate()
+            .filter(|(_, chat)| query.is_empty() || chat.matches(&query))
+            .map(|(index, chat)| {
+                let (open, delete, rename) = (chat.id.clone(), chat.id.clone(), chat.id.clone());
+                let renaming = self.chat.renaming.as_deref() == Some(chat.id.as_str());
+                h_flex()
+                    .id(("chat", index))
+                    .group("chat-row")
+                    .flex_shrink_0()
+                    .h(px(30.))
+                    .px_2()
+                    .gap_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|row| row.bg(selected))
+                    .when(chat.id == self.chat.current.id, |row| row.bg(selected))
+                    .when(!renaming, |row| {
+                        row.on_click(cx.listener(move |this, _, _, cx| this.open_chat(&open, cx)))
+                    })
+                    .child(if renaming {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.chat.rename_input).small())
+                            .into_any_element()
+                    } else {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(chat.title.clone())
+                            .into_any_element()
+                    })
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .when(!renaming, |buttons| {
+                                buttons.invisible().group_hover("chat-row", |d| d.visible())
+                            })
+                            .child(
+                                Button::new(("rename-chat", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Pencil)
+                                    .tooltip(i18n::t(if renaming {
+                                        "chat.saveTitle"
+                                    } else {
+                                        "chat.rename"
+                                    }))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if this.chat.renaming.as_deref() == Some(rename.as_str()) {
+                                            this.commit_rename(cx);
+                                        } else {
+                                            this.start_rename(&rename, window, cx);
+                                        }
+                                    })),
+                            )
+                            .child(
+                                Button::new(("delete-chat", index))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("×")
+                                    .tooltip(i18n::t("chat.delete"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.delete_chat(&delete, cx);
+                                    })),
+                            ),
+                    )
+            })
+            .collect();
         let current = self.chat_connection();
         let connections = self.profiles.iter().enumerate().map(|(index, profile)| {
             let id = profile.config.id.clone();
@@ -180,6 +225,7 @@ impl AppView {
                     .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
             )
             .child(section_heading("chat.recent", muted))
+            .child(Input::new(&self.chat.history_search).small())
             .child(
                 v_flex()
                     .id("chat-history")
@@ -575,18 +621,40 @@ impl AppView {
     fn render_transcript(&self, cx: &mut Context<Self>) -> Div {
         let bubble = cx.theme().secondary;
         let mut column = v_flex().gap_4().py_6();
+        let busy = self.chat.is_busy();
+        let last_index = self.chat.current.items.len().saturating_sub(1);
         for (index, item) in self.chat.current.items.iter().enumerate() {
             column = match item {
                 Item::User(text) => column.child(
-                    h_flex().justify_end().child(
-                        div()
-                            .max_w(px(560.))
-                            .px_3()
-                            .py_2()
-                            .rounded_xl()
-                            .bg(bubble)
-                            .child(markdown::view(("user", index), text.clone())),
-                    ),
+                    h_flex()
+                        .justify_end()
+                        .items_start()
+                        .gap_1()
+                        .group(format!("turn-{index}"))
+                        .child(
+                            div()
+                                .invisible()
+                                .group_hover(format!("turn-{index}"), |d| d.visible())
+                                .child(
+                                    Button::new(("edit-question", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Pencil)
+                                        .tooltip(i18n::t("chat.editQuestion"))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.edit_question(index, window, cx)
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(560.))
+                                .px_3()
+                                .py_2()
+                                .rounded_xl()
+                                .bg(bubble)
+                                .child(markdown::view(("user", index), text.clone())),
+                        ),
                 ),
                 Item::Assistant { text, queries, .. } => {
                     let cards: Vec<_> = queries
@@ -602,7 +670,21 @@ impl AppView {
                                     markdown::view(("reply", index), text.clone()).selectable(true),
                                 )
                             })
-                            .children(cards),
+                            .children(cards)
+                            .when(index == last_index && !busy, |reply| {
+                                reply.child(
+                                    h_flex().child(
+                                        Button::new(("regenerate", index))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::RefreshCw)
+                                            .label(i18n::t("chat.regenerate"))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.regenerate(cx)),
+                                            ),
+                                    ),
+                                )
+                            }),
                     )
                 }
             };
@@ -900,6 +982,7 @@ impl AppView {
         v_flex()
             .gap_2()
             .pb_3()
+            .children(self.render_editing(cx))
             .child(
                 v_flex()
                     .rounded_xl()
@@ -949,6 +1032,31 @@ impl AppView {
                     .text_color(muted)
                     .child(i18n::t("chat.disclaimer")),
             )
+    }
+
+    /// The line above the composer while a question is being edited.
+    fn render_editing(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        self.chat.editing?;
+        let muted = cx.theme().muted_foreground;
+        Some(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .px_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(i18n::t("chat.editing")),
+                )
+                .child(
+                    Button::new("cancel-edit")
+                        .ghost()
+                        .xsmall()
+                        .label(i18n::t("chat.cancelEdit"))
+                        .on_click(cx.listener(|this, _, window, cx| this.cancel_edit(window, cx))),
+                ),
+        )
     }
 
     /// What the chat has used so far: tokens, how much of the prompt came from

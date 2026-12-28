@@ -87,6 +87,16 @@ pub fn recent_turns(messages: Vec<Message>) -> Vec<Message> {
 }
 
 impl Conversation {
+    /// Whether the title or a message holds `query`, ignoring case.
+    pub fn matches(&self, query: &str) -> bool {
+        let query = query.to_lowercase();
+        let holds = |text: &str| text.to_lowercase().contains(&query);
+        holds(&self.title)
+            || self.items.iter().any(|item| match item {
+                Item::User(text) | Item::Assistant { text, .. } => holds(text),
+            })
+    }
+
     pub fn push_user(&mut self, text: &str) {
         if self.title.is_empty() {
             let line = text.lines().next().unwrap_or("");
@@ -225,6 +235,28 @@ mod window_tests {
                 ]
             })
             .collect()
+    }
+
+    #[test]
+    fn a_search_finds_a_chat_by_its_title_or_any_message() {
+        let mut found = Conversation {
+            title: "Doanh thu quý".into(),
+            items: vec![
+                Item::User("Có bao nhiêu đơn?".into()),
+                Item::Assistant {
+                    text: "Có 42 đơn hàng".into(),
+                    queries: Vec::new(),
+                    blocks: Vec::new(),
+                },
+            ],
+            ..Conversation::default()
+        };
+        assert!(found.matches("doanh"));
+        assert!(found.matches("đơn"));
+        assert!(found.matches("42"));
+        assert!(!found.matches("kho"));
+        found.title.clear();
+        assert!(found.matches("42"));
     }
 
     #[test]
