@@ -614,6 +614,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("statusbar.disconnected", "Chưa kết nối"),
     ("table.showCreate", "Xem CREATE TABLE"),
     ("table.createTitle", "CREATE TABLE"),
+    ("chat.usageTokens", "{count} token"),
+    ("chat.usageCache", "{percent}% từ bộ nhớ đệm"),
+    ("chat.usageCost", "khoảng ${cost}"),
     ("connectionDialog.notes", "Ghi chú cho AI"),
     (
         "connectionDialog.notesHint",

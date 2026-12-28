@@ -614,6 +614,9 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("statusbar.disconnected", "Disconnected"),
     ("table.showCreate", "CREATE TABLE"),
     ("table.createTitle", "CREATE TABLE"),
+    ("chat.usageTokens", "{count} tokens"),
+    ("chat.usageCache", "{percent}% from cache"),
+    ("chat.usageCost", "about ${cost}"),
     ("connectionDialog.notes", "Notes for the AI"),
     (
         "connectionDialog.notesHint",

@@ -78,6 +78,7 @@ async fn send(
     if !reply.done {
         return Err("The reply stopped before it was complete".to_string());
     }
+    reply.usage = reply.usage.priced(config.model());
     Ok(reply)
 }
 

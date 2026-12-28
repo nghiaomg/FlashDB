@@ -1,6 +1,6 @@
 //! A conversation of the chat mode, as it is saved.
 
-use crate::core::llm::{Message, ToolCall};
+use crate::core::llm::{Message, ToolCall, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -59,6 +59,31 @@ pub struct Conversation {
     #[serde(default)]
     pub system: String,
     pub items: Vec<Item>,
+    /// Everything the chat has used so far, over all its replies.
+    #[serde(default)]
+    pub usage: Usage,
+}
+
+/// Once a chat has this many turns, the oldest are left out of what is sent.
+/// A turn is a question and everything the model did to answer it.
+pub const TRIM_AFTER_TURNS: usize = 30;
+/// The turns kept when the chat is trimmed. The start of what is sent then
+/// moves only every few questions, so the prompt cache keeps the rest.
+pub const KEEP_TURNS: usize = 20;
+
+/// The messages to send: the whole chat, or from its latest kept turn on.
+pub fn recent_turns(messages: Vec<Message>) -> Vec<Message> {
+    let turns: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| matches!(message, Message::User(_)))
+        .map(|(index, _)| index)
+        .collect();
+    if turns.len() <= TRIM_AFTER_TURNS {
+        return messages;
+    }
+    let start = turns[turns.len() - KEEP_TURNS];
+    messages.into_iter().skip(start).collect()
 }
 
 impl Conversation {
@@ -179,5 +204,42 @@ mod tests {
                 "The user did not run this script.".into()
             )])
         );
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    /// `turns` questions, each answered by one message of the model.
+    fn chat(turns: usize) -> Vec<Message> {
+        (0..turns)
+            .flat_map(|turn| {
+                [
+                    Message::User(format!("q{turn}")),
+                    Message::Assistant {
+                        text: format!("a{turn}"),
+                        calls: Vec::new(),
+                        blocks: Vec::new(),
+                    },
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_chat_up_to_the_limit_is_sent_whole() {
+        assert_eq!(
+            recent_turns(chat(TRIM_AFTER_TURNS)).len(),
+            TRIM_AFTER_TURNS * 2
+        );
+    }
+
+    #[test]
+    fn a_longer_chat_is_cut_to_its_latest_turns_from_a_question() {
+        let trimmed = recent_turns(chat(TRIM_AFTER_TURNS + 1));
+        assert_eq!(trimmed.len(), KEEP_TURNS * 2);
+        assert!(matches!(&trimmed[0], Message::User(text) if text == "q11"));
+        assert!(matches!(trimmed.last(), Some(Message::Assistant { text, .. }) if text == "a30"));
     }
 }

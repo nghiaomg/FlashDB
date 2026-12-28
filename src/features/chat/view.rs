@@ -941,6 +941,7 @@ impl AppView {
                             }),
                     ),
             )
+            .children(self.render_usage(cx))
             .child(
                 div()
                     .text_center()
@@ -948,6 +949,38 @@ impl AppView {
                     .text_color(muted)
                     .child(i18n::t("chat.disclaimer")),
             )
+    }
+
+    /// What the chat has used so far: tokens, how much of the prompt came from
+    /// the cache, and the estimated cost when the model's price is known.
+    fn render_usage(&self, cx: &App) -> Option<impl IntoElement> {
+        let usage = self.chat.current.usage;
+        if usage.tokens() == 0 {
+            return None;
+        }
+        let mut parts = vec![i18n::tv(
+            "chat.usageTokens",
+            &[("count", crate::core::llm::compact_count(usage.tokens()))],
+        )];
+        if let Some(percent) = usage.cache_percent() {
+            parts.push(i18n::tv(
+                "chat.usageCache",
+                &[("percent", percent.to_string())],
+            ));
+        }
+        if !usage.unpriced {
+            parts.push(i18n::tv(
+                "chat.usageCost",
+                &[("cost", format!("{:.2}", usage.cost))],
+            ));
+        }
+        Some(
+            div()
+                .text_center()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(parts.join(" · ")),
+        )
     }
 
     /// The button at the top right of the chat that shows or hides the panel.

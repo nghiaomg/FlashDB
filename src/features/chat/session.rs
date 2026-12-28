@@ -5,7 +5,7 @@ use crate::app::{AppView, Mode, backend_runtime, run_backend};
 use crate::core::llm::llm_client;
 use crate::core::llm::{Config, Message, Reply, TOOL};
 use crate::core::model::ai_access::AiAccess;
-use crate::core::model::conversation::{Conversation, Item, Query, State};
+use crate::core::model::conversation::{Conversation, Item, Query, State, recent_turns};
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::now_millis;
 use crate::core::security::secrets::Secrets;
@@ -511,7 +511,7 @@ impl AppView {
         let backend = self.backend.clone();
         let config = self.chat.config.clone();
         let secrets = self.chat_secrets();
-        let messages = redacted(self.chat.current.messages(), &secrets);
+        let messages = redacted(recent_turns(self.chat.current.messages()), &secrets);
         let connection_id = self.chat.current.connection_id.clone();
         let driver = self.table_driver(&connection_id);
         let database = self
@@ -577,6 +577,7 @@ impl AppView {
         self.chat.stop = None;
         match reply {
             Ok(mut reply) => {
+                self.chat.current.usage.add(reply.usage);
                 if reply.truncated {
                     reply
                         .text

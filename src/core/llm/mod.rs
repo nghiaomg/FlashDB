@@ -198,18 +198,28 @@ pub fn request(config: &Config, system: &str, messages: &[Message]) -> Request {
     let key = config.api_key.trim().to_string();
     match config.provider {
         Provider::Anthropic => {
+            let mut sent: Vec<Value> = messages.iter().map(anthropic_message).collect();
+            mark_last(&mut sent);
             let mut body = json!({
                 "model": config.model(),
                 "max_tokens": MAX_TOKENS,
                 "stream": true,
-                "system": system,
                 "tools": [{
                     "name": TOOL,
                     "description": TOOL_DESCRIPTION,
                     "input_schema": tool_schema()
                 }],
-                "messages": messages.iter().map(anthropic_message).collect::<Vec<_>>()
+                "messages": sent
             });
+            // The tools, the system prompt and the history so far form one
+            // prefix, which the cache keeps for the next question.
+            if !system.is_empty() {
+                body["system"] = json!([{
+                    "type": "text",
+                    "text": system,
+                    "cache_control": { "type": "ephemeral" }
+                }]);
+            }
             if let Some(effort) = config.effort() {
                 body["output_config"] = json!({ "effort": effort });
             }
@@ -237,6 +247,7 @@ pub fn request(config: &Config, system: &str, messages: &[Message]) -> Request {
                 body: json!({
                     "model": config.model(),
                     "stream": true,
+                    "stream_options": { "include_usage": true },
                     "tools": [{ "type": "function", "function": {
                         "name": TOOL,
                         "description": TOOL_DESCRIPTION,
@@ -256,6 +267,26 @@ pub fn request_text(config: &Config, system: &str, messages: &[Message]) -> Requ
         body.remove("tools");
     }
     request
+}
+
+/// Marks the last message as the end of the prefix to cache. Thinking blocks
+/// take no marker of their own, so a message ending in one is left as it is.
+fn mark_last(messages: &mut [Value]) {
+    let Some(last) = messages.last_mut() else {
+        return;
+    };
+    let content = &mut last["content"];
+    if let Some(text) = content.as_str().map(str::to_string) {
+        *content = json!([{ "type": "text", "text": text }]);
+    }
+    if let Some(block) = content.as_array_mut().and_then(|blocks| blocks.last_mut()) {
+        if !matches!(
+            block["type"].as_str(),
+            Some("thinking" | "redacted_thinking")
+        ) {
+            block["cache_control"] = json!({ "type": "ephemeral" });
+        }
+    }
 }
 
 fn anthropic_message(message: &Message) -> Value {
@@ -315,10 +346,85 @@ fn openai_messages(message: &Message, into: &mut Vec<Value>) {
     }
 }
 
+/// What a reply or a whole chat used, by kind of token, and what it cost.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Usage {
+    /// Prompt tokens read at the full price.
+    pub input: u64,
+    pub output: u64,
+    /// Prompt tokens read from the prompt cache, and written to it.
+    pub cache_read: u64,
+    pub cache_write: u64,
+    /// Estimated dollars, for the replies whose model has a known price.
+    pub cost: f64,
+    /// Whether a reply came from a model with no known price, so `cost` is not the whole bill.
+    pub unpriced: bool,
+}
+
+impl Usage {
+    pub fn add(&mut self, other: Usage) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+        self.cost += other.cost;
+        self.unpriced |= other.unpriced;
+    }
+
+    pub fn tokens(&self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
+
+    /// The share of the prompt that came from the cache, in percent.
+    pub fn cache_percent(&self) -> Option<u64> {
+        let prompt = self.input + self.cache_read + self.cache_write;
+        (self.cache_read > 0 && prompt > 0).then(|| self.cache_read * 100 / prompt)
+    }
+
+    /// Prices these tokens as `model` charges them. A model with no known
+    /// price is marked so, and no cost is shown for the chat.
+    pub fn priced(mut self, model: &str) -> Self {
+        match price(model) {
+            Some((input, output)) => {
+                let dollars = self.input as f64 * input
+                    + self.cache_read as f64 * input * 0.1
+                    + self.cache_write as f64 * input * 1.25
+                    + self.output as f64 * output;
+                self.cost = dollars / 1_000_000.0;
+            }
+            None => self.unpriced = true,
+        }
+        self
+    }
+}
+
+/// A count for a label, such as `12.4k` or `1.25M`.
+pub fn compact_count(count: u64) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..1_000_000 => format!("{:.1}k", count as f64 / 1_000.0),
+        _ => format!("{:.2}M", count as f64 / 1_000_000.0),
+    }
+}
+
+/// Dollars per million input and output tokens, for the Anthropic models the
+/// chat offers. An estimate: the provider's bill is the figure that counts.
+fn price(model: &str) -> Option<(f64, f64)> {
+    Some(match model {
+        "claude-opus-5-6" | "claude-opus-5-5" => (4.0, 20.0),
+        "claude-sonnet-5-6" | "claude-sonnet-5-5" => (2.0, 10.0),
+        "claude-haiku-5-5" => (0.10, 0.50),
+        "claude-fable-5-2" => (8.0, 40.0),
+        _ => return None,
+    })
+}
+
 /// Collects a streamed reply from the `data:` lines of its server-sent events.
 #[derive(Default)]
 pub struct Reply {
     pub text: String,
+    pub usage: Usage,
     /// Calls by their index in the stream.
     calls: Vec<(u64, ToolCall)>,
     pub truncated: bool,
@@ -424,9 +530,20 @@ impl Reply {
                     }
                 }
             }
+            "message_start" => {
+                let usage = &event["message"]["usage"];
+                self.usage.input = usage["input_tokens"].as_u64().unwrap_or(0);
+                self.usage.cache_read = usage["cache_read_input_tokens"].as_u64().unwrap_or(0);
+                self.usage.cache_write = usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                self.usage.output = usage["output_tokens"].as_u64().unwrap_or(0);
+            }
             "message_delta" => {
                 self.truncated |= event["delta"]["stop_reason"] == "max_tokens";
                 self.refused |= event["delta"]["stop_reason"] == "refusal";
+                // The count here is the total so far, not a new part.
+                if let Some(output) = event["usage"]["output_tokens"].as_u64() {
+                    self.usage.output = output;
+                }
             }
             "message_stop" => self.done = true,
             _ => {}
@@ -435,6 +552,18 @@ impl Reply {
     }
 
     fn openai(&mut self, event: &Value) -> Option<String> {
+        // The last event carries the counts, with no choice in it.
+        if event["usage"].is_object() {
+            let cached = event["usage"]["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .unwrap_or(0);
+            let prompt = event["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
+            self.usage.input = prompt.saturating_sub(cached);
+            self.usage.cache_read = cached;
+            self.usage.output = event["usage"]["completion_tokens"]
+                .as_u64()
+                .unwrap_or(self.usage.output);
+        }
         let choice = &event["choices"][0];
         self.truncated |= choice["finish_reason"] == "length";
         // Some servers end the stream without `[DONE]`.
@@ -626,5 +755,120 @@ mod tests {
             config.base_url = url.into();
             assert!(!config.leaks_key(), "{url}");
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    fn read(provider: Provider, lines: &[&str]) -> Reply {
+        let mut reply = Reply::default();
+        for line in lines {
+            reply.line(provider, line).unwrap();
+        }
+        reply
+    }
+
+    #[test]
+    fn anthropic_counts_come_from_the_start_and_the_end_of_the_reply() {
+        let reply = read(
+            Provider::Anthropic,
+            &[
+                r#"data: {"type":"message_start","message":{"usage":{"input_tokens":12,"cache_read_input_tokens":3000,"cache_creation_input_tokens":0,"output_tokens":1}}}"#,
+                r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}"#,
+                r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":57}}"#,
+                r#"data: {"type":"message_stop"}"#,
+            ],
+        );
+        assert_eq!(reply.usage.input, 12);
+        assert_eq!(reply.usage.cache_read, 3000);
+        assert_eq!(reply.usage.output, 57);
+        assert_eq!(reply.usage.cache_percent(), Some(99));
+        // 12 at $4, 3000 cached at a tenth of that, 57 out at $20, per million.
+        let priced = reply.usage.priced("claude-opus-5-6");
+        assert!((priced.cost - 0.002_388).abs() < 1e-9);
+        assert!(!priced.unpriced);
+    }
+
+    #[test]
+    fn openai_counts_come_from_the_last_event_and_unknown_models_are_unpriced() {
+        let reply = read(
+            Provider::OpenAi,
+            &[
+                r#"data: {"choices":[{"delta":{"content":"hi"}}]}"#,
+                r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+                r#"data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":40}}}"#,
+                "data: [DONE]",
+            ],
+        );
+        assert_eq!(reply.usage.input, 60);
+        assert_eq!(reply.usage.cache_read, 40);
+        assert_eq!(reply.usage.output, 5);
+        let priced = reply.usage.priced("gpt-4o");
+        assert!(priced.unpriced);
+    }
+
+    #[test]
+    fn usage_adds_up_and_stays_unpriced_once_one_reply_was() {
+        let mut total = Usage::default();
+        total.add(
+            Usage {
+                input: 10,
+                output: 2,
+                ..Usage::default()
+            }
+            .priced("claude-haiku-5-5"),
+        );
+        total.add(
+            Usage {
+                input: 5,
+                ..Usage::default()
+            }
+            .priced("unknown"),
+        );
+        assert_eq!(total.input, 15);
+        assert_eq!(total.tokens(), 17);
+        assert!(total.unpriced);
+        assert_eq!(total.cache_percent(), None);
+    }
+
+    #[test]
+    fn the_anthropic_request_marks_the_system_and_the_last_message_for_the_cache() {
+        let config = Config {
+            model: "claude-opus-5-6".into(),
+            api_key: "k".into(),
+            ..Config::default()
+        };
+        let messages = [
+            Message::User("first".into()),
+            Message::Assistant {
+                text: String::new(),
+                calls: Vec::new(),
+                blocks: vec![json!({ "type": "thinking", "thinking": "", "signature": "s" })],
+            },
+            Message::User("second".into()),
+        ];
+        let body = request(&config, "SYSTEM", &messages).body;
+        assert_eq!(body["system"][0]["text"], "SYSTEM");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        let last = &body["messages"][2]["content"];
+        assert_eq!(last[0]["text"], "second");
+        assert_eq!(last[0]["cache_control"]["type"], "ephemeral");
+        // A message ending in thinking takes no marker, as the API refuses it.
+        let body = request(&config, "", &messages[..2]).body;
+        assert!(body.get("system").is_none());
+        assert!(
+            body["messages"][1]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn counts_read_as_short_labels() {
+        assert_eq!(compact_count(999), "999");
+        assert_eq!(compact_count(12_400), "12.4k");
+        assert_eq!(compact_count(1_250_000), "1.25M");
     }
 }
