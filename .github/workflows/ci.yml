@@ -74,9 +74,15 @@ jobs:
 
       - name: Test
         # The keychain test runs on the desktop systems, which have one.
-        run: cargo test --locked -- --include-ignored --skip system_keychain
+        # The debugger tests need the pldbgapi extension and its preloaded
+        # plugin, which the postgres image does not ship: they run on a server
+        # that has them, with FLASHDB_TEST_PG set.
+        run: >-
+          cargo test --locked -- --include-ignored --skip system_keychain
+          --skip debugger
         env:
           FLASHDB_TEST_PG: 127.0.0.1
+          FLASHDB_TEST_PG_DB: shop
           FLASHDB_TEST_MYSQL: 127.0.0.1
           FLASHDB_TEST_MONGO: 127.0.0.1
           FLASHDB_TEST_REDIS: 127.0.0.1
