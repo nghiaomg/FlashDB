@@ -4,6 +4,7 @@
 use crate::app::{AppView, Mode, backend_runtime, run_backend};
 use crate::core::llm::llm_client;
 use crate::core::llm::{Config, Message, Reply, TOOL};
+use crate::core::model::ai_access::AiAccess;
 use crate::core::model::conversation::{Conversation, Item, Query, State};
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::now_millis;
@@ -11,7 +12,7 @@ use crate::core::security::secrets::Secrets;
 use crate::core::service::{self, Backend};
 use crate::core::snapshot;
 use crate::core::storage::prefs;
-use crate::features::chat::commands::{only_reads, refusal};
+use crate::features::chat::commands::{only_reads, refusal, unasked};
 use crate::features::chat::outline;
 use crate::features::chat::prompt::{
     change_report, mongo_prompt, redis_prompt, report, shown_to_model, system_prompt,
@@ -39,7 +40,7 @@ pub struct ChatState {
     pub input: Entity<TextareaState>,
     pub scroll: ScrollHandle,
     pub config: Config,
-    pub auto_run: bool,
+    pub access: AiAccess,
     pub share_rows: bool,
     /// The reply being received, while a request is in flight.
     pub streaming: Option<String>,
@@ -75,7 +76,7 @@ impl ChatState {
             input,
             scroll: ScrollHandle::new(),
             config: prefs::llm(store),
-            auto_run: prefs::flag(store, "preferences.chatAutoRun"),
+            access: prefs::chat_access(store),
             share_rows: prefs::flag(store, "preferences.chatShareRows"),
             streaming: None,
             error: None,
@@ -118,9 +119,9 @@ impl AppView {
         prefs::set_chats(&self.backend.store, &self.chat.history);
     }
 
-    pub fn set_auto_run(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.chat.auto_run = on;
-        prefs::set_flag(&self.backend.store, "preferences.chatAutoRun", on);
+    pub fn set_access(&mut self, access: AiAccess, cx: &mut Context<Self>) {
+        self.chat.access = access;
+        prefs::set_chat_access(&self.backend.store, access);
         cx.notify();
     }
 
@@ -443,9 +444,9 @@ impl AppView {
         }
         if let Some(next) = queries.iter().find(|q| q.state == State::Waiting) {
             let driver = self.table_driver(&self.chat.current.connection_id);
-            if self.chat.auto_run && only_reads(driver, &next.sql) {
+            if let Some(approved) = unasked(self.chat.access, driver, &next.sql) {
                 let id = next.id.clone();
-                return self.run_chat_query(&id, false, cx);
+                return self.run_chat_query(&id, approved, cx);
             }
             return self.chat_changed(cx);
         }

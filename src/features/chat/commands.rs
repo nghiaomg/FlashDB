@@ -3,6 +3,7 @@
 
 use crate::core::engine::mongo::split_json_statements;
 use crate::core::engine::redis_driver::{split_redis_commands, tokenize};
+use crate::core::model::ai_access::AiAccess;
 use crate::core::model::driver::Driver;
 use crate::core::security::nosql::{Verdict, mongo_verdict, redis_verdict};
 use crate::core::security::read_only::is_read_only;
@@ -105,9 +106,34 @@ pub fn replies_unnamed_secrets(driver: Driver, script: &str) -> bool {
         })
 }
 
+/// Whether the chat's access lets a script run without the user. `Some(true)`
+/// means it runs with the right to write; `None` means it waits for the user.
+pub fn unasked(access: AiAccess, driver: Driver, script: &str) -> Option<bool> {
+    match access {
+        AiAccess::Ask => None,
+        AiAccess::Reads => only_reads(driver, script).then_some(false),
+        AiAccess::Full => Some(true),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_access_lets_through_only_what_it_names() {
+        let read = "SELECT 1";
+        let write = "DELETE FROM orders";
+        assert_eq!(unasked(AiAccess::Ask, Driver::Postgres, read), None);
+        assert_eq!(unasked(AiAccess::Ask, Driver::Postgres, write), None);
+        assert_eq!(
+            unasked(AiAccess::Reads, Driver::Postgres, read),
+            Some(false)
+        );
+        assert_eq!(unasked(AiAccess::Reads, Driver::Postgres, write), None);
+        assert_eq!(unasked(AiAccess::Full, Driver::Postgres, read), Some(true));
+        assert_eq!(unasked(AiAccess::Full, Driver::Postgres, write), Some(true));
+    }
 
     #[test]
     fn some_statements_name_columns_after_rows() {

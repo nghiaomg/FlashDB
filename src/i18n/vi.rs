@@ -23,10 +23,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.send", "Gửi"),
     ("chat.stop", "Dừng"),
     ("chat.thinking", "Đang nghĩ…"),
-    ("chat.autoRun", "Tự chạy lệnh đọc"),
+    ("chat.access", "Quyền của AI"),
+    ("chat.accessAsk", "Hỏi trước khi chạy"),
+    ("chat.accessReads", "Tự chạy lệnh đọc"),
+    ("chat.accessFull", "Toàn quyền"),
     (
-        "chat.autoRunHint",
-        "Lệnh chỉ đọc được chạy mà không hỏi. Với cơ sở dữ liệu SQL, chúng chạy trong giao dịch chỉ đọc.",
+        "chat.accessHint",
+        "Toàn quyền chạy cả lệnh ghi mà không hỏi. Kết nối chỉ đọc vẫn không ghi được.",
     ),
     ("chat.shareRows", "AI thấy kết quả"),
     (

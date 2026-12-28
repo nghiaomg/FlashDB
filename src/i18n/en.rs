@@ -23,10 +23,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.send", "Send"),
     ("chat.stop", "Stop"),
     ("chat.thinking", "Thinking…"),
-    ("chat.autoRun", "Auto-run reads"),
+    ("chat.access", "AI's access"),
+    ("chat.accessAsk", "Ask before running"),
+    ("chat.accessReads", "Run reads on their own"),
+    ("chat.accessFull", "Full access"),
     (
-        "chat.autoRunHint",
-        "Scripts that only read run without asking. On SQL databases they run in a read-only transaction.",
+        "chat.accessHint",
+        "Full access runs writes too, without asking. A read-only connection still refuses writes.",
     ),
     ("chat.shareRows", "AI sees results"),
     (

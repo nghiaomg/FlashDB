@@ -4,6 +4,7 @@
 
 use crate::core::llm::Config;
 use crate::core::model::activity::{self, Entry};
+use crate::core::model::ai_access::AiAccess;
 use crate::core::model::conversation::Conversation;
 use crate::core::model::driver::ConnectionConfig;
 use crate::core::model::mcp::McpAccess;
@@ -297,6 +298,29 @@ pub fn flag(store: &Store, key: &str) -> bool {
 
 pub fn set_flag(store: &Store, key: &str, on: bool) {
     save(store, key, &on);
+}
+
+/// The chat's access for the AI. Before it was one setting, the auto-run flag
+/// alone said that reads may run unasked, and that is kept.
+pub fn chat_access(store: &Store) -> AiAccess {
+    match store.get("preferences.chatAccess") {
+        Value::String(key) => AiAccess::from_key(&key).unwrap_or_default(),
+        _ if flag(store, "preferences.chatAutoRun") => AiAccess::Reads,
+        _ => AiAccess::default(),
+    }
+}
+
+pub fn set_chat_access(store: &Store, access: AiAccess) {
+    save(store, "preferences.chatAccess", &access.key());
+}
+
+/// Whether the app opens in Classic mode. It does until the user picks Chat,
+/// and that choice is kept.
+pub fn classic_mode(store: &Store) -> bool {
+    match store.get("preferences.classicMode") {
+        Value::Bool(on) => on,
+        _ => true,
+    }
 }
 
 #[cfg(test)]

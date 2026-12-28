@@ -409,7 +409,7 @@ impl AppView {
         });
 
         let (chat, chat_events) = chat::ChatState::new(&backend.store, window, cx);
-        let mode = if prefs::flag(&backend.store, "preferences.classicMode") {
+        let mode = if prefs::classic_mode(&backend.store) {
             Mode::Classic
         } else {
             Mode::Chat

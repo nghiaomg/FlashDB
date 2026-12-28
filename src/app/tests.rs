@@ -484,7 +484,7 @@ async fn a_chat_script_waits_for_the_user_and_can_be_declined(cx: &mut TestAppCo
                 r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"arguments":"{\"sql\":\"delete from t\"}"}}]}}]}"#,
             )
             .unwrap();
-        view.chat.auto_run = true;
+        view.chat.access = crate::core::model::ai_access::AiAccess::Reads;
         view.chat.current.connection_id = STAGING.to_string();
         view.receive_reply(Ok(reply), cx);
         let state = |view: &AppView| view.chat.current.open_queries()[0].state.clone();
@@ -802,7 +802,7 @@ async fn chat_commands_for_redis_and_mongodb_are_held_to_their_lists(cx: &mut Te
                     &format!("data: {event}"),
                 )
                 .unwrap();
-            view.chat.auto_run = true;
+            view.chat.access = crate::core::model::ai_access::AiAccess::Reads;
             view.chat.current = Default::default();
             view.chat.current.connection_id = id;
             view.receive_reply(Ok(reply), cx);

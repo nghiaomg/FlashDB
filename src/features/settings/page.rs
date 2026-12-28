@@ -4,6 +4,7 @@
 use crate::app::{AppView, SHORTCUTS, backend_runtime, describe_keys};
 use crate::core::llm::llm_client;
 use crate::core::llm::{Config, Message, Provider};
+use crate::core::model::ai_access::AiAccess;
 use crate::core::model::theme as palettes;
 use crate::core::storage::prefs;
 use crate::features::update::view::Stage;
@@ -620,14 +621,25 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| this.save_model(cx))),
                     ),
             );
-        let auto_run = Switch::new("settings-auto-run")
-            .checked(self.chat.auto_run)
-            .on_click(cx.listener(|this, on: &bool, _, cx| this.set_auto_run(*on, cx)));
+        let access = ui::chooser(
+            "settings-access",
+            i18n::t(self.chat.access.label_key()),
+            AiAccess::ALL
+                .iter()
+                .map(|choice| i18n::t(choice.label_key()))
+                .collect(),
+            &cx.entity(),
+            |this, index, cx| {
+                if let Some(choice) = AiAccess::ALL.get(index).copied() {
+                    this.set_access(choice, cx);
+                }
+            },
+        );
         let share_rows = Switch::new("settings-share-rows")
             .checked(self.chat.share_rows)
             .on_click(cx.listener(|this, on: &bool, _, cx| this.set_share_rows(*on, cx)));
         let behaviour = card("settings.behaviour", IconName::Zap, cx)
-            .child(row("chat.autoRun", Some("chat.autoRunHint"), auto_run, cx))
+            .child(row("chat.access", Some("chat.accessHint"), access, cx))
             .child(row(
                 "chat.shareRows",
                 Some("chat.shareRowsHint"),

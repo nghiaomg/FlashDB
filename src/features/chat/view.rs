@@ -3,6 +3,7 @@
 
 use crate::app::{AppView, parse_hex_color};
 use crate::core::export::FileFormat;
+use crate::core::model::ai_access::AiAccess;
 use crate::core::model::conversation::{Item, Query, State};
 use crate::core::model::driver::Driver;
 use crate::features::chat::result::{can_run_again, rows_not_kept};
@@ -17,7 +18,6 @@ use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -681,6 +681,52 @@ impl AppView {
             .into_any_element()
     }
 
+    /// The AI's access and whether it sees the rows of a result, in one menu. The
+    /// button names the access, so the footer says what the AI may do unasked.
+    fn render_access_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let access = self.chat.access;
+        let share_rows = self.chat.share_rows;
+        let (foreground, warning) = {
+            let theme = cx.theme();
+            (theme.foreground, theme.warning)
+        };
+        let this = cx.entity();
+        Button::new("chat-access")
+            .ghost()
+            .small()
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(match access {
+                        AiAccess::Full => warning,
+                        _ => foreground,
+                    })
+                    .child(i18n::t(access.label_key())),
+            )
+            .child(ui::icon(IconName::ChevronDown))
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.label(i18n::t("chat.access"));
+                for choice in AiAccess::ALL {
+                    let item =
+                        ui::menu_item(&this, i18n::t(choice.label_key()), move |this, _, cx| {
+                            this.set_access(choice, cx)
+                        });
+                    menu = menu.item(item.checked(choice == access));
+                }
+                menu.separator()
+                    .item(
+                        ui::menu_item(&this, i18n::t("chat.shareRows"), move |this, _, cx| {
+                            let on = !this.chat.share_rows;
+                            this.set_share_rows(on, cx)
+                        })
+                        .checked(share_rows),
+                    )
+                    .separator()
+                    .label(i18n::t("chat.accessHint"))
+            })
+            .into_any_element()
+    }
+
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (border, muted, background, foreground, success) = (
@@ -762,26 +808,7 @@ impl AppView {
                             .text_xs()
                             .text_color(muted)
                             .child(chip)
-                            .child(
-                                Switch::new("auto-run")
-                                    .small()
-                                    .checked(self.chat.auto_run)
-                                    .label(i18n::t("chat.autoRun"))
-                                    .tooltip(i18n::t("chat.autoRunHint"))
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.set_auto_run(*on, cx)
-                                    })),
-                            )
-                            .child(
-                                Switch::new("share-rows")
-                                    .small()
-                                    .checked(self.chat.share_rows)
-                                    .label(i18n::t("chat.shareRows"))
-                                    .tooltip(i18n::t("chat.shareRowsHint"))
-                                    .on_click(cx.listener(|this, on: &bool, _, cx| {
-                                        this.set_share_rows(*on, cx)
-                                    })),
-                            )
+                            .child(self.render_access_picker(cx))
                             .child(div().flex_1())
                             .child(self.render_model_picker(cx))
                             .child(if busy {
