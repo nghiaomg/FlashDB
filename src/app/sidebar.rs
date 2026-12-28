@@ -788,12 +788,13 @@ impl AppView {
             .as_deref()
             .filter(|connection| self.table_driver(connection) == Driver::Postgres)
             .map(|_| {
-                Button::new("sidebar-monitor")
-                    .ghost()
-                    .xsmall()
-                    .icon(ui::icon(IconName::Activity))
-                    .label(i18n::t("sidebar.monitor"))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_diagnostics(cx)))
+                tool_row(
+                    "sidebar-monitor",
+                    IconName::Activity,
+                    i18n::t("sidebar.monitor"),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.open_diagnostics(cx)))
             });
         // The PL/pgSQL debugger, for PostgreSQL connections.
         let debugger = self
@@ -801,12 +802,13 @@ impl AppView {
             .as_deref()
             .filter(|connection| self.table_driver(connection) == Driver::Postgres)
             .map(|_| {
-                Button::new("sidebar-debugger")
-                    .ghost()
-                    .xsmall()
-                    .icon(ui::icon(IconName::Play))
-                    .label(i18n::t("sidebar.debugger"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_debugger(window, cx)))
+                tool_row(
+                    "sidebar-debugger",
+                    IconName::Play,
+                    i18n::t("sidebar.debugger"),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_debugger(window, cx)))
             });
         // The database being browsed, under the heading.
         let browsing = self
@@ -853,10 +855,9 @@ impl AppView {
                     ),
             )
             .children((monitor.is_some() || debugger.is_some()).then(|| {
-                h_flex()
+                v_flex()
                     .flex_shrink_0()
-                    .gap_1()
-                    .px_2()
+                    .px_1()
                     .pb_1()
                     .children(monitor)
                     .children(debugger)
@@ -871,4 +872,21 @@ impl AppView {
                     .child(v_flex().gap_px().children(rows)),
             )
     }
+}
+
+/// A full-width row for a PostgreSQL tool, drawn like the tree rows below it.
+fn tool_row(id: &'static str, icon: IconName, label: String, cx: &App) -> Stateful<Div> {
+    let muted = cx.theme().muted_foreground;
+    h_flex()
+        .id(id)
+        .w_full()
+        .h(px(26.))
+        .px_2()
+        .gap_2()
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer()
+        .hover(|style| style.bg(cx.theme().secondary))
+        .child(div().text_color(muted).child(ui::icon(icon)))
+        .child(label)
 }
