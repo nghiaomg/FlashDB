@@ -461,6 +461,28 @@ fn parse_duckdb_url(text: &str) -> Result<ParsedConnection, UrlParseError> {
     Ok(parsed)
 }
 
+/// `sqlite://path/to/file.db` or `sqlite:path`. `sqlite://:memory:` is a
+/// database that lasts as long as the connection.
+fn parse_sqlite_url(text: &str) -> Result<ParsedConnection, UrlParseError> {
+    let trimmed = text.trim();
+    // Both prefixes are ASCII, so cutting them by length stays on a boundary.
+    let cut = if trimmed.to_ascii_lowercase().starts_with("sqlite://") {
+        "sqlite://".len()
+    } else {
+        "sqlite:".len()
+    };
+    let raw = decode_component(&trimmed[cut..]);
+    if raw.is_empty() {
+        return Err(UrlParseError {
+            code: UrlErrorCode::Empty,
+            detail: None,
+        });
+    }
+    let mut parsed = base_parsed(Driver::Sqlite, 0);
+    parsed.database = raw;
+    Ok(parsed)
+}
+
 /// Parses any supported connection string into a driver-tagged configuration.
 pub fn parse_connection_url(input: &str) -> Result<ParsedConnection, UrlParseError> {
     let trimmed = input.trim();
@@ -484,6 +506,9 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnection, UrlParseErr
     }
     if lower.starts_with("duckdb:") {
         return parse_duckdb_url(trimmed);
+    }
+    if lower.starts_with("sqlite:") {
+        return parse_sqlite_url(trimmed);
     }
     if lower.starts_with("clickhouse://") || lower.starts_with("clickhouses://") {
         return parse_clickhouse_url(trimmed);
@@ -710,5 +735,25 @@ pub fn format_connection_url(config: &ConnectionConfig, include_password: bool) 
                 encode_component(&config.database)
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod sqlite_url_tests {
+    use super::*;
+
+    #[test]
+    fn a_sqlite_url_names_a_file_in_either_form() {
+        for (text, path) in [
+            ("sqlite:///data/shop.db", "/data/shop.db"),
+            ("sqlite://data/shop.db", "data/shop.db"),
+            ("sqlite:shop.db", "shop.db"),
+            ("SQLITE://shop.db", "shop.db"),
+        ] {
+            let parsed = parse_connection_url(text).unwrap();
+            assert_eq!(parsed.driver, Driver::Sqlite, "{text}");
+            assert_eq!(parsed.database, path, "{text}");
+        }
+        assert!(parse_connection_url("sqlite://").is_err());
     }
 }

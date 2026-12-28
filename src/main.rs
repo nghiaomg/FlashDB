@@ -18,6 +18,11 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         return features::mcp::serve(app::settings_file());
     }
+    // `flashdb query` and `flashdb migrate` run a script and exit, with no window.
+    if let Some(command @ ("query" | "migrate")) = std::env::args().nth(1).as_deref() {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(features::cli::run(command, &args));
+    }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {

@@ -5,6 +5,7 @@ pub mod activity;
 pub mod admin;
 pub mod analyze;
 pub mod chat;
+pub mod cli;
 pub mod connections;
 pub mod export;
 pub mod mcp;

@@ -181,6 +181,28 @@ The app gets three tools: `list_connections`, `describe_database` and
 DuckDB lets one program at a time write a file: disconnect it in FlashDB before
 an app reads it.
 
+## Command line (no window)
+
+Two commands run from a terminal or a CI job. The database is the URL in
+`FLASHDB_URL`; keep it in the shell or the CI secrets, not on the command line.
+
+```sh
+export FLASHDB_URL="postgresql://app@db.example.com/shop"
+
+flashdb query --file report.sql --out rows.csv   # one read, streamed to the file
+flashdb query --file fix.sql --write             # a script that may change data
+
+flashdb migrate --dir migrations --status        # applied and pending
+flashdb migrate --dir migrations                 # run what is pending
+```
+
+A migration file is `V<number>__<name>.sql`, run once in order, each in a
+transaction with its record in `flashdb_migrations`. A file that changes after
+it ran stops the run: a new change is a new file. `migrate` works on PostgreSQL,
+MySQL/MariaDB, SQLite and DuckDB; ClickHouse has no transactions, so it is
+refused. On MySQL a DDL statement commits by itself, so a failed step there can
+leave its earlier statements applied.
+
 ## Supported engines
 
 | Engine            | Driver                                   | Notes |
