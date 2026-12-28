@@ -20,6 +20,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 
@@ -525,26 +526,27 @@ fn backup_row(
                 .flex_shrink_0()
                 .child(format_relative_time(entry.created_ms)),
         );
+    let full_sql = entry.sql.clone();
     let sql = div()
+        .id(SharedString::from(format!("backup-sql-{}", entry.id)))
         .font_family(ui::MONO)
         .text_xs()
         .text_color(muted)
         .line_clamp(2)
+        .tooltip(move |window, cx| Tooltip::new(full_sql.clone()).build(window, cx))
         .child(entry.sql.clone());
     let confirm_id = entry.id.clone();
     let restore_id = entry.id.clone();
     let delete_id = entry.id.clone();
     let actions = if asking {
         v_flex()
-            .gap_2()
-            .p_3()
-            .rounded_md()
-            .border_1()
-            .border_color(danger)
+            .gap_1()
+            .pt_1()
             .child(
                 div()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(danger)
                     .child(i18n::tv(
                         "backup.confirmRestore",
                         &[("count", entry.rows.to_string())],
