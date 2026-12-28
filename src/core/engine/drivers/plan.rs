@@ -306,6 +306,17 @@ impl Conn {
                 }
                 self.plain_explain(sql).await
             }
+            Driver::Sqlite => {
+                // SQLite's own plan is a list of steps, one per row.
+                let out = self.run_query(&format!("EXPLAIN QUERY PLAN {sql}")).await?;
+                let lines: Vec<String> = out
+                    .rows
+                    .iter()
+                    .filter_map(|row| row.get("detail").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect();
+                Ok(text_plan_node(&lines.join("\n")))
+            }
             Driver::DuckDb => {
                 if let Ok(out) = self
                     .run_query(&format!("EXPLAIN (FORMAT JSON) {sql}"))

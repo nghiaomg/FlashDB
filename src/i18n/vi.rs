@@ -713,6 +713,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("start.sampleFailed", "Không tạo được dữ liệu mẫu: {error}"),
     ("start.ownTitle", "Kết nối database của bạn"),
     ("start.duckFile", "File DuckDB"),
+    ("start.sqliteFile", "File SQLite"),
     ("start.url", "Tôi có chuỗi kết nối (URL)"),
     ("connectionDialog.optional", "không bắt buộc"),
     ("connectionDialog.file", "File database"),

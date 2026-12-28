@@ -1,7 +1,7 @@
 //! The connection test, one step at a time, so a failure says where it is.
 
 use crate::core::engine::drivers::Conn;
-use crate::core::model::driver::{ConnectionConfig, Driver};
+use crate::core::model::driver::ConnectionConfig;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio::net::{TcpStream, lookup_host};
@@ -20,7 +20,7 @@ fn step(name: &str, start: Instant, error: Option<&str>) -> Value {
 fn first_hop(config: &ConnectionConfig) -> Option<(String, u16)> {
     let config = config.clone().normalized();
     // A file, or a name that stands for a list of servers.
-    if config.driver == Driver::DuckDb
+    if config.driver.is_file()
         || config.options.contains_key("srv")
         || config.host.contains([',', '/'])
     {
@@ -101,6 +101,7 @@ pub async fn connection_test(config: ConnectionConfig) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::model::driver::Driver;
 
     #[tokio::test]
     async fn a_closed_port_fails_at_the_tcp_step() {

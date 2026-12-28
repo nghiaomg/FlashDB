@@ -37,6 +37,13 @@ fn single_column_strings(out: &QueryOutput) -> Vec<String> {
         .collect()
 }
 
+/// The tables and views of a SQLite file, which all sit in its `main` schema.
+/// Internal tables (`sqlite_*`) are left out.
+const SQLITE_TABLES: &str = "SELECT 'main' AS table_schema, name AS table_name, \
+    CASE type WHEN 'view' THEN 'VIEW' ELSE 'BASE TABLE' END AS table_type \
+    FROM sqlite_master WHERE type IN ('table', 'view') AND substr(name, 1, 7) <> 'sqlite_' \
+    ORDER BY table_type, table_name";
+
 impl Conn {
     pub async fn schemas(&self) -> Result<Vec<String>, String> {
         match &self.inner {
@@ -49,6 +56,8 @@ impl Conn {
             Driver::MySql => "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') ORDER BY schema_name".to_string(),
             // Every catalog has its own `main`: each name once.
             Driver::DuckDb => "SELECT DISTINCT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'pg_catalog') ORDER BY schema_name".to_string(),
+            // A SQLite file is one database, whose tables all sit in `main`.
+            Driver::Sqlite => return Ok(vec!["main".to_string()]),
             Driver::MongoDb | Driver::Redis => unreachable!(),
         };
         let out = self.run_query(&sql).await?;
@@ -70,10 +79,12 @@ impl Conn {
                 "SELECT schema_name FROM information_schema.schemata WHERE schema_name NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys') ORDER BY schema_name"
             }
             // A DuckDB connection is one file: there is no server to switch databases on.
-            Driver::DuckDb => return Err(
-                "DuckDB opens one file per connection, so it has no other databases to switch to"
-                    .to_string(),
-            ),
+            Driver::DuckDb | Driver::Sqlite => {
+                return Err(
+                    "A file-based database has no other databases on its server to switch to"
+                        .to_string(),
+                );
+            }
             Driver::MongoDb | Driver::Redis => unreachable!(),
         };
         let out = self.run_query(sql).await?;
@@ -85,6 +96,12 @@ impl Conn {
             ConnKind::Mongo(session) => return session.tables(schema).await,
             ConnKind::Redis(session) => return session.tables(schema).await,
             _ => {}
+        }
+        if self.driver() == Driver::Sqlite {
+            if schema != "main" {
+                return Ok(Vec::new());
+            }
+            return Ok(self.run_query(SQLITE_TABLES).await?.rows);
         }
         let driver = self.driver();
         let columns = ["table_schema", "table_name", "table_type"]
@@ -109,6 +126,19 @@ impl Conn {
             ConnKind::Mongo(session) => return session.columns(schema, table).await,
             ConnKind::Redis(session) => return session.columns(schema, table).await,
             _ => {}
+        }
+        if self.driver() == Driver::Sqlite {
+            if schema != "main" {
+                return Ok(Vec::new());
+            }
+            let sql = format!(
+                "SELECT name AS column_name, type AS data_type, \
+                 CASE WHEN \"notnull\" = 0 THEN 'YES' ELSE 'NO' END AS is_nullable, \
+                 dflt_value AS column_default, NULL AS character_maximum_length, \
+                 cid + 1 AS ordinal_position FROM pragma_table_info({}) ORDER BY cid",
+                crate::core::sql::quote::string_literal(Driver::Sqlite, table)
+            );
+            return Ok(self.run_query(&sql).await?.rows);
         }
         let driver = self.driver();
         let columns = [
@@ -170,6 +200,7 @@ impl Conn {
                  FROM information_schema.triggers WHERE trigger_schema = {} ORDER BY table_name, name",
                 crate::core::sql::quote::string_literal(driver, schema)
             ),
+            Driver::Sqlite => "SELECT tbl_name AS table_name, name AS name FROM sqlite_master WHERE type = 'trigger' ORDER BY table_name, name".to_string(),
             _ => return Ok(Vec::new()),
         };
         Ok(self.run_query(&sql).await?.rows)
@@ -250,6 +281,24 @@ impl Conn {
                     })
                     .ok_or_else(|| "The object was not found".to_string())
             }
+            Driver::Sqlite => {
+                let kind = match kind {
+                    "view" | "trigger" => kind,
+                    other => return Err(format!("No source for a {other} here")),
+                };
+                let out = self
+                    .run_query(&format!(
+                        "SELECT sql AS src FROM sqlite_master WHERE type = {} AND name = {}",
+                        lit(kind),
+                        lit(name)
+                    ))
+                    .await?;
+                out.rows
+                    .first()
+                    .and_then(|row| row.get("src"))
+                    .and_then(|value| value.as_str().map(str::to_string))
+                    .ok_or_else(|| "The object was not found".to_string())
+            }
             _ => Err("This engine has no source for this object".to_string()),
         }
     }
@@ -266,6 +315,15 @@ impl Conn {
         }
         let driver = self.driver();
         let sql = match driver {
+            // A SQLite index is listed with the columns it covers, as CREATE INDEX would read.
+            Driver::Sqlite => format!(
+                "SELECT il.name AS indexname, \
+                 'CREATE ' || CASE WHEN il.\"unique\" THEN 'UNIQUE ' ELSE '' END || 'INDEX ' || il.name \
+                 || ' ON ' || {table} || ' (' || group_concat(ii.name, ', ') || ')' AS indexdef \
+                 FROM pragma_index_list({table}) AS il JOIN pragma_index_info(il.name) AS ii \
+                 GROUP BY il.name ORDER BY il.name",
+                table = crate::core::sql::quote::string_literal(driver, table)
+            ),
             Driver::Postgres => format!(
                 "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = {} AND tablename = {} ORDER BY indexname",
                 crate::core::sql::quote::string_literal(driver, schema),
@@ -303,6 +361,16 @@ impl Conn {
             ConnKind::Mongo(session) => return session.primary_keys(schema, table).await,
             ConnKind::Redis(session) => return session.primary_keys(schema, table).await,
             _ => {}
+        }
+        if self.driver() == Driver::Sqlite {
+            if schema != "main" {
+                return Ok(Vec::new());
+            }
+            let sql = format!(
+                "SELECT name AS column_name FROM pragma_table_info({}) WHERE pk > 0 ORDER BY pk",
+                crate::core::sql::quote::string_literal(Driver::Sqlite, table)
+            );
+            return Ok(self.run_query(&sql).await?.rows);
         }
         let driver = self.driver();
         let sql = format!(

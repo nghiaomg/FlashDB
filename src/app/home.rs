@@ -63,10 +63,12 @@ impl AppView {
                 }
                 // A file by its name: the whole path is in the edit dialog.
                 let database = match driver {
-                    Driver::DuckDb => std::path::Path::new(&profile.config.database)
-                        .file_name()
-                        .map(|name| name.to_string_lossy().to_string())
-                        .unwrap_or_default(),
+                    Driver::DuckDb | Driver::Sqlite => {
+                        std::path::Path::new(&profile.config.database)
+                            .file_name()
+                            .map(|name| name.to_string_lossy().to_string())
+                            .unwrap_or_default()
+                    }
                     _ => profile.config.database.clone(),
                 };
                 if !database.is_empty() {

@@ -23,10 +23,11 @@ use gpui_kit::*;
 use serde_json::Value;
 use std::sync::Arc;
 
-const DRIVERS: [Driver; 5] = [
+const DRIVERS: [Driver; 6] = [
     Driver::Postgres,
     Driver::MySql,
     Driver::DuckDb,
+    Driver::Sqlite,
     Driver::MongoDb,
     Driver::Redis,
 ];
@@ -340,7 +341,7 @@ impl ConnectionForm {
     fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = if self.url_mode {
             &self.url
-        } else if self.driver == Driver::DuckDb {
+        } else if self.driver.is_file() {
             &self.database
         } else {
             &self.password
@@ -389,11 +390,16 @@ impl ConnectionForm {
                 prompt: None,
             })
         });
+        let default_name = if self.driver == Driver::Sqlite {
+            "data.db"
+        } else {
+            "data.duckdb"
+        };
         let created = new.then(|| {
             let folder = dirs::document_dir()
                 .or_else(dirs::home_dir)
                 .unwrap_or_default();
-            cx.prompt_for_new_path(&folder, Some("data.duckdb"))
+            cx.prompt_for_new_path(&folder, Some(default_name))
         });
         cx.spawn_in(window, async move |this, cx| {
             let path = match (existing, created) {
@@ -558,7 +564,7 @@ impl ConnectionForm {
         config.user = self.read(&self.user, cx);
         config.password = secret(&self.password);
         self.ssl.apply(config);
-        config.ssh_enabled = self.ssh_enabled && self.driver != Driver::DuckDb;
+        config.ssh_enabled = self.ssh_enabled && !self.driver.is_file();
         config.ssh_host = self.read(&self.ssh_host, cx);
         config.ssh_port = self.read(&self.ssh_port, cx).parse().unwrap_or(22);
         config.ssh_user = self.read(&self.ssh_user, cx);
@@ -590,7 +596,7 @@ impl ConnectionForm {
             }
         }
         // A file has no server: what the hidden fields hold is not kept.
-        if self.driver == Driver::DuckDb {
+        if self.driver.is_file() {
             config.host.clear();
             config.port = 0;
             config.user.clear();
@@ -615,7 +621,7 @@ impl ConnectionForm {
             self.port
                 .update(cx, |input, cx| input.set_value(port, window, cx));
         }
-        if driver == Driver::DuckDb {
+        if driver.is_file() {
             self.ssl = SslChoice::Off;
         }
         // What the other driver had filled in gives way to this one's default,
@@ -624,7 +630,7 @@ impl ConnectionForm {
         for (input, default) in [(&self.user, user), (&self.database, database)] {
             let text = self.read(input, cx);
             if (!default.is_empty() && text == default)
-                || (previous == Driver::DuckDb && text == ":memory:")
+                || (previous.is_file() && text == ":memory:")
             {
                 input.update(cx, |input, cx| input.set_value("", window, cx));
             }
@@ -1058,7 +1064,7 @@ impl Render for ConnectionForm {
                 .children(self.saved_host_key(cx))
         });
 
-        let duck = self.driver == Driver::DuckDb;
+        let duck = self.driver.is_file();
         let optional = |key: &str| {
             format!(
                 "{} ({})",
@@ -1337,7 +1343,7 @@ fn defaults(driver: Driver) -> (&'static str, &'static str) {
     match driver {
         Driver::Postgres => ("postgres", "postgres"),
         Driver::MySql => ("root", ""),
-        Driver::DuckDb | Driver::MongoDb | Driver::Redis => ("", ""),
+        Driver::DuckDb | Driver::Sqlite | Driver::MongoDb | Driver::Redis => ("", ""),
     }
 }
 
@@ -1345,7 +1351,7 @@ fn defaults(driver: Driver) -> (&'static str, &'static str) {
 fn default_name(config: &ConnectionConfig) -> String {
     let kind = driver_label(config.driver);
     let place = match config.driver {
-        Driver::DuckDb => std::path::Path::new(&config.database)
+        Driver::DuckDb | Driver::Sqlite => std::path::Path::new(&config.database)
             .file_stem()
             .map(|stem| stem.to_string_lossy().to_string())
             .filter(|stem| stem != ":memory:")
@@ -1397,7 +1403,7 @@ impl AppView {
         });
         let title = i18n::t("connectionDialog.newTitle");
         Self::show_connection_form(title, form.clone(), window, cx);
-        if driver == Driver::DuckDb && !url_mode {
+        if driver.is_file() && !url_mode {
             form.update(cx, |form, cx| form.pick_file(false, true, window, cx));
         }
     }

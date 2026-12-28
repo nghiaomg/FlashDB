@@ -36,18 +36,20 @@ pub fn split_sql_statements(driver: Driver, sql: &str) -> Vec<String> {
     let mut statement = String::new();
     // Comments alone are no statement. MySQL runs the text of `/*! … */`.
     let mut code = false;
-    for (kind, text) in tokenize(driver, sql)
-        .into_iter()
-        .chain([(Kind::Punct, ";")])
-    {
-        if (kind, text) == (Kind::Punct, ";") {
+    let mut body = TriggerBody::default();
+    let tokens = tokenize(driver, sql);
+    let last = tokens.len();
+    for (index, (kind, text)) in tokens.into_iter().chain([(Kind::Punct, ";")]).enumerate() {
+        if (kind, text) == (Kind::Punct, ";") && (index == last || !body.inside()) {
             if code {
                 out.push(statement.trim().to_string());
             }
             statement.clear();
             code = false;
+            body = TriggerBody::default();
             continue;
         }
+        body.see(driver, kind, text);
         code |= match kind {
             Kind::Space => false,
             Kind::Comment => driver == Driver::MySql && is_executable_comment(text),
@@ -58,31 +60,77 @@ pub fn split_sql_statements(driver: Driver, sql: &str) -> Vec<String> {
     out
 }
 
+/// A SQLite `CREATE TRIGGER` carries statements of its own between `BEGIN` and
+/// `END`, and the `;` among them belongs to the body, not to the trigger.
+#[derive(Default)]
+struct TriggerBody {
+    /// The first words of the statement, upper-cased.
+    first: Vec<String>,
+    opened: bool,
+    in_body: bool,
+    /// `CASE … END` inside the body ends with an `END` of its own.
+    case_depth: usize,
+}
+
+impl TriggerBody {
+    fn inside(&self) -> bool {
+        self.in_body
+    }
+
+    fn see(&mut self, driver: Driver, kind: Kind, text: &str) {
+        if driver != Driver::Sqlite || kind != Kind::Word {
+            return;
+        }
+        let word = text.to_ascii_uppercase();
+        if self.first.len() < 4 {
+            self.first.push(word.clone());
+        }
+        let creates_trigger = self.first.first().map(String::as_str) == Some("CREATE")
+            && self.first.iter().any(|w| w == "TRIGGER");
+        if !creates_trigger {
+            return;
+        }
+        if self.in_body {
+            match word.as_str() {
+                "CASE" => self.case_depth += 1,
+                "END" if self.case_depth > 0 => self.case_depth -= 1,
+                "END" => self.in_body = false,
+                _ => {}
+            }
+        } else if !self.opened && word == "BEGIN" {
+            self.opened = true;
+            self.in_body = true;
+        }
+    }
+}
+
 /// Each statement of a script with the byte range it covers, from its first
 /// word to the `;` that ends it (or to the end of the script).
 pub fn statement_spans(driver: Driver, sql: &str) -> Vec<(std::ops::Range<usize>, String)> {
     let mut spans = Vec::new();
     let mut statement = String::new();
     let mut code = false;
+    let mut body = TriggerBody::default();
     // A statement's range starts after the `;` before it, so comments in front
     // of it belong to it, as they do in its text.
     let mut start = 0;
     let mut offset = 0;
-    for (kind, text) in tokenize(driver, sql)
-        .into_iter()
-        .chain([(Kind::Punct, ";")])
-    {
+    let tokens = tokenize(driver, sql);
+    let last = tokens.len();
+    for (index, (kind, text)) in tokens.into_iter().chain([(Kind::Punct, ";")]).enumerate() {
         let at = offset;
         offset += text.len();
-        if (kind, text) == (Kind::Punct, ";") {
+        if (kind, text) == (Kind::Punct, ";") && (index == last || !body.inside()) {
             if code {
                 spans.push((start..at, statement.trim().to_string()));
             }
             statement.clear();
             code = false;
+            body = TriggerBody::default();
             start = offset;
             continue;
         }
+        body.see(driver, kind, text);
         code |= match kind {
             Kind::Space => false,
             Kind::Comment => driver == Driver::MySql && is_executable_comment(text),
@@ -141,6 +189,24 @@ mod tests {
             Some("select 2")
         );
         assert_eq!(statement_at(Driver::Postgres, "  ; ", 1), None);
+    }
+
+    #[test]
+    fn a_sqlite_trigger_keeps_the_statements_of_its_body_together() {
+        let script = "CREATE TRIGGER t AFTER INSERT ON items BEGIN \
+                      UPDATE items SET n = CASE WHEN n > 1 THEN 1 ELSE 0 END; SELECT 1; END; \
+                      SELECT 2";
+        let parts = split_sql_statements(Driver::Sqlite, script);
+        assert_eq!(parts.len(), 2, "{parts:?}");
+        assert!(parts[0].ends_with("SELECT 1; END"), "{parts:?}");
+        assert_eq!(parts[1], "SELECT 2");
+        // Another engine has no bodies: its `;` still ends the statement.
+        assert_eq!(split_sql_statements(Driver::Postgres, script).len(), 4);
+        // A script that ends inside a body still gives that statement.
+        assert_eq!(
+            split_sql_statements(Driver::Sqlite, "CREATE TRIGGER t BEGIN SELECT 1;").len(),
+            1
+        );
     }
 
     #[test]

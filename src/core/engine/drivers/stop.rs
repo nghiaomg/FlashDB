@@ -19,6 +19,7 @@ pub(super) enum Canceller {
     /// How to sign in beside the session, and its server thread.
     MySql(mysql_async::Opts, u32),
     DuckDb(Arc<duckdb::InterruptHandle>),
+    Sqlite(Arc<rusqlite::InterruptHandle>),
     /// MongoDB and Redis are not told.
     None,
 }
@@ -38,8 +39,8 @@ impl Canceller {
                     let _ = side.disconnect().await;
                 }
             }
-            // DuckDB is interrupted from [`on_duckdb`].
-            Canceller::DuckDb(_) | Canceller::None => {}
+            // DuckDB and SQLite are interrupted from [`on_local_db`].
+            Canceller::DuckDb(_) | Canceller::Sqlite(_) | Canceller::None => {}
         }
     }
 }
@@ -138,7 +139,7 @@ struct DuckState {
     stopped: bool,
 }
 
-/// What the work [`on_duckdb`] runs goes through for the caller's statements.
+/// What the work [`on_local_db`] runs goes through for the caller's statements.
 #[derive(Clone, Default)]
 pub(super) struct DuckRun(Arc<StdMutex<DuckState>>);
 
@@ -167,6 +168,21 @@ impl DuckRun {
 
 struct StopDuck(DuckRun, Canceller);
 
+/// How a local database is interrupted, if it can be.
+fn interrupt_of(canceller: &Canceller) -> Option<Arc<dyn Fn() + Send + Sync>> {
+    match canceller {
+        Canceller::DuckDb(handle) => {
+            let handle = handle.clone();
+            Some(Arc::new(move || handle.interrupt()))
+        }
+        Canceller::Sqlite(handle) => {
+            let handle = handle.clone();
+            Some(Arc::new(move || handle.interrupt()))
+        }
+        _ => None,
+    }
+}
+
 impl Drop for StopDuck {
     fn drop(&mut self) {
         {
@@ -176,7 +192,7 @@ impl Drop for StopDuck {
                 return;
             }
         }
-        let (run, Canceller::DuckDb(handle)) = (self.0.clone(), self.1.clone()) else {
+        let (run, Some(interrupt)) = (self.0.clone(), interrupt_of(&self.1)) else {
             return;
         };
         std::thread::spawn(move || {
@@ -188,7 +204,7 @@ impl Drop for StopDuck {
                     if !state.running {
                         break;
                     }
-                    handle.interrupt();
+                    interrupt();
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -199,10 +215,10 @@ impl Drop for StopDuck {
 /// Runs `work` on a DuckDB connection, off the async threads. When the future is
 /// dropped, work still waiting for the connection never starts, and a statement
 /// that runs is interrupted.
-pub(super) async fn on_duckdb<T: Send + 'static>(
-    connection: Arc<StdMutex<duckdb::Connection>>,
+pub(super) async fn on_local_db<C: Send + 'static, T: Send + 'static>(
+    connection: Arc<StdMutex<C>>,
     canceller: &Canceller,
-    work: impl FnOnce(&duckdb::Connection, &DuckRun) -> Result<T, String> + Send + 'static,
+    work: impl FnOnce(&C, &DuckRun) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let run = DuckRun::default();
     let _stop = StopDuck(run.clone(), canceller.clone());

@@ -45,6 +45,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "async-io", "crypto-rust"] }
 # Checksums and signatures of downloaded updates.
 ring = "0.17"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 [build-dependencies]
 # Already used by GPUI; here it puts the icon into flashdb.exe.

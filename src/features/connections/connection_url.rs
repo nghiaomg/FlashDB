@@ -665,5 +665,9 @@ pub fn format_connection_url(config: &ConnectionConfig, include_password: bool) 
             let path = config.database.clone();
             format!("duckdb://{path}")
         }
+        Driver::Sqlite => {
+            let path = config.database.clone();
+            format!("sqlite://{path}")
+        }
     }
 }

@@ -293,6 +293,19 @@ async fn describe(
             table.create = rows.first().map(|row| text(row, "sql")).unwrap_or_default();
             table.columns = plain(&table.info);
         }
+        Driver::Sqlite => {
+            let rows = query(
+                backend,
+                id,
+                &format!(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = {}",
+                    string_literal(driver, &table.info.name)
+                ),
+            )
+            .await?;
+            table.create = rows.first().map(|row| text(row, "sql")).unwrap_or_default();
+            table.columns = plain(&table.info);
+        }
         Driver::MongoDb | Driver::Redis => return Err("backup needs a SQL database".to_string()),
     }
     Ok(())

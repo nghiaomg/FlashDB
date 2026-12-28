@@ -10,6 +10,7 @@ pub enum Driver {
     Postgres,
     MySql,
     DuckDb,
+    Sqlite,
     MongoDb,
     Redis,
 }
@@ -25,14 +26,22 @@ impl Driver {
         match self {
             Driver::Postgres => 5432,
             Driver::MySql => 3306,
-            Driver::DuckDb => 0,
+            Driver::DuckDb | Driver::Sqlite => 0,
             Driver::MongoDb => 27017,
             Driver::Redis => 6379,
         }
     }
 
+    /// Whether the database is one file on this machine, with no server.
+    pub fn is_file(self) -> bool {
+        matches!(self, Driver::DuckDb | Driver::Sqlite)
+    }
+
     pub fn is_sql(self) -> bool {
-        matches!(self, Driver::Postgres | Driver::MySql | Driver::DuckDb)
+        matches!(
+            self,
+            Driver::Postgres | Driver::MySql | Driver::DuckDb | Driver::Sqlite
+        )
     }
 }
 

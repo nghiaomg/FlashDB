@@ -120,6 +120,7 @@ impl AppView {
             (Driver::Postgres, "PostgreSQL".to_string()),
             (Driver::MySql, "MySQL / MariaDB".to_string()),
             (Driver::DuckDb, i18n::t("start.duckFile")),
+            (Driver::Sqlite, i18n::t("start.sqliteFile")),
             (Driver::MongoDb, "MongoDB".to_string()),
             (Driver::Redis, "Redis".to_string()),
         ]

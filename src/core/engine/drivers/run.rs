@@ -5,7 +5,8 @@ use super::mysql::{
     export_mysql, mysql_transaction, one_mysql_statement, run_mysql_all, run_mysql_locked,
 };
 use super::postgres::{export_pg, pg_transaction, run_pg, run_pg_all};
-use super::stop::{on_duckdb, on_mysql};
+use super::sqlite::{export_sqlite, run_sqlite_script, sqlite_transaction};
+use super::stop::{on_local_db, on_mysql};
 use super::{Conn, ConnKind, Turn, driver_error};
 use crate::core::export::RowWriter;
 use crate::core::model::driver::Driver;
@@ -244,6 +245,10 @@ impl Conn {
                  AND lower(table_name) = lower({table}) \
                  AND lower(schema_name) = lower(COALESCE({schema}, current_schema()))"
             ),
+            // SQLite has one schema, `main`, and its key is the columns with `pk` set.
+            Driver::Sqlite => {
+                format!("SELECT name FROM pragma_table_info({table}) WHERE pk > 0 ORDER BY pk")
+            }
             Driver::MongoDb | Driver::Redis => return Vec::new(),
         };
         let Ok(output) = self.run_query(&sql).await else {
@@ -350,9 +355,18 @@ impl Conn {
                 )
                 .await;
             }
+            ConnKind::Sqlite(conn) => {
+                let statement = statement.to_string();
+                return on_local_db(conn.clone(), &self.canceller, move |guard, run| {
+                    let result = run.statement(|| export_sqlite(guard, &statement, &mut writer));
+                    result?;
+                    writer.finish()
+                })
+                .await;
+            }
             ConnKind::DuckDb(conn) => {
                 let statement = statement.to_string();
-                return on_duckdb(conn.clone(), &self.canceller, move |guard, run| {
+                return on_local_db(conn.clone(), &self.canceller, move |guard, run| {
                     if read_only {
                         guard
                             .execute_batch("BEGIN TRANSACTION READ ONLY")
@@ -398,9 +412,12 @@ impl Conn {
                 )
                 .await
             }
+            ConnKind::Sqlite(conn) => {
+                run_sqlite_script(conn.clone(), &self.canceller, statements.to_vec()).await
+            }
             ConnKind::DuckDb(conn) => {
                 let statements = statements.to_vec();
-                on_duckdb(conn.clone(), &self.canceller, move |guard, run| {
+                on_local_db(conn.clone(), &self.canceller, move |guard, run| {
                     statements
                         .iter()
                         .map(|statement| run.statement(|| run_duckdb_statement(guard, statement)))
@@ -471,9 +488,13 @@ impl Conn {
                 )
                 .await
             }
+            ConnKind::Sqlite(conn) => {
+                // `PRAGMA query_only` set by `make_read_only` keeps the file unwritten.
+                run_sqlite_script(conn.clone(), &self.canceller, statements.to_vec()).await
+            }
             ConnKind::DuckDb(conn) => {
                 let statements = statements.to_vec();
-                on_duckdb(conn.clone(), &self.canceller, move |guard, run| {
+                on_local_db(conn.clone(), &self.canceller, move |guard, run| {
                     let mut outputs = Vec::new();
                     for statement in &statements {
                         guard
@@ -520,6 +541,11 @@ impl Conn {
                     },
                 )
                 .await
+            }
+            ConnKind::Sqlite(conn) => {
+                let statements = crate::core::sql::split::split_sql_statements(Driver::Sqlite, sql);
+                let outputs = run_sqlite_script(conn.clone(), &self.canceller, statements).await?;
+                Ok(QueryOutput::last_row_output(outputs))
             }
             ConnKind::DuckDb(conn) => {
                 run_duckdb_async(conn.clone(), &self.canceller, sql.to_string()).await
@@ -568,6 +594,20 @@ impl Conn {
                 .await
                 .err()
                 .filter(|error| error.starts_with("Server error: ")),
+            ConnKind::Sqlite(conn) => {
+                if statement.contains(';') {
+                    return None;
+                }
+                let (conn, statement) = (conn.clone(), statement.to_string());
+                let refused = tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().ok()?;
+                    guard.prepare(&statement).err().map(driver_error)
+                });
+                refused
+                    .await
+                    .ok()?
+                    .filter(|error| error.starts_with("near ") || error.starts_with("no such "))
+            }
             ConnKind::DuckDb(conn) => {
                 // Preparing runs all but the last of the statements DuckDB
                 // makes of the text: of a PIVOT it makes several, and a `;`
@@ -603,6 +643,7 @@ impl Conn {
                 let mut guard = client.lock().await;
                 mysql_transaction(&mut guard, statements).await
             }
+            ConnKind::Sqlite(conn) => sqlite_transaction(conn.clone(), statements.to_vec()).await,
             ConnKind::DuckDb(conn) => duckdb_transaction(conn.clone(), statements.to_vec()).await,
             ConnKind::Mongo(session) => session.transaction(statements).await,
             ConnKind::Redis(session) => session.transaction(statements).await,

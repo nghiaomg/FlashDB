@@ -3,6 +3,7 @@
 use super::duck::run_duckdb;
 use super::mysql::{one_mysql_statement, run_mysql_locked};
 use super::postgres::run_pg;
+use super::sqlite::run_sqlite_statement;
 use super::stop::Stopped;
 use super::{Conn, ConnKind, driver_error};
 use crate::core::model::driver::Driver;
@@ -190,6 +191,26 @@ impl Conn {
                 let done = run_mysql_locked(&mut guard, statement, &Stopped::default()).await;
                 guard.query_drop("ROLLBACK").await.map_err(driver_error)?;
                 Ok(DryRun::new(before, done?))
+            }
+            ConnKind::Sqlite(conn) => {
+                let (conn, statement) = (conn.clone(), statement.to_string());
+                let select = select.map(str::to_string);
+                tokio::task::spawn_blocking(move || {
+                    let guard = conn.lock().map_err(|e| driver_error(e.to_string()))?;
+                    guard.execute_batch("BEGIN").map_err(driver_error)?;
+                    let result = (|| {
+                        let before = match &select {
+                            Some(select) => Some(run_sqlite_statement(&guard, select)?),
+                            None => None,
+                        };
+                        let done = run_sqlite_statement(&guard, &statement)?;
+                        Ok::<_, String>(DryRun::new(before, done))
+                    })();
+                    guard.execute_batch("ROLLBACK").map_err(driver_error)?;
+                    result
+                })
+                .await
+                .map_err(driver_error)?
             }
             ConnKind::DuckDb(conn) => {
                 let (conn, statement) = (conn.clone(), statement.to_string());

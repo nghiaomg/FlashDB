@@ -97,7 +97,7 @@ pub async fn query_dry_run(backend: &Backend, connection_id: &str, sql: &str) ->
         return json!({ "ok": true, "affected": null, "skipped": true });
     }
     // A session of its own: no other tab's statement lands in the transaction.
-    if conn.driver() != Driver::DuckDb {
+    if !conn.driver().is_file() {
         let Some(config) = stored_config(backend, connection_id) else {
             return fail("Connection profile not found");
         };

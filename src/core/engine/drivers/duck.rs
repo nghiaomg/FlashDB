@@ -1,6 +1,6 @@
 //! DuckDB: opening the file and running on a blocking thread.
 
-use super::stop::{Canceller, on_duckdb};
+use super::stop::{Canceller, on_local_db};
 use super::{ConnKind, driver_error};
 use crate::core::export::RowWriter;
 use crate::core::model::driver::{ConnectionConfig, Driver};
@@ -65,7 +65,7 @@ pub(super) async fn run_duckdb_async(
     canceller: &Canceller,
     sql: String,
 ) -> Result<QueryOutput, String> {
-    on_duckdb(connection, canceller, move |conn, run| {
+    on_local_db(connection, canceller, move |conn, run| {
         let statements = crate::core::sql::split::split_sql_statements(Driver::DuckDb, &sql);
         let outputs = statements
             .iter()

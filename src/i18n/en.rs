@@ -719,6 +719,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("start.ownTitle", "Connect to your database"),
     ("start.duckFile", "DuckDB file"),
+    ("start.sqliteFile", "SQLite file"),
     ("start.url", "I have a connection URL"),
     ("connectionDialog.optional", "optional"),
     ("connectionDialog.file", "Database file"),

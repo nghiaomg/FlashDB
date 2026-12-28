@@ -157,7 +157,7 @@ impl AppView {
         let subtitle = format!(
             "{} · {}",
             driver_label(profile.config.driver),
-            if profile.config.driver == crate::core::model::driver::Driver::DuckDb {
+            if profile.config.driver.is_file() {
                 // The row is narrow: the file's name, not where it is.
                 std::path::Path::new(&profile.config.database)
                     .file_name()

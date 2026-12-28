@@ -5,7 +5,9 @@ use crate::core::model::driver::Driver;
 pub fn quote_ident(driver: Driver, ident: &str) -> String {
     match driver {
         Driver::MySql => format!("`{}`", ident.replace('`', "``")),
-        Driver::Postgres | Driver::DuckDb => format!("\"{}\"", ident.replace('"', "\"\"")),
+        Driver::Postgres | Driver::DuckDb | Driver::Sqlite => {
+            format!("\"{}\"", ident.replace('"', "\"\""))
+        }
         Driver::MongoDb | Driver::Redis => ident.to_string(),
     }
 }
@@ -21,7 +23,7 @@ pub fn quote_qualified(driver: Driver, parts: &[&str]) -> String {
 pub fn string_literal(driver: Driver, value: &str) -> String {
     let escaped = match driver {
         Driver::MySql => value.replace('\\', "\\\\").replace('\'', "''"),
-        Driver::Postgres | Driver::DuckDb | Driver::MongoDb | Driver::Redis => {
+        Driver::Postgres | Driver::DuckDb | Driver::Sqlite | Driver::MongoDb | Driver::Redis => {
             value.replace('\'', "''")
         }
     };
@@ -33,6 +35,7 @@ pub fn text_cast(driver: Driver, expr: &str) -> String {
         Driver::Postgres => format!("{expr}::text"),
         Driver::MySql => format!("CONVERT({expr} USING utf8mb4)"),
         Driver::DuckDb => format!("CAST({expr} AS VARCHAR)"),
+        Driver::Sqlite => format!("CAST({expr} AS TEXT)"),
         Driver::MongoDb | Driver::Redis => expr.to_string(),
     }
 }
@@ -42,7 +45,8 @@ pub fn uuid_expr(driver: Driver) -> &'static str {
         Driver::Postgres => "gen_random_uuid()",
         Driver::MySql => "UUID()",
         Driver::DuckDb => "uuid()",
-        Driver::MongoDb | Driver::Redis => "",
+        // SQLite has no built-in UUID.
+        Driver::Sqlite | Driver::MongoDb | Driver::Redis => "",
     }
 }
 

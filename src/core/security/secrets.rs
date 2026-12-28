@@ -190,7 +190,8 @@ pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
         || lower.replace(char::is_whitespace, "").contains("user()");
     // `use mysql` would put the account tables within reach unqualified.
     let switches = driver == Driver::MySql && all.contains(&"use") && all.contains(&"mysql");
-    let files = driver == Driver::DuckDb
+    // SQLite reaches another file only through ATTACH.
+    let files = (driver == Driver::DuckDb
         && (duckdb_sources::reads_elsewhere(&lower)
             || all
                 .iter()
@@ -200,7 +201,8 @@ pub fn reaches_credentials(driver: Driver, sql: &str) -> bool {
                     !lower[at + ending.len()..]
                         .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
                 })
-            }));
+            })))
+        || (driver == Driver::Sqlite && all.contains(&"attach"));
     hidden
         || named
         || switches
@@ -414,6 +416,8 @@ fn kind_of_failure(driver: Driver, error: &str) -> String {
             .and_then(|(state, rest)| Some((state, rest.split_once(')')?.0)))
             .filter(|(state, code)| is_code(state) && is_code(code))
             .map(|(state, code)| format!("MySQL error {code} (SQLSTATE {state})")),
+        // SQLite's messages carry no code to show.
+        Driver::Sqlite => None,
         // "Conversion Error: …"
         Driver::DuckDb => error
             .split_once(':')
@@ -918,6 +922,20 @@ mod comment_tests {
         assert!(!reaches_credentials(
             Driver::Postgres,
             "/* note */ SELECT 1"
+        ));
+    }
+
+    /// A SQLite file reaches another file only through ATTACH: that is refused
+    /// for the AI, as DuckDB's file readers are, and plain reads are not.
+    #[test]
+    fn sqlite_attach_is_refused_and_plain_reads_are_not() {
+        assert!(reaches_credentials(
+            Driver::Sqlite,
+            "ATTACH DATABASE '/home/me/other.db' AS other"
+        ));
+        assert!(!reaches_credentials(
+            Driver::Sqlite,
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
         ));
     }
 }

@@ -8,6 +8,7 @@ mod plan;
 mod postgres;
 mod run;
 mod schema;
+mod sqlite;
 mod stop;
 
 #[cfg(test)]
@@ -19,6 +20,7 @@ pub use run::first_rows;
 use self::duck::{open_duckdb, open_duckdb_for_reading};
 use self::mysql::open_mysql;
 use self::postgres::{open_postgres, postgres_error};
+use self::sqlite::{open_sqlite, open_sqlite_for_reading};
 use self::stop::{Canceller, Turn};
 use crate::core::engine::mongo::{MongoSession, split_json_statements};
 use crate::core::engine::redis_driver::{RedisSession, split_redis_commands, tokenize};
@@ -48,6 +50,7 @@ enum ConnKind {
     Postgres(tokio_postgres::Client),
     MySql(Arc<AsyncMutex<mysql_async::Conn>>),
     DuckDb(Arc<StdMutex<duckdb::Connection>>),
+    Sqlite(Arc<StdMutex<rusqlite::Connection>>),
     Mongo(MongoSession),
     Redis(RedisSession),
 }
@@ -82,6 +85,7 @@ impl Conn {
             ConnKind::Postgres(_) => Driver::Postgres,
             ConnKind::MySql(_) => Driver::MySql,
             ConnKind::DuckDb(_) => Driver::DuckDb,
+            ConnKind::Sqlite(_) => Driver::Sqlite,
             ConnKind::Mongo(_) => Driver::MongoDb,
             ConnKind::Redis(_) => Driver::Redis,
         }
@@ -129,6 +133,8 @@ impl Conn {
             Driver::MySql => open_mysql(&config).await?,
             Driver::DuckDb if reading => open_duckdb_for_reading(&config)?,
             Driver::DuckDb => open_duckdb(&config)?,
+            Driver::Sqlite if reading => open_sqlite_for_reading(&config)?,
+            Driver::Sqlite => open_sqlite(&config)?,
             Driver::MongoDb => (
                 ConnKind::Mongo(MongoSession::open(&config).await?),
                 Canceller::None,
@@ -158,7 +164,7 @@ impl Conn {
     /// statement is using answers for itself, so it is not asked: its own
     /// errors show anyway. DuckDB is a file on this machine and is not asked.
     pub async fn probe(&self) -> Result<(), String> {
-        if matches!(self.inner, ConnKind::DuckDb(_)) {
+        if matches!(self.inner, ConnKind::DuckDb(_) | ConnKind::Sqlite(_)) {
             return Ok(());
         }
         let Ok(_turn) = self.turn.clone().try_lock_owned() else {
@@ -197,6 +203,13 @@ impl Conn {
                 .query_drop("SET SESSION TRANSACTION READ ONLY")
                 .await
                 .map_err(driver_error)?,
+            ConnKind::Sqlite(conn) => {
+                // The database itself refuses writes from here on, whatever the script.
+                conn.lock()
+                    .map_err(|e| driver_error(e.to_string()))?
+                    .execute_batch("PRAGMA query_only = ON")
+                    .map_err(driver_error)?;
+            }
             ConnKind::DuckDb(_) | ConnKind::Mongo(_) | ConnKind::Redis(_) => {}
         }
         self.read_only = true;
@@ -230,7 +243,11 @@ impl Conn {
             ConnKind::Redis(session) => return Ok(Some(session.server_version().await?)),
             _ => {}
         }
-        let out = self.run_query("SELECT version() AS version").await?;
+        let version = match self.driver() {
+            Driver::Sqlite => "SELECT sqlite_version() AS version",
+            _ => "SELECT version() AS version",
+        };
+        let out = self.run_query(version).await?;
         Ok(out
             .rows
             .first()
