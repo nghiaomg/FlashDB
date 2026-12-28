@@ -87,7 +87,9 @@ system keychain cannot be read by a version older than 0.1.7.
 | ------ | --------- | -------- |
 | Windows x64 | `flashdb-windows-x64-setup.exe` | `flashdb-windows-x64.zip` |
 | Linux x64 | `flashdb-linux-x64.AppImage`, `flashdb-linux-x64.deb` | `flashdb-linux-x64.tar.gz` |
+| Linux ARM64 | `flashdb-linux-arm64.deb` | `flashdb-linux-arm64.tar.gz` | Built on Ubuntu 22.04 for arm64. No AppImage: install the .deb or unpack the archive. |
 | macOS (Apple silicon) | `flashdb-macos-arm64.dmg` | `flashdb-macos-arm64.tar.gz` |
+| macOS (Intel) | `flashdb-macos-x64.dmg` | `flashdb-macos-x64.tar.gz` |
 
 The builds carry no code-signing certificate. On Windows, SmartScreen may ask:
 *More info › Run anyway*. On macOS, the first start is refused: allow it under

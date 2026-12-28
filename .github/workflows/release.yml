@@ -25,16 +25,35 @@ jobs:
         include:
           - name: windows
             os: windows-latest
+            out: target/release
             binary: flashdb.exe
             archive: flashdb-windows-x64.zip
           - name: linux
             os: ubuntu-22.04
+            out: target/release
             binary: flashdb
+            arch: x64
             archive: flashdb-linux-x64.tar.gz
+          - name: linux-arm
+            os: ubuntu-22.04-arm
+            out: target/release
+            binary: flashdb
+            arch: arm64
+            archive: flashdb-linux-arm64.tar.gz
           - name: macos
             os: macos-latest
+            out: target/release
             binary: flashdb
+            arch: arm64
             archive: flashdb-macos-arm64.tar.gz
+          # Built on the Apple silicon runner for the Intel target.
+          - name: macos-intel
+            os: macos-latest
+            target: x86_64-apple-darwin
+            out: target/x86_64-apple-darwin/release
+            binary: flashdb
+            arch: x64
+            archive: flashdb-macos-x64.tar.gz
 
     steps:
       - name: Checkout
@@ -74,14 +93,21 @@ jobs:
             desktop-file-utils
 
       - name: Build release binary
-        run: cargo build --release --locked
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.target }}" ]; then
+            rustup target add "${{ matrix.target }}"
+            cargo build --release --locked --target "${{ matrix.target }}"
+          else
+            cargo build --release --locked
+          fi
 
       # The bundled fonts' licences travel with the binary that embeds them.
       - name: Collect files
         shell: bash
         run: |
           mkdir package dist
-          cp target/release/${{ matrix.binary }} README.md assets/fonts/LICENSE-*.txt package/
+          cp "${{ matrix.out }}/${{ matrix.binary }}" README.md assets/fonts/LICENSE-*.txt package/
 
       # A portable archive, then the installer for this system.
       - name: Package (Windows)
@@ -97,13 +123,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           tar -czf dist/${{ matrix.archive }} -C package .
-          packaging/linux/package.sh package dist
+          packaging/linux/package.sh package dist ${{ matrix.arch }}
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
           tar -czf dist/${{ matrix.archive }} -C package .
-          packaging/macos/bundle.sh package dist
+          packaging/macos/bundle.sh package dist ${{ matrix.arch }}
 
       - name: Keep the files
         uses: actions/upload-artifact@v4

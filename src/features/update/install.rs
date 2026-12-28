@@ -20,9 +20,11 @@ pub enum InstallKind {
 impl InstallKind {
     /// The release file that replaces this copy.
     pub fn asset(&self) -> Option<&'static str> {
+        let arm = std::env::consts::ARCH == "aarch64";
         match self {
             InstallKind::WindowsSetup => Some("flashdb-windows-x64-setup.exe"),
-            InstallKind::MacApp(_) => Some("flashdb-macos-arm64.dmg"),
+            InstallKind::MacApp(_) if arm => Some("flashdb-macos-arm64.dmg"),
+            InstallKind::MacApp(_) => Some("flashdb-macos-x64.dmg"),
             InstallKind::AppImage(_) => Some("flashdb-linux-x64.AppImage"),
             InstallKind::Manual => None,
         }
@@ -36,7 +38,7 @@ fn classify(os: &str, arch: &str, exe: &Path, appimage: Option<PathBuf>) -> Inst
         ("windows", "x86_64") if exe.with_file_name("unins000.exe").is_file() => {
             InstallKind::WindowsSetup
         }
-        ("macos", "aarch64") => exe
+        ("macos", "aarch64" | "x86_64") => exe
             .ancestors()
             .find(|path| path.extension().is_some_and(|extension| extension == "app"))
             .filter(|bundle| exe.starts_with(bundle.join("Contents").join("MacOS")))
@@ -175,7 +177,7 @@ mod tests {
         );
         assert_eq!(
             classify("macos", "x86_64", bundle, None),
-            InstallKind::Manual
+            InstallKind::MacApp("/Applications/FlashDB.app".into())
         );
         let exe = Path::new("/usr/bin/flashdb");
         assert_eq!(classify("linux", "x86_64", exe, None), InstallKind::Manual);

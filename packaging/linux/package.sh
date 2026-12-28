@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Builds the .deb and the AppImage from a folder holding the program and the
 # files that travel with it.
-#   packaging/linux/package.sh <folder> <output folder>
+#   packaging/linux/package.sh <folder> <output folder> [x64|arm64]
 set -euo pipefail
 
+arch=${3:-x64}
 files=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
@@ -29,14 +30,17 @@ Package: flashdb
 Version: $version
 Section: database
 Priority: optional
-Architecture: amd64
+Architecture: $([ "$arch" = arm64 ] && echo arm64 || echo amd64)
 Maintainer: FlashDB <noreply@github.com>
 Homepage: https://github.com/nghiaomg/FlashDB
 Depends: libc6, libstdc++6, libssl3 | libssl3t64, zlib1g, libxcb1, libxcb-xkb1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, libfreetype6, libvulkan1
 Description: Multi-engine database client
  PostgreSQL, MySQL/MariaDB, DuckDB, MongoDB and Redis in one window.
 CONTROL
-dpkg-deb --root-owner-group --build "$deb" "$out/flashdb-linux-x64.deb"
+dpkg-deb --root-owner-group --build "$deb" "$out/flashdb-linux-$arch.deb"
+
+# The AppImage runtime is pinned for x86_64 only; other architectures ship the .deb and the archive.
+[ "$arch" = x64 ] || exit 0
 
 appdir="$work/FlashDB.AppDir"
 layout "$appdir"

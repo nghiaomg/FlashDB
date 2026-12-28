@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Builds FlashDB.app and its disk image from a folder holding the program and
 # the files that travel with it.
-#   packaging/macos/bundle.sh <folder> <output folder>
+#   packaging/macos/bundle.sh <folder> <output folder> [arm64|x64]
 set -euo pipefail
 
 files=$1
+arch=${3:-arm64}
 mkdir -p "$2"
 out=$2
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -48,4 +49,4 @@ PLIST
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict "$app"
 ln -s /Applications "$work/image/Applications"
-hdiutil create -volname FlashDB -srcfolder "$work/image" -ov -format UDZO "$out/flashdb-macos-arm64.dmg"
+hdiutil create -volname FlashDB -srcfolder "$work/image" -ov -format UDZO "$out/flashdb-macos-$arch.dmg"
