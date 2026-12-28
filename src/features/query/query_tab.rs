@@ -21,7 +21,7 @@ use crate::ui::grid::{
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
@@ -89,6 +89,9 @@ pub struct QueryTab {
     pub fix: Option<Fix>,
     /// Loads column names as the script starts naming tables.
     pub _editor_changes: Option<Subscription>,
+    /// Filters the rows of the result grid.
+    pub result_filter: Entity<InputState>,
+    pub _result_filter: Option<Subscription>,
 }
 
 impl QueryTab {
@@ -107,6 +110,13 @@ impl QueryTab {
         });
         let grid =
             cx.new(|cx| TableState::new(RowsDelegate::new(Vec::new(), Vec::new()), window, cx));
+        let result_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder(i18n::t("query.filterResults")));
+        let filter_events = cx.subscribe(&result_filter, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.filter_results(&input, cx);
+            }
+        });
         Self {
             connection_id,
             driver,
@@ -123,6 +133,8 @@ impl QueryTab {
             results: Vec::new(),
             shown: 0,
             _editor_changes: None,
+            result_filter,
+            _result_filter: Some(filter_events),
         }
     }
 
@@ -137,7 +149,7 @@ impl QueryTab {
         self.grid.update(cx, |grid, cx| {
             let delegate = grid.delegate_mut();
             delegate.fields = fields;
-            delegate.rows = rows;
+            delegate.load_rows(rows);
             grid.refresh(cx);
         });
         self.message.to_string()
@@ -258,6 +270,27 @@ impl QueryTab {
                     .label(i18n::t("query.format"))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.format_tab_sql(id, window, cx);
+                    })),
+            )
+            .child(
+                Button::new(("open-sql", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Folder))
+                    .tooltip(i18n::t("query.openSql"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_sql_file(window, cx);
+                    })),
+            )
+            .child(
+                Button::new(("save-sql", id))
+                    .ghost()
+                    .small()
+                    .icon(ui::icon(IconName::Save))
+                    .tooltip(i18n::t("query.saveSql"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let sql = this.tab_sql(id, cx);
+                        this.save_text_file("query.sql", sql, cx);
                     })),
             )
             .child(
@@ -399,6 +432,13 @@ impl QueryTab {
                 }
                 None => v_flex()
                     .size_full()
+                    .child(
+                        h_flex().px_2().py_1().child(
+                            div()
+                                .w(px(260.))
+                                .child(Input::new(&self.result_filter).small()),
+                        ),
+                    )
                     .child(grid_copy_bar(
                         &self.grid,
                         self.driver,
@@ -592,6 +632,58 @@ impl AppView {
             },
             move |this, reply, cx| this.apply_query_reply(tab_id, session, sql, explain, reply, cx),
         );
+    }
+
+    /// Opens a .sql file in a new query tab on the active connection.
+    pub fn open_sql_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(connection_id) = self.active_connection.clone() else {
+            self.set_status(i18n::t("messages.noActiveConnection"));
+            cx.notify();
+            return;
+        };
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                match std::fs::read_to_string(&path) {
+                    Ok(sql) => this.new_query_tab_on(connection_id, Some(sql), window, cx),
+                    Err(error) => {
+                        this.set_status(i18n::tv(
+                            "query.openFailed",
+                            &[("error", error.to_string())],
+                        ));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Shows only the rows of the result grid that contain the filter text.
+    fn filter_results(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let text = input.read(cx).value().to_string();
+        for tab in &self.tabs {
+            if let TabBody::Query(query) = &tab.body
+                && query.result_filter == *input
+            {
+                query.grid.update(cx, |grid, cx| {
+                    grid.delegate_mut().set_filter(text.clone());
+                    grid.refresh(cx);
+                });
+            }
+        }
+        cx.notify();
     }
 
     /// The session a tab's statements run on: its own for PostgreSQL and

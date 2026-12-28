@@ -402,6 +402,21 @@ impl TableTab {
                     .disabled(self.loading)
                     .on_click(cx.listener(move |this, _, _, cx| this.apply_table_filter(id, cx))),
             )
+            .when(
+                matches!(self.driver, Driver::Postgres | Driver::MySql),
+                |row| {
+                    row.child(
+                        Button::new(("table-create", id))
+                            .ghost()
+                            .small()
+                            .icon(ui::icon(IconName::FileText))
+                            .label(i18n::t("table.showCreate"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.show_create(id, window, cx);
+                            })),
+                    )
+                },
+            )
             .when(self.driver == Driver::MongoDb, |row| {
                 let (connection, schema, collection) = (
                     self.connection_id.clone(),
@@ -540,6 +555,56 @@ impl AppView {
     }
 
     /// Hides or shows personal data in a tab's grid.
+    /// Shows the `CREATE TABLE` of a table in a dialog, with a copy button.
+    pub(crate) fn show_create(&mut self, tab_id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((connection_id, driver, schema, table)) = self
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| match &tab.body {
+                TabBody::Table(table) => Some((
+                    table.connection_id.clone(),
+                    table.driver,
+                    table.schema.clone(),
+                    table.table.clone(),
+                )),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let backend = self.backend.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let created = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::app::backend_runtime().block_on(
+                        crate::features::transfer::backup::table_create(
+                            &backend,
+                            &connection_id,
+                            driver,
+                            &schema,
+                            &table,
+                        ),
+                    )
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match created {
+                Ok(sql) => crate::ui::cell_view::open(
+                    i18n::t("table.createTitle"),
+                    &Value::String(sql),
+                    window,
+                    cx,
+                ),
+                Err(error) => {
+                    this.set_status(error);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn toggle_mask(&mut self, tab_id: u64, cx: &mut Context<Self>) {
         let Some(grid) = self
             .tabs

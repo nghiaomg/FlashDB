@@ -189,6 +189,18 @@ pub fn delete_snippet(store: &Store, id: &str) -> Vec<Snippet> {
 }
 
 /// The chosen theme's id; an old or unknown value gives the default.
+/// The text size in pixels, between 12 and 20. Fifteen by default.
+pub fn font_size(store: &Store) -> f32 {
+    match store.get("preferences.fontSize") {
+        Value::Number(size) => size.as_f64().unwrap_or(15.0).clamp(12.0, 20.0) as f32,
+        _ => 15.0,
+    }
+}
+
+pub fn set_font_size(store: &Store, size: f32) {
+    save(store, "preferences.fontSize", &serde_json::json!(size));
+}
+
 pub fn theme(store: &Store) -> String {
     match store.get("preferences.theme") {
         Value::String(id) => palettes::known(&id).to_string(),

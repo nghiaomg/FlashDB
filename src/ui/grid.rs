@@ -103,6 +103,12 @@ pub struct RowsDelegate {
     /// The cells picked for copying, and whether the pointer is still down.
     pub picked: Option<CellBlock>,
     picking: bool,
+    /// Every row of a result grid, before the filter and the sort.
+    pub source: Vec<Map<String, Value>>,
+    /// Text the rows of a result grid must contain, in any cell.
+    pub filter: String,
+    /// Column index and whether it sorts descending, for a result grid.
+    pub local_sort: Option<(usize, bool)>,
     editing: Option<CellEditor>,
 }
 
@@ -110,9 +116,49 @@ impl RowsDelegate {
     pub fn new(fields: Vec<GridField>, rows: Vec<Map<String, Value>>) -> Self {
         Self {
             fields,
+            source: rows.clone(),
             rows,
             ..Self::default()
         }
+    }
+
+    /// Replaces the rows of a result grid: a new result starts unsorted.
+    pub fn load_rows(&mut self, rows: Vec<Map<String, Value>>) {
+        self.source = rows;
+        self.local_sort = None;
+        self.apply_view();
+    }
+
+    /// Filters the rows of a result grid by text, in any cell.
+    pub fn set_filter(&mut self, text: String) {
+        self.filter = text;
+        self.apply_view();
+    }
+
+    /// The rows the grid shows: the loaded rows that pass the filter, in the
+    /// order of the sort.
+    fn apply_view(&mut self) {
+        let needle = self.filter.trim().to_lowercase();
+        let mut rows: Vec<Map<String, Value>> = self
+            .source
+            .iter()
+            .filter(|row| {
+                needle.is_empty()
+                    || row
+                        .values()
+                        .any(|value| display_text(value).to_lowercase().contains(&needle))
+            })
+            .cloned()
+            .collect();
+        if let Some((col, descending)) = self.local_sort
+            && let Some(name) = self.fields.get(col).map(|field| field.name.clone())
+        {
+            rows.sort_by(|a, b| {
+                let order = compare_cells(a.get(&name), b.get(&name));
+                if descending { order.reverse() } else { order }
+            });
+        }
+        self.rows = rows;
     }
 
     /// Starts a pick at a cell: a click, or the first cell of a drag.
@@ -315,6 +361,23 @@ impl RowsDelegate {
 
 /// The delete button in a row's trailing cell. It asks the table tab to build
 /// the DELETE statement for that row.
+/// Orders two cells: numbers by value, anything else as text ignoring case.
+/// NULLs come last.
+fn compare_cells(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    match (a.filter(|v| !v.is_null()), b.filter(|v| !v.is_null())) {
+        (None, None) => Equal,
+        (None, Some(_)) => Greater,
+        (Some(_), None) => Less,
+        (Some(Value::Number(x)), Some(Value::Number(y))) => {
+            x.as_f64().partial_cmp(&y.as_f64()).unwrap_or(Equal)
+        }
+        (Some(x), Some(y)) => display_text(x)
+            .to_lowercase()
+            .cmp(&display_text(y).to_lowercase()),
+    }
+}
+
 fn row_action_button(link: Option<TableLink>, row_ix: usize) -> impl IntoElement {
     h_flex().size_full().justify_center().child(
         Button::new(("row-delete", row_ix))
@@ -419,11 +482,8 @@ impl TableDelegate for RowsDelegate {
             .width(px(180.))
             .min_width(px(64.))
             .resizable(true);
-        let column = if self.link.is_some() {
-            column.sortable()
-        } else {
-            column
-        };
+        // Table tabs sort on the server, result grids on their own rows.
+        let column = column.sortable();
         if pg_types::is_numeric(field.oid) {
             column.text_right()
         } else {
@@ -544,7 +604,16 @@ impl TableDelegate for RowsDelegate {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) {
-        let (Some(link), Some(field)) = (self.link.clone(), self.fields.get(col_ix)) else {
+        let Some(field) = self.fields.get(col_ix) else {
+            return;
+        };
+        let Some(link) = self.link.clone() else {
+            self.local_sort = match sort {
+                ColumnSort::Ascending => Some((col_ix, false)),
+                ColumnSort::Descending => Some((col_ix, true)),
+                ColumnSort::Default => None,
+            };
+            self.apply_view();
             return;
         };
         self.sort = match sort {
@@ -713,6 +782,49 @@ mod tests {
             })
             .collect();
         RowsDelegate::new(fields, rows)
+    }
+
+    fn ids(grid: &RowsDelegate) -> Vec<Value> {
+        grid.rows.iter().map(|row| row["id"].clone()).collect()
+    }
+
+    #[test]
+    fn a_filter_keeps_the_rows_with_the_text_in_any_cell_ignoring_case() {
+        let mut grid = block();
+        grid.set_filter("it's".into());
+        assert_eq!(ids(&grid), vec![json!(2)]);
+        grid.set_filter("ALPHA".into());
+        assert_eq!(ids(&grid), vec![json!(1)]);
+        grid.set_filter("2".into());
+        assert_eq!(ids(&grid), vec![json!(2)]);
+        grid.set_filter(String::new());
+        assert_eq!(ids(&grid), vec![json!(1), json!(2)]);
+    }
+
+    #[test]
+    fn a_sort_orders_numbers_by_value_and_text_by_letter() {
+        let mut grid = block();
+        grid.local_sort = Some((1, true));
+        grid.apply_view();
+        assert_eq!(ids(&grid), vec![json!(2), json!(1)]);
+        grid.local_sort = Some((0, true));
+        grid.apply_view();
+        assert_eq!(ids(&grid), vec![json!(2), json!(1)]);
+        grid.local_sort = Some((0, false));
+        grid.apply_view();
+        assert_eq!(ids(&grid), vec![json!(1), json!(2)]);
+    }
+
+    #[test]
+    fn nulls_sort_last_and_a_new_result_starts_unsorted() {
+        let mut grid = block();
+        grid.source[0].insert("id".into(), Value::Null);
+        grid.local_sort = Some((0, false));
+        grid.apply_view();
+        assert_eq!(ids(&grid), vec![json!(2), Value::Null]);
+        grid.load_rows(block().source);
+        assert_eq!(grid.local_sort, None);
+        assert_eq!(ids(&grid), vec![json!(1), json!(2)]);
     }
 
     #[test]

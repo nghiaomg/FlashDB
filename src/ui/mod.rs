@@ -61,14 +61,30 @@ pub fn load_fonts(cx: &mut App) {
     }
 }
 
+/// The text size of the app in pixels, as its bits. Set from the settings file
+/// at start and by the Settings page; [`tune_theme`] applies it.
+static FONT_SIZE: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(DEFAULT_FONT_SIZE.to_bits());
+pub const DEFAULT_FONT_SIZE: f32 = 15.;
+
+pub fn set_font_size(size: f32) {
+    FONT_SIZE.store(size.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn font_size() -> f32 {
+    f32::from_bits(FONT_SIZE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Fonts and sizes of the whole app, and darker table headers: they are too
 /// faint to read in the dark theme as shipped.
 pub fn tune_theme(cx: &mut App) {
+    let size = font_size();
     let theme = gpui_kit::component::theme::Theme::global_mut(cx);
     theme.font_family = FONT.into();
     theme.mono_font_family = MONO.into();
-    theme.font_size = px(15.);
-    theme.mono_font_size = px(13.);
+    theme.font_size = px(size);
+    // The code font stays two pixels smaller than the text, as it was at 15.
+    theme.mono_font_size = px(size - 2.);
     theme.table_head_foreground = theme.foreground.opacity(0.75);
 }
 

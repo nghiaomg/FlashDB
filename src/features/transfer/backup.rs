@@ -84,6 +84,31 @@ fn text(row: &Map<String, Value>, key: &str) -> String {
         .to_string()
 }
 
+/// The `CREATE TABLE` of a table as the engine writes it: from PostgreSQL's
+/// catalogue, or `SHOW CREATE TABLE` for MySQL.
+pub async fn table_create(
+    backend: &Backend,
+    id: &str,
+    driver: Driver,
+    schema: &str,
+    name: &str,
+) -> Result<String, String> {
+    let mut table = Table {
+        info: TableInfo {
+            schema: schema.to_string(),
+            name: name.to_string(),
+            ..TableInfo::default()
+        },
+        ..Table::default()
+    };
+    match driver {
+        Driver::Postgres => describe_postgres(backend, id, &mut table).await?,
+        Driver::MySql => describe(backend, id, driver, &mut table).await?,
+        _ => return Err("This engine has no CREATE TABLE statement".to_string()),
+    }
+    Ok(table.create)
+}
+
 async fn describe_postgres(backend: &Backend, id: &str, table: &mut Table) -> Result<(), String> {
     let driver = Driver::Postgres;
     let name = quote_qualified(driver, &table.info.schema, &table.info.name);

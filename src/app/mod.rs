@@ -395,6 +395,7 @@ impl AppView {
         let language = prefs::language(&backend.store);
         i18n::set_language(language);
         let theme = prefs::theme(&backend.store);
+        ui::set_font_size(prefs::font_size(&backend.store));
         ui::theme::apply(&theme, cx);
         ui::tune_theme(cx);
         let profiles = prefs::connections(&backend.store);
@@ -943,6 +944,15 @@ impl AppView {
     }
 
     /// Writes text to a file the user picks in the native save dialog.
+    /// Sets the text size, keeps it for the next start, and redraws.
+    pub fn set_font_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        prefs::set_font_size(&self.backend.store, size);
+        ui::set_font_size(size);
+        ui::tune_theme(cx);
+        cx.refresh_windows();
+        cx.notify();
+    }
+
     pub fn save_text_file(&mut self, suggested: &str, content: String, cx: &mut Context<Self>) {
         self.save_file(suggested, content.into_bytes(), cx);
     }

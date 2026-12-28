@@ -474,8 +474,21 @@ impl AppView {
                 )
         });
         let schemes = h_flex().flex_wrap().gap_4().children(themes);
+        const FONT_SIZES: [u32; 9] = [12, 13, 14, 15, 16, 17, 18, 19, 20];
+        let text_size = ui::chooser(
+            "settings-font-size",
+            format!("{:.0} px", ui::font_size()),
+            FONT_SIZES.iter().map(|size| format!("{size} px")).collect(),
+            &cx.entity(),
+            |this, index, cx| {
+                if let Some(size) = FONT_SIZES.get(index) {
+                    this.set_font_size(*size as f32, cx);
+                }
+            },
+        );
         let appearance = card("settings.appearance", IconName::Palette, cx)
             .child(row("settings.language", None, languages, cx))
+            .child(row("settings.fontSize", None, text_size, cx))
             .child(
                 v_flex()
                     .gap_2()
