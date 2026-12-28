@@ -91,8 +91,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.model", "Model"),
     ("chat.searchModels", "Search models"),
     ("chat.useModel", "Use “{name}”"),
-    ("chat.connected", "Connected"),
-    ("chat.notConnected", "Not connected"),
     ("chat.tables", "Tables"),
     ("chat.searchTables", "Search tables"),
     (

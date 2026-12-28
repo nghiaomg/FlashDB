@@ -3,14 +3,13 @@
 //! questions, and the queries the assistant ran. The rules are plain functions,
 //! so that they can be tested apart from the view.
 
-use crate::app::{AppView, parse_hex_color};
+use crate::app::AppView;
 use crate::core::model::conversation::{Item, Query, State};
 use crate::features::chat::commands::only_reads;
 use crate::features::chat::view::{panel_note, section_heading};
 use crate::features::query::chart_view::ChatCard;
 use crate::i18n;
 use crate::ui;
-use crate::ui::logo::driver_logo;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -209,7 +208,6 @@ impl AppView {
         let live = connection
             .as_deref()
             .is_some_and(|id| self.connected.contains(id));
-        let profile = connection.as_deref().and_then(|id| self.profile(id));
         let driver = self.table_driver(&self.chat.current.connection_id);
         let busy = self.chat.is_busy();
 
@@ -261,60 +259,6 @@ impl AppView {
                         duration_label(total.elapsed_ms),
                     )),
             );
-
-        let connection_card = match profile {
-            Some(profile) => {
-                let accent = profile.accent();
-                let read_only = profile.is_read_only();
-                v_flex()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(driver_logo(profile.config.driver, px(16.), cx))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(profile.config.name.clone()),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .text_xs()
-                            .child(div().size(px(7.)).rounded_full().bg(if live {
-                                success
-                            } else {
-                                muted
-                            }))
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(parse_hex_color(&accent)))
-                                    .child(profile.env_name()),
-                            )
-                            .child(div().text_color(muted).child(i18n::t(if live {
-                                "chat.connected"
-                            } else {
-                                "chat.notConnected"
-                            })))
-                            .when(read_only, |row| {
-                                row.child(
-                                    div().text_color(muted).child(i18n::t("statusbar.readOnly")),
-                                )
-                            }),
-                    )
-                    .into_any_element()
-            }
-            None => panel_note(i18n::t("chat.noConnection").to_string(), muted).into_any_element(),
-        };
 
         // Tables come from the cache the connection fills when it opens. Pinned
         // ones go first, in the order they were pinned.
@@ -680,8 +624,6 @@ impl AppView {
             .overflow_y_scroll()
             .child(section_heading("chat.sessionSummary", muted))
             .child(summary)
-            .child(section_heading("chat.connections", muted))
-            .child(connection_card)
             .child(section_heading("chat.tables", muted))
             .child(table_list)
             .child(section_heading("chat.queriesRun", muted))

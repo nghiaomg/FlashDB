@@ -88,8 +88,6 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("chat.model", "Mô hình"),
     ("chat.searchModels", "Tìm mô hình"),
     ("chat.useModel", "Dùng “{name}”"),
-    ("chat.connected", "Đã kết nối"),
-    ("chat.notConnected", "Chưa kết nối"),
     ("chat.tables", "Bảng"),
     ("chat.searchTables", "Tìm bảng"),
     ("chat.askTable", "Xem cấu trúc và 20 dòng đầu của {name}"),
