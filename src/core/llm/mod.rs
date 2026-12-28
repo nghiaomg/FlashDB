@@ -60,6 +60,26 @@ pub const MODELS: [&str; 6] = [
 /// The effort levels the chat offers, lowest first.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
+/// The name a model is shown by: "claude-haiku-5-5" reads as "Haiku 5.5". A
+/// model that is not one of `MODELS` is shown as it was typed.
+pub fn display_name(model: &str) -> String {
+    let Some(rest) = model
+        .strip_prefix("claude-")
+        .filter(|_| MODELS.contains(&model))
+    else {
+        return model.to_string();
+    };
+    let mut parts = rest.split('-');
+    let family = parts.next().unwrap_or_default();
+    let mut name = family.chars();
+    let family = match name.next() {
+        Some(first) => first.to_uppercase().chain(name).collect::<String>(),
+        None => String::new(),
+    };
+    let version = parts.collect::<Vec<_>>().join(".");
+    format!("{family} {version}")
+}
+
 impl Config {
     pub fn model(&self) -> &str {
         match self.model.trim() {
@@ -467,6 +487,15 @@ mod tests {
         assert_eq!(reply.calls()[0].argument("sql"), "x");
         let error = Reply::default().line(Provider::OpenAi, r#"data: {"error":{"message":"no"}}"#);
         assert_eq!(error, Err("no".to_string()));
+    }
+
+    #[test]
+    fn shows_a_preset_by_its_family_and_version() {
+        assert_eq!(display_name("claude-haiku-5-5"), "Haiku 5.5");
+        assert_eq!(display_name("claude-opus-5-6"), "Opus 5.6");
+        assert_eq!(display_name("claude-fable-5-2"), "Fable 5.2");
+        // Typed by hand in Settings, it is shown as typed.
+        assert_eq!(display_name("my-model"), "my-model");
     }
 
     #[test]

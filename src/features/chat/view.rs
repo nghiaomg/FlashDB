@@ -609,52 +609,138 @@ impl AppView {
         })
     }
 
-    /// The model and effort menus. Only Anthropic's models have these names
-    /// and levels, so other providers get the model name alone.
-    fn render_model_pickers(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The model and the effort in one control, as the composer shows them: the
+    /// model's name, the effort's name and a bar of how hard it thinks. Its menu
+    /// lists the models, then the efforts. Only Anthropic's models have these
+    /// names and levels, so other providers get the model name alone.
+    fn render_model_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::core::llm::{EFFORTS, display_name};
         let model = self.chat.config.model().to_string();
         if self.chat.config.provider != crate::core::llm::Provider::Anthropic {
             return div().child(model).into_any_element();
         }
-        let efforts = std::iter::once(i18n::t("chat.effortAuto"))
-            .chain(
-                crate::core::llm::EFFORTS
-                    .iter()
-                    .map(|level| level.to_string()),
-            )
-            .collect::<Vec<_>>();
-        let effort = match self.chat.config.effort() {
-            Some(level) => level.to_string(),
+        let (muted, accent, track) = {
+            let theme = cx.theme();
+            (theme.muted_foreground, theme.primary, theme.border)
+        };
+        let level = self.chat.config.effort();
+        let level_label = match level {
+            Some(level) => i18n::t(&format!("chat.effort.{level}")),
             None => i18n::t("chat.effortAutoShort"),
         };
-        h_flex()
-            .gap_2()
-            .child(ui::chooser(
-                "chat-model",
-                model,
-                self.chat_models(),
-                &cx.entity(),
-                |this, index, cx| this.pick_chat_model(index, cx),
-            ))
-            .child(ui::chooser(
-                "chat-effort",
-                format!("{}: {effort}", i18n::t("chat.effort")),
-                efforts,
-                &cx.entity(),
-                |this, index, cx| this.pick_chat_effort(index, cx),
-            ))
+        // Index 0 is the model's own default; the others follow `EFFORTS`.
+        let selected_effort = level.map_or(0, |level| {
+            EFFORTS
+                .iter()
+                .position(|known| *known == level)
+                .map_or(0, |i| i + 1)
+        });
+        let bar = div().w(px(28.)).h(px(4.)).rounded_full().bg(track).child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(accent)
+                .w(px(28. * selected_effort as f32 / EFFORTS.len() as f32)),
+        );
+        let models = self.chat_models();
+        let efforts: Vec<String> = std::iter::once(i18n::t("chat.effortAuto"))
+            .chain(
+                EFFORTS
+                    .iter()
+                    .map(|level| i18n::t(&format!("chat.effort.{level}"))),
+            )
+            .collect();
+        let this = cx.entity();
+        Button::new("chat-model-effort")
+            .ghost()
+            .small()
+            .child(
+                div()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(display_name(&model)),
+            )
+            .child(div().text_color(muted).child(level_label))
+            .child(bar)
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = menu.label(i18n::t("chat.model"));
+                for (index, name) in models.iter().enumerate() {
+                    let item = ui::menu_item(&this, display_name(name), move |this, _, cx| {
+                        this.pick_chat_model(index, cx)
+                    });
+                    menu = menu.item(item.checked(*name == model));
+                }
+                menu = menu.separator().label(i18n::t("chat.effort"));
+                for (index, label) in efforts.iter().enumerate() {
+                    let item = ui::menu_item(&this, label.clone(), move |this, _, cx| {
+                        this.pick_chat_effort(index, cx)
+                    });
+                    menu = menu.item(item.checked(index == selected_effort));
+                }
+                menu
+            })
             .into_any_element()
     }
 
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (border, muted, background) = (theme.border, theme.muted_foreground, theme.background);
+        let (border, muted, background, foreground, success) = (
+            theme.border,
+            theme.muted_foreground,
+            theme.background,
+            theme.foreground,
+            theme.success,
+        );
         let busy = self.chat.is_busy();
-        let connection = self
-            .chat_connection()
-            .and_then(|id| self.profile(&id))
-            .map(|p| format!("{} · {}", p.config.name, p.env_name()))
-            .unwrap_or_else(|| i18n::t("chat.noConnection"));
+        // The connection the chat talks to is the first thing the composer
+        // states: its name, whether it is live, and its environment in its colour.
+        let connection = self.chat_connection().and_then(|id| {
+            let live = self.connected.contains(&id);
+            self.profile(&id).map(|p| {
+                (
+                    p.config.name.clone(),
+                    p.config.driver,
+                    p.env_name(),
+                    p.accent(),
+                    live,
+                )
+            })
+        });
+        let chip = match connection {
+            Some((name, driver, env, accent, live)) => h_flex()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .border_1()
+                .border_color(border)
+                .bg(background)
+                .child(driver_logo(driver, px(16.), cx))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(foreground)
+                        .child(name),
+                )
+                .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(if live {
+                    success
+                } else {
+                    muted
+                }))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(parse_hex_color(&accent)))
+                        .child(env),
+                )
+                .into_any_element(),
+            None => div()
+                .text_sm()
+                .text_color(muted)
+                .child(i18n::t("chat.noConnection"))
+                .into_any_element(),
+        };
         v_flex()
             .gap_2()
             .pb_3()
@@ -675,7 +761,7 @@ impl AppView {
                             .px_1()
                             .text_xs()
                             .text_color(muted)
-                            .child(div().child(connection))
+                            .child(chip)
                             .child(
                                 Switch::new("auto-run")
                                     .small()
@@ -697,7 +783,7 @@ impl AppView {
                                     })),
                             )
                             .child(div().flex_1())
-                            .child(self.render_model_pickers(cx))
+                            .child(self.render_model_picker(cx))
                             .child(if busy {
                                 Button::new("stop")
                                     .outline()
