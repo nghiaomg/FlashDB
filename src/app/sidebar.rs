@@ -791,6 +791,7 @@ impl AppView {
                 Button::new("sidebar-monitor")
                     .ghost()
                     .xsmall()
+                    .icon(ui::icon(IconName::Activity))
                     .label(i18n::t("sidebar.monitor"))
                     .on_click(cx.listener(|this, _, _, cx| this.open_diagnostics(cx)))
             });
@@ -803,6 +804,7 @@ impl AppView {
                 Button::new("sidebar-debugger")
                     .ghost()
                     .xsmall()
+                    .icon(ui::icon(IconName::Play))
                     .label(i18n::t("sidebar.debugger"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_debugger(window, cx)))
             });
@@ -848,10 +850,17 @@ impl AppView {
                                     .child(name)
                             }))
                             .children(self.render_database_switch(cx)),
-                    )
-                    .children(monitor)
-                    .children(debugger),
+                    ),
             )
+            .children((monitor.is_some() || debugger.is_some()).then(|| {
+                h_flex()
+                    .flex_shrink_0()
+                    .gap_1()
+                    .px_2()
+                    .pb_1()
+                    .children(monitor)
+                    .children(debugger)
+            }))
             .child(
                 div()
                     .flex_1()

@@ -666,19 +666,29 @@ impl DiagnosticsTab {
         let menu = v_flex()
             .w(px(200.))
             .flex_shrink_0()
-            .gap_1()
+            .gap_px()
             .children(TOOLS.iter().map(|&item| {
-                let button = Button::new(("diag-tool", id * 16 + item as u64))
-                    .small()
-                    .label(i18n::t(item.label_key()));
-                let button = if item == tool {
-                    button.primary()
-                } else {
-                    button.ghost()
-                };
-                button.on_click(
-                    cx.listener(move |this, _, _, cx| this.set_diagnostics_tool(id, item, cx)),
-                )
+                let selected = item == tool;
+                div()
+                    .id(("diag-tool", id * 16 + item as u64))
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(selected, |row| {
+                        row.bg(cx.theme().accent)
+                            .text_color(cx.theme().accent_foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(cx.theme().secondary))
+                    })
+                    .child(i18n::t(item.label_key()))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.set_diagnostics_tool(id, item, cx)),
+                    )
             }));
 
         let mut toolbar = h_flex()
