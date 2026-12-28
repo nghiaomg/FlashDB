@@ -244,15 +244,18 @@ impl AppView {
         }))
     }
 
+    /// Connection cards in two equal columns, with the add button as the last
+    /// cell, so a row never leaves the page's right side empty.
     fn render_home_connections(&self, cx: &mut Context<Self>) -> Div {
-        h_flex()
-            .flex_wrap()
+        div()
+            .grid()
+            .grid_cols(2)
             .gap_3()
             .children(self.profiles.iter().enumerate().map(|(index, profile)| {
                 let id = profile.config.id.clone();
                 let accent = rgb(parse_hex_color(&profile.accent()));
                 tile(("home-connection", index), cx)
-                    .w(px(316.))
+                    .w_full()
                     .child(
                         div()
                             .size(px(10.))
@@ -279,13 +282,16 @@ impl AppView {
                     .on_click(cx.listener(move |this, _, _, cx| this.connect(id.clone(), cx)))
             }))
             .child(
-                Button::new("empty-action")
-                    .primary()
-                    .icon(ui::icon(IconName::Plus))
-                    .label(i18n::t("chat.addConnection"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_connection_dialog(None, window, cx)
-                    })),
+                div().w_full().child(
+                    Button::new("empty-action")
+                        .primary()
+                        .w_full()
+                        .icon(ui::icon(IconName::Plus))
+                        .label(i18n::t("chat.addConnection"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_connection_dialog(None, window, cx)
+                        })),
+                ),
             )
     }
 }
