@@ -639,6 +639,24 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "connections.importFailed",
         "Tệp này không chứa kết nối nào ứng dụng đọc được.",
     ),
+    ("connectionDialog.sshAgent", "SSH agent"),
+    (
+        "connectionDialog.sshJump",
+        "Máy trung gian (ProxyJump, không bắt buộc)",
+    ),
+    ("connectionDialog.sshFromConfig", "Điền từ ~/.ssh/config"),
+    (
+        "connectionDialog.sshConfigMissing",
+        "Không tìm thấy tệp ~/.ssh/config.",
+    ),
+    (
+        "connectionDialog.sshConfigNoEntry",
+        "~/.ssh/config không có mục nào cho {alias}.",
+    ),
+    (
+        "connectionDialog.sshConfigFilled",
+        "Đã điền từ ~/.ssh/config cho {alias}.",
+    ),
     ("connectionDialog.notes", "Ghi chú cho AI"),
     (
         "connectionDialog.notesHint",

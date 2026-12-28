@@ -93,6 +93,8 @@ pub struct ConnectionForm {
     url_mode: bool,
     ssh_enabled: bool,
     ssh_key_auth: bool,
+    /// Sign in with the keys of the SSH agent, with no password or key file.
+    ssh_agent: bool,
     testing: bool,
     message: Option<(bool, SharedString)>,
     /// A profile not saved yet: it is tried before it is kept.
@@ -121,6 +123,8 @@ pub struct ConnectionForm {
     ssh_user: Entity<InputState>,
     ssh_password: Entity<InputState>,
     ssh_key_path: Entity<InputState>,
+    /// The jump hosts before the bastion, as an OpenSSH ProxyJump list.
+    ssh_jump: Entity<InputState>,
     ssh_passphrase: Entity<InputState>,
     ca_cert: Entity<InputState>,
     client_cert: Entity<InputState>,
@@ -199,6 +203,7 @@ impl ConnectionForm {
             url_mode: false,
             ssh_enabled: config.ssh_enabled,
             ssh_key_auth: uses_key(&config),
+            ssh_agent: config.ssh_auth_method == "agent",
             testing: false,
             message: None,
             is_new,
@@ -221,6 +226,7 @@ impl ConnectionForm {
             ssh_user: text_input(&config.ssh_user, false, window, cx),
             ssh_password: text_input(&config.ssh_password, true, window, cx),
             ssh_key_path: text_input(&config.ssh_private_key_path, false, window, cx),
+            ssh_jump: text_input(&config.ssh_jump, false, window, cx),
             ssh_passphrase: text_input(&config.ssh_passphrase, true, window, cx),
             ca_cert: text_input(&config.ca_cert_path, false, window, cx),
             client_cert: text_input(&config.client_cert_path, false, window, cx),
@@ -412,6 +418,54 @@ impl ConnectionForm {
         .detach();
     }
 
+    /// Fills the SSH fields from the `~/.ssh/config` entry the host box names.
+    fn fill_from_ssh_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let alias = self.read(&self.ssh_host, cx);
+        let text = dirs::home_dir()
+            .map(|home| home.join(".ssh").join("config"))
+            .and_then(|path| std::fs::read_to_string(path).ok());
+        let Some(text) = text else {
+            self.notice = Some(i18n::t("connectionDialog.sshConfigMissing").into());
+            cx.notify();
+            return;
+        };
+        let resolved = crate::core::engine::ssh_config::resolve(&text, &alias);
+        if alias.is_empty() || resolved == Default::default() {
+            self.notice =
+                Some(i18n::tv("connectionDialog.sshConfigNoEntry", &[("alias", alias)]).into());
+            cx.notify();
+            return;
+        }
+        self.ssh_enabled = true;
+        if let Some(host) = resolved.host_name {
+            self.ssh_host
+                .update(cx, |input, cx| input.set_value(host, window, cx));
+        }
+        if let Some(user) = resolved.user {
+            self.ssh_user
+                .update(cx, |input, cx| input.set_value(user, window, cx));
+        }
+        if let Some(port) = resolved.port {
+            self.ssh_port.update(cx, |input, cx| {
+                input.set_value(port.to_string(), window, cx)
+            });
+        }
+        if let Some(jump) = resolved.proxy_jump {
+            self.ssh_jump
+                .update(cx, |input, cx| input.set_value(jump, window, cx));
+        }
+        if let Some(identity) = resolved.identity_files.first() {
+            let path = expand_home(identity);
+            self.ssh_key_path
+                .update(cx, |input, cx| input.set_value(path, window, cx));
+            self.ssh_agent = false;
+            self.ssh_key_auth = true;
+        }
+        self.notice =
+            Some(i18n::tv("connectionDialog.sshConfigFilled", &[("alias", alias)]).into());
+        cx.notify();
+    }
+
     fn read(&self, input: &Entity<InputState>, cx: &App) -> String {
         input.read(cx).value().trim().to_string()
     }
@@ -508,7 +562,15 @@ impl ConnectionForm {
         config.ssh_host = self.read(&self.ssh_host, cx);
         config.ssh_port = self.read(&self.ssh_port, cx).parse().unwrap_or(22);
         config.ssh_user = self.read(&self.ssh_user, cx);
-        config.ssh_auth_method = if self.ssh_key_auth { "key" } else { "password" }.to_string();
+        config.ssh_auth_method = if self.ssh_agent {
+            "agent"
+        } else if self.ssh_key_auth {
+            "key"
+        } else {
+            "password"
+        }
+        .to_string();
+        config.ssh_jump = self.read(&self.ssh_jump, cx);
         config.ssh_password = secret(&self.ssh_password);
         config.ssh_private_key_path = self.read(&self.ssh_key_path, cx);
         config.ssh_passphrase = secret(&self.ssh_passphrase);
@@ -615,6 +677,7 @@ impl ConnectionForm {
         self.ssl = SslChoice::from_config(config);
         self.ssh_enabled = config.ssh_enabled;
         self.ssh_key_auth = uses_key(config);
+        self.ssh_agent = config.ssh_auth_method == "agent";
         self.env = profile.env;
         self.read_only = profile.read_only;
         self.base = profile.clone();
@@ -630,6 +693,7 @@ impl ConnectionForm {
             (&self.ssh_user, config.ssh_user.clone()),
             (&self.ssh_password, config.ssh_password.clone()),
             (&self.ssh_key_path, config.ssh_private_key_path.clone()),
+            (&self.ssh_jump, config.ssh_jump.clone()),
             (&self.ssh_passphrase, config.ssh_passphrase.clone()),
             (&self.ca_cert, config.ca_cert_path.clone()),
             (&self.client_cert, config.client_cert_path.clone()),
@@ -921,25 +985,29 @@ impl Render for ConnectionForm {
         let ssh_fields = self.ssh_enabled.then(|| {
             let auth_row = h_flex().gap_1().children(
                 [
-                    (false, "connectionDialog.password"),
-                    (true, "connectionDialog.sshKey"),
+                    (false, false, "connectionDialog.password"),
+                    (true, false, "connectionDialog.sshKey"),
+                    (false, true, "connectionDialog.sshAgent"),
                 ]
                 .into_iter()
                 .enumerate()
-                .map(|(index, (key_auth, label))| {
+                .map(|(index, (key_auth, agent, label))| {
                     self.choice_button(
                         71 + index,
                         i18n::t(label),
-                        self.ssh_key_auth == key_auth,
+                        self.ssh_agent == agent && self.ssh_key_auth == key_auth,
                         move |this, _, cx| {
                             this.ssh_key_auth = key_auth;
+                            this.ssh_agent = agent;
                             cx.notify();
                         },
                         cx,
                     )
                 }),
             );
-            let secrets = if self.ssh_key_auth {
+            let secrets = if self.ssh_agent {
+                h_flex()
+            } else if self.ssh_key_auth {
                 h_flex()
                     .gap_2()
                     .child(self.field_row(
@@ -972,6 +1040,19 @@ impl Render for ConnectionForm {
                         ))),
                 )
                 .child(self.field_row(i18n::t("connectionDialog.user"), &self.ssh_user, cx))
+                .child(
+                    h_flex().child(
+                        Button::new("ssh-from-config")
+                            .ghost()
+                            .small()
+                            .icon(ui::icon(IconName::Folder))
+                            .label(i18n::t("connectionDialog.sshFromConfig"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.fill_from_ssh_config(window, cx)
+                            })),
+                    ),
+                )
+                .child(self.field_row(i18n::t("connectionDialog.sshJump"), &self.ssh_jump, cx))
                 .child(auth_row)
                 .child(secrets)
                 .children(self.saved_host_key(cx))
@@ -1558,5 +1639,13 @@ mod tests {
         })
         .expect("the test window is open");
         let _ = std::fs::remove_dir_all(directory);
+    }
+}
+
+/// `~/` in a path becomes the home folder, as OpenSSH reads it.
+fn expand_home(path: &str) -> String {
+    match (path.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest).display().to_string(),
+        _ => path.to_string(),
     }
 }

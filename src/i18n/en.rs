@@ -636,6 +636,24 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "connections.importFailed",
         "This file holds no connections the app reads.",
     ),
+    ("connectionDialog.sshAgent", "SSH agent"),
+    (
+        "connectionDialog.sshJump",
+        "Jump hosts (ProxyJump, optional)",
+    ),
+    ("connectionDialog.sshFromConfig", "Fill from ~/.ssh/config"),
+    (
+        "connectionDialog.sshConfigMissing",
+        "No ~/.ssh/config file was found.",
+    ),
+    (
+        "connectionDialog.sshConfigNoEntry",
+        "~/.ssh/config has no entry for {alias}.",
+    ),
+    (
+        "connectionDialog.sshConfigFilled",
+        "Filled in from ~/.ssh/config for {alias}.",
+    ),
     ("connectionDialog.notes", "Notes for the AI"),
     (
         "connectionDialog.notesHint",

@@ -95,6 +95,9 @@ pub struct ConnectionConfig {
     pub ssh_private_key_path: String,
     #[serde(default)]
     pub ssh_passphrase: String,
+    /// Jump hosts before the bastion, as an OpenSSH ProxyJump list.
+    #[serde(default)]
+    pub ssh_jump: String,
 
     // TLS / mutual TLS certificate paths.
     #[serde(default)]
@@ -218,6 +221,7 @@ impl Default for ConnectionConfig {
             ssh_password: String::new(),
             ssh_private_key_path: String::new(),
             ssh_passphrase: String::new(),
+            ssh_jump: String::new(),
             ssl_mode: String::new(),
             ca_cert_path: String::new(),
             client_cert_path: String::new(),

@@ -16,6 +16,8 @@ pub struct SshTunnelSettings {
     pub password: String,
     pub private_key_path: String,
     pub passphrase: String,
+    /// The jump hosts before the bastion, as an OpenSSH ProxyJump list.
+    pub jump: String,
 }
 
 impl SshTunnelSettings {
@@ -33,6 +35,7 @@ impl SshTunnelSettings {
             password: config.ssh_password.clone(),
             private_key_path: config.ssh_private_key_path.trim().to_string(),
             passphrase: config.ssh_passphrase.clone(),
+            jump: config.ssh_jump.trim().to_string(),
         }
     }
 
@@ -50,7 +53,10 @@ impl SshTunnelSettings {
         if self.port == 0 {
             return Err("SSH bastion port must be greater than zero".to_string());
         }
+        crate::core::engine::ssh_config::parse_jump(&self.jump)
+            .map_err(|error| format!("SSH jump hosts: {error}"))?;
         match self.auth_method.as_str() {
+            "agent" => Ok(()),
             "password" if self.password.is_empty() => {
                 Err("SSH bastion password is required for password authentication".to_string())
             }
@@ -158,6 +164,7 @@ mod tests {
     #[test]
     fn ssh_debug_and_validation_never_leak_secrets() {
         let settings = SshTunnelSettings {
+            jump: String::new(),
             enabled: true,
             host: "bastion.example".into(),
             port: 22,

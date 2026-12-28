@@ -2,6 +2,7 @@
 //! tunnels each accepted connection through an SSH `direct-tcpip` channel. It is
 //! pure Rust (russh) so it remains compatible with static cross-builds.
 
+use crate::core::engine::ssh_config::parse_jump;
 use crate::core::engine::types::SshTunnelSettings;
 use russh::Preferred;
 use russh::client::{self, AuthResult, Config, Handler};
@@ -19,6 +20,7 @@ use tokio::task::JoinHandle;
 
 /// Which keys the SSH servers are known by. A server's first key is saved, and
 /// any other key is refused from then on.
+#[derive(Clone)]
 pub struct KnownHosts {
     /// The app's own file, in the format of OpenSSH.
     own: PathBuf,
@@ -210,59 +212,60 @@ async fn start_tunnel_with(
         return Err("tunnel target host and port are required".to_string());
     }
 
-    let (recorded, _) = known.recorded(&settings.host, settings.port)?;
-    let config = Arc::new(Config {
-        preferred: Preferred {
-            key: Cow::Owned(preferred_keys(&recorded)),
-            ..Preferred::DEFAULT
-        },
-        ..Config::default()
-    });
-    let bastion = BastionKey {
+    // The machines on the way, the jump hosts first and the bastion last. Each
+    // one is reached through the session the one before it opened.
+    let mut route: Vec<Hop> = parse_jump(&settings.jump)?
+        .into_iter()
+        .map(|jump| Hop {
+            host: jump.host,
+            port: jump.port.unwrap_or(22),
+            user: jump.user.unwrap_or_else(|| settings.user.clone()),
+            label: "SSH jump host",
+        })
+        .collect();
+    route.push(Hop {
         host: settings.host.clone(),
         port: settings.port,
-        known,
-    };
-    let mut handle = client::connect(config, (settings.host.as_str(), settings.port), bastion)
-        .await
-        .map_err(|error| match error {
-            Refused::HostKey(why) => why,
-            Refused::Ssh(error) => format!("SSH bastion connection failed: {error}"),
-        })?;
+        user: settings.user.clone(),
+        label: "SSH bastion",
+    });
 
-    let authenticated = if settings.uses_private_key() {
-        let mut key = PrivateKey::read_openssh_file(&settings.private_key_path)
-            .map_err(|_| "SSH bastion private key could not be read".to_string())?;
-        if key.is_encrypted() {
-            if settings.passphrase.is_empty() {
-                return Err("SSH bastion private key passphrase is required".to_string());
+    let mut chain: Vec<client::Handle<BastionKey>> = Vec::new();
+    for hop in &route {
+        let (recorded, _) = known.recorded(&hop.host, hop.port)?;
+        let config = hop_config(&recorded);
+        let key = BastionKey {
+            host: hop.host.clone(),
+            port: hop.port,
+            known: known.clone(),
+        };
+        let mut handle = match chain.last() {
+            None => client::connect(config, (hop.host.as_str(), hop.port), key)
+                .await
+                .map_err(|error| refused(error, hop.label))?,
+            Some(previous) => {
+                let channel = previous
+                    .channel_open_direct_tcpip(
+                        hop.host.as_str(),
+                        u32::from(hop.port),
+                        "127.0.0.1",
+                        0,
+                    )
+                    .await
+                    .map_err(|error| format!("{} could not be reached: {error}", hop.label))?;
+                client::connect_stream(config, channel.into_stream(), key)
+                    .await
+                    .map_err(|error| refused(error, hop.label))?
             }
-            key = key
-                .decrypt(&settings.passphrase)
-                .map_err(|_| "SSH bastion private key passphrase was rejected".to_string())?;
-        }
-        let hash = handle
-            .best_supported_rsa_hash()
-            .await
-            .ok()
-            .flatten()
-            .flatten();
-        handle
-            .authenticate_publickey(
-                &settings.user,
-                PrivateKeyWithHashAlg::new(Arc::new(key), hash),
-            )
-            .await
-    } else {
-        handle
-            .authenticate_password(&settings.user, &settings.password)
-            .await
-    };
-    match authenticated {
-        Ok(AuthResult::Success) => {}
-        Ok(_) => return Err("SSH bastion authentication failed".to_string()),
-        Err(error) => return Err(format!("SSH bastion authentication failed: {error}")),
+        };
+        authenticate(&mut handle, &hop.user, settings, hop.label).await?;
+        chain.push(handle);
     }
+
+    let bastion = chain.pop().ok_or("SSH bastion was not reached")?;
+    let shared = Arc::new(bastion);
+    // Each session carries the next one, so the earlier ones live as long as the tunnel.
+    let relays = chain;
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -271,10 +274,10 @@ async fn start_tunnel_with(
         .local_addr()
         .map_err(|error| format!("failed to read SSH forwarder address: {error}"))?;
 
-    let shared = Arc::new(handle);
     let target = Arc::new((target_host.to_string(), target_port));
     let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
+        let _relays = relays;
         loop {
             tokio::select! {
                 _ = &mut shutdown_rx => break,
@@ -295,6 +298,152 @@ async fn start_tunnel_with(
         shutdown: Some(shutdown),
         task: Some(task),
     })
+}
+
+/// One machine on the way to the target.
+struct Hop {
+    host: String,
+    port: u16,
+    user: String,
+    /// Named in the error when this machine fails, such as "SSH bastion".
+    label: &'static str,
+}
+
+fn hop_config(recorded: &[PublicKey]) -> Arc<Config> {
+    Arc::new(Config {
+        preferred: Preferred {
+            key: Cow::Owned(preferred_keys(recorded)),
+            ..Preferred::DEFAULT
+        },
+        ..Config::default()
+    })
+}
+
+fn refused(error: Refused, label: &str) -> String {
+    match error {
+        Refused::HostKey(why) => why,
+        Refused::Ssh(error) => format!("{label} connection failed: {error}"),
+    }
+}
+
+/// Logs in to one machine with the way the settings name: the SSH agent, a
+/// private key, or a password.
+async fn authenticate(
+    handle: &mut client::Handle<BastionKey>,
+    user: &str,
+    settings: &SshTunnelSettings,
+    label: &str,
+) -> Result<(), String> {
+    if settings.auth_method == "agent" {
+        return authenticate_with_agent(handle, user, label).await;
+    }
+    if settings.uses_private_key() {
+        let mut key = PrivateKey::read_openssh_file(&settings.private_key_path)
+            .map_err(|_| format!("{label} private key could not be read"))?;
+        if key.is_encrypted() {
+            if settings.passphrase.is_empty() {
+                return Err(format!("{label} private key passphrase is required"));
+            }
+            key = key
+                .decrypt(&settings.passphrase)
+                .map_err(|_| format!("{label} private key passphrase was rejected"))?;
+        }
+        let hash = handle
+            .best_supported_rsa_hash()
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+        let result = handle
+            .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+            .await;
+        return finish(result, label);
+    }
+    let result = handle.authenticate_password(user, &settings.password).await;
+    finish(result, label)
+}
+
+fn finish<E: std::fmt::Display>(result: Result<AuthResult, E>, label: &str) -> Result<(), String> {
+    match result {
+        Ok(AuthResult::Success) => Ok(()),
+        Ok(_) => Err(format!("{label} authentication failed")),
+        Err(error) => Err(format!("{label} authentication failed: {error}")),
+    }
+}
+
+#[cfg(unix)]
+async fn authenticate_with_agent(
+    handle: &mut client::Handle<BastionKey>,
+    user: &str,
+    label: &str,
+) -> Result<(), String> {
+    let mut agent = russh::keys::agent::client::AgentClient::connect_env()
+        .await
+        .map_err(|_| format!("{label}: no SSH agent is running (SSH_AUTH_SOCK is not set)"))?;
+    offer_agent_keys(handle, user, &mut agent, label).await
+}
+
+#[cfg(windows)]
+async fn authenticate_with_agent(
+    handle: &mut client::Handle<BastionKey>,
+    user: &str,
+    label: &str,
+) -> Result<(), String> {
+    let mut agent =
+        russh::keys::agent::client::AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent")
+            .await
+            .map_err(|_| {
+                format!("{label}: no SSH agent is running (the OpenSSH agent service is off)")
+            })?;
+    offer_agent_keys(handle, user, &mut agent, label).await
+}
+
+#[cfg(not(any(unix, windows)))]
+async fn authenticate_with_agent(
+    handle: &mut client::Handle<BastionKey>,
+    user: &str,
+    label: &str,
+) -> Result<(), String> {
+    let _ = (handle, user);
+    Err(format!(
+        "{label}: SSH agent is not supported on this system"
+    ))
+}
+
+/// Offers each key the agent holds until the machine accepts one.
+async fn offer_agent_keys<S>(
+    handle: &mut client::Handle<BastionKey>,
+    user: &str,
+    agent: &mut russh::keys::agent::client::AgentClient<S>,
+    label: &str,
+) -> Result<(), String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send,
+{
+    let identities = agent
+        .request_identities()
+        .await
+        .map_err(|error| format!("{label}: the SSH agent did not list its keys: {error}"))?;
+    let hash = handle
+        .best_supported_rsa_hash()
+        .await
+        .ok()
+        .flatten()
+        .flatten();
+    for identity in identities {
+        let russh::keys::agent::AgentIdentity::PublicKey { key, .. } = identity else {
+            continue;
+        };
+        if let Ok(AuthResult::Success) = handle
+            .authenticate_publickey_with(user, key, hash, agent)
+            .await
+        {
+            return Ok(());
+        }
+    }
+    Err(format!(
+        "{label}: the SSH agent holds no key this server accepts"
+    ))
 }
 
 async fn forward_one(
@@ -322,6 +471,7 @@ mod tests {
     use super::*;
     use russh::server::{self, Auth};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn debug_and_validation_do_not_expose_credentials() {
@@ -364,14 +514,40 @@ mod tests {
         let error = start_tunnel(&settings, "", 0).await.unwrap_err();
         assert!(error.contains("target host and port"));
     }
-    /// An SSH server that lets anyone in and shows the key `key` holds.
-    async fn bastion(key: Arc<Mutex<PrivateKey>>) -> u16 {
-        struct Anyone;
+    /// An SSH server that lets anyone in, shows the key `key` holds, and passes
+    /// each direct TCP connection it is asked for on to its address. `relays`
+    /// counts those requests.
+    async fn bastion(key: Arc<Mutex<PrivateKey>>, relays: Arc<AtomicUsize>) -> u16 {
+        struct Anyone {
+            relays: Arc<AtomicUsize>,
+        }
         impl server::Handler for Anyone {
             type Error = russh::Error;
 
             async fn auth_password(&mut self, _: &str, _: &str) -> Result<Auth, Self::Error> {
                 Ok(Auth::Accept)
+            }
+
+            async fn channel_open_direct_tcpip(
+                &mut self,
+                channel: russh::Channel<server::Msg>,
+                host_to_connect: &str,
+                port_to_connect: u32,
+                _originator_address: &str,
+                _originator_port: u32,
+                reply: server::ChannelOpenHandle,
+                _session: &mut server::Session,
+            ) -> Result<(), Self::Error> {
+                self.relays.fetch_add(1, Ordering::SeqCst);
+                reply.accept().await;
+                let target = format!("{host_to_connect}:{port_to_connect}");
+                tokio::spawn(async move {
+                    if let Ok(mut upstream) = TcpStream::connect(target).await {
+                        let mut stream = channel.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut stream, &mut upstream).await;
+                    }
+                });
+                Ok(())
             }
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -382,8 +558,10 @@ mod tests {
                     keys: vec![key.lock().unwrap().clone()],
                     ..server::Config::default()
                 });
+                let relays = relays.clone();
                 tokio::spawn(async move {
-                    if let Ok(session) = server::run_stream(config, stream, Anyone).await {
+                    let anyone = Anyone { relays };
+                    if let Ok(session) = server::run_stream(config, stream, anyone).await {
                         let _ = session.await;
                     }
                 });
@@ -408,7 +586,7 @@ mod tests {
         };
         let first = new_key();
         let shown = Arc::new(Mutex::new(first.clone()));
-        let port = bastion(shown.clone()).await;
+        let port = bastion(shown.clone(), Arc::new(AtomicUsize::new(0))).await;
         let settings = SshTunnelSettings {
             enabled: true,
             host: "127.0.0.1".into(),
@@ -448,6 +626,61 @@ mod tests {
         assert!(known().saved("127.0.0.1", port).is_none());
         *shown.lock().unwrap() = first;
         open().await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A server that echoes back whatever it is sent.
+    async fn echo_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let (mut reader, mut writer) = socket.into_split();
+                    let _ = tokio::io::copy(&mut reader, &mut writer).await;
+                });
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn a_tunnel_passes_through_a_jump_host_to_the_bastion() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("flashdb-ssh-jump-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let known = || KnownHosts {
+            own: dir.join("app/known_hosts"),
+            user: Some(dir.join("user_known_hosts")),
+        };
+        let key = Arc::new(Mutex::new(new_key()));
+        let jump_relays = Arc::new(AtomicUsize::new(0));
+        let bastion_relays = Arc::new(AtomicUsize::new(0));
+        let jump_port = bastion(key.clone(), jump_relays.clone()).await;
+        let bastion_port = bastion(key, bastion_relays.clone()).await;
+        let target = echo_server().await;
+        let settings = SshTunnelSettings {
+            enabled: true,
+            host: "127.0.0.1".into(),
+            port: bastion_port,
+            user: "alice".into(),
+            auth_method: "password".into(),
+            password: "secret".into(),
+            jump: format!("127.0.0.1:{jump_port}"),
+            ..Default::default()
+        };
+        let tunnel = start_tunnel_with(&settings, "127.0.0.1", target, known())
+            .await
+            .unwrap();
+        let mut stream = TcpStream::connect(tunnel.local_addr).await.unwrap();
+        stream.write_all(b"ping").await.unwrap();
+        let mut echoed = [0u8; 4];
+        stream.read_exact(&mut echoed).await.unwrap();
+        assert_eq!(&echoed, b"ping");
+        // The jump carried the session to the bastion, and the bastion to the target.
+        assert_eq!(jump_relays.load(Ordering::SeqCst), 1);
+        assert_eq!(bastion_relays.load(Ordering::SeqCst), 1);
+        drop(tunnel);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
