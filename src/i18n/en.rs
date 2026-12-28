@@ -1143,6 +1143,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "query.noBackups",
         "No backups yet. Turn on \"Always backup before run query\" in Settings.",
     ),
+    ("backup.today", "Today"),
+    ("backup.earlier", "Earlier"),
+    ("backup.delete", "Delete"),
+    (
+        "backup.confirmHint",
+        "The rows this statement changed are overwritten with the backup.",
+    ),
     ("backup.kindUpdate", "Update"),
     ("backup.kindDelete", "Delete"),
     ("backup.rowCount", "{count} rows"),

@@ -98,13 +98,18 @@ impl HistoryPanel {
         };
         let muted = cx.theme().muted_foreground;
 
-        let mut tabs = h_flex().gap_1().flex_wrap().child(tab_button(
-            id,
-            i18n::t("query.historyQueries"),
-            HistoryTab::Queries,
-            tab,
-            cx,
-        ));
+        let mut tabs = h_flex()
+            .id(SharedString::from(format!("history-tabs-{id}")))
+            .gap_1()
+            .pb_1()
+            .overflow_x_scroll()
+            .child(tab_button(
+                id,
+                i18n::t("query.historyQueries"),
+                HistoryTab::Queries,
+                tab,
+                cx,
+            ));
         if is_sql {
             tabs = tabs
                 .child(tab_button(
@@ -209,22 +214,43 @@ impl HistoryPanel {
                 if items.is_empty() {
                     empty_line(i18n::t("query.noBackups"), muted)
                 } else {
-                    let last = items.len() - 1;
                     let confirming = self.confirming.clone();
                     let restoring = self.restoring.clone();
-                    v_flex()
-                        .children(items.into_iter().enumerate().map(|(index, entry)| {
+                    let today = chrono::Local::now().date_naive();
+                    let days: Vec<_> = items.iter().map(|entry| day_of(entry.created_ms)).collect();
+                    let mut rows: Vec<AnyElement> = Vec::new();
+                    for (index, entry) in items.iter().enumerate() {
+                        if index == 0 || days[index] != days[index - 1] {
+                            let label = if days[index] == Some(today) {
+                                i18n::t("backup.today")
+                            } else {
+                                i18n::t("backup.earlier")
+                            };
+                            rows.push(
+                                div()
+                                    .pt_2()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(muted)
+                                    .child(label)
+                                    .into_any_element(),
+                            );
+                        }
+                        let last = index + 1 == items.len() || days[index + 1] != days[index];
+                        rows.push(
                             backup_row(
                                 id,
                                 entry,
-                                index == last,
+                                index == 0,
+                                last,
                                 confirming.as_deref(),
                                 restoring.as_deref(),
                                 cx,
                             )
-                            .into_any_element()
-                        }))
-                        .into_any_element()
+                            .into_any_element(),
+                        );
+                    }
+                    v_flex().children(rows).into_any_element()
                 }
             }
         };
@@ -418,65 +444,140 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
-/// One backup in the tree: a dot on a rail that joins the backups, then what
-/// it holds and the actions on it. A restore asks first.
+/// The day a backup was taken, in this computer's time zone.
+fn day_of(ms: i64) -> Option<chrono::NaiveDate> {
+    use chrono::TimeZone as _;
+    chrono::Local
+        .timestamp_millis_opt(ms)
+        .single()
+        .map(|time| time.date_naive())
+}
+
+/// One backup in the tree: a dot on a rail that joins the backups of one day,
+/// then what it holds and the actions on it. A restore asks first, in a block
+/// of its own with the danger colour.
 fn backup_row(
     tab_id: u64,
     entry: &backup::Entry,
+    newest: bool,
     last: bool,
     confirming: Option<&str>,
     restoring: Option<&str>,
     cx: &mut Context<AppView>,
 ) -> Div {
     let muted = cx.theme().muted_foreground;
-    let rail_color = cx.theme().border;
-    let dot_color = cx.theme().accent;
+    let line_color = muted.opacity(0.35);
+    let background = cx.theme().background;
+    let danger = cx.theme().danger;
     let asking = confirming == Some(entry.id.as_str());
     let busy = restoring == Some(entry.id.as_str());
-    let kind = match entry.kind {
-        backup::Kind::Update => i18n::t("backup.kindUpdate"),
-        backup::Kind::Delete => i18n::t("backup.kindDelete"),
+    let (kind, kind_color) = match entry.kind {
+        backup::Kind::Update => (i18n::t("backup.kindUpdate"), cx.theme().success),
+        backup::Kind::Delete => (i18n::t("backup.kindDelete"), danger),
     };
     let target = match &entry.schema {
         Some(schema) => format!("{schema}.{}", entry.table),
         None => entry.table.clone(),
     };
     let rows = i18n::tv("backup.rowCount", &[("count", entry.rows.to_string())]);
+    let dot = div().size(px(9.)).rounded_full().flex_shrink_0();
+    let dot = if newest {
+        dot.bg(kind_color)
+    } else {
+        dot.border_2().border_color(kind_color).bg(background)
+    };
+    let rail = v_flex()
+        .items_center()
+        .w(px(16.))
+        .pt(px(5.))
+        .child(dot)
+        .children((!last).then(|| div().w(px(2.)).flex_1().bg(line_color)));
+    let header = h_flex()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(kind_color)
+                        .flex_shrink_0()
+                        .child(kind),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .min_w_0()
+                        .truncate()
+                        .child(target),
+                ),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(muted)
+                .flex_shrink_0()
+                .child(format_relative_time(entry.created_ms)),
+        );
+    let sql = div()
+        .font_family(ui::MONO)
+        .text_xs()
+        .text_color(muted)
+        .line_clamp(2)
+        .child(entry.sql.clone());
     let confirm_id = entry.id.clone();
     let restore_id = entry.id.clone();
     let delete_id = entry.id.clone();
-    let rail = v_flex()
-        .items_center()
-        .w(px(14.))
-        .pt(px(6.))
-        .child(div().size(px(9.)).rounded_full().bg(dot_color))
-        .children((!last).then(|| div().w(px(1.)).flex_1().bg(rail_color)));
     let actions = if asking {
-        h_flex()
-            .items_center()
-            .gap_1()
-            .flex_wrap()
-            .child(div().text_xs().child(i18n::tv(
-                "backup.confirmRestore",
-                &[("count", entry.rows.to_string())],
-            )))
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(danger)
             .child(
-                Button::new(SharedString::from(format!("bk-yes-{tab_id}-{}", entry.id)))
-                    .outline()
-                    .xsmall()
-                    .label(i18n::t("backup.restore"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.restore_backup(tab_id, confirm_id.clone(), cx);
-                    })),
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(i18n::tv(
+                        "backup.confirmRestore",
+                        &[("count", entry.rows.to_string())],
+                    )),
             )
             .child(
-                Button::new(SharedString::from(format!("bk-no-{tab_id}-{}", entry.id)))
-                    .ghost()
-                    .xsmall()
-                    .label(i18n::t("common.cancel"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.cancel_restore(tab_id, cx);
-                    })),
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(i18n::t("backup.confirmHint")),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new(SharedString::from(format!("bk-no-{tab_id}-{}", entry.id)))
+                            .ghost()
+                            .xsmall()
+                            .label(i18n::t("common.cancel"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.cancel_restore(tab_id, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("bk-yes-{tab_id}-{}", entry.id)))
+                            .danger()
+                            .xsmall()
+                            .label(i18n::t("backup.restore"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.restore_backup(tab_id, confirm_id.clone(), cx);
+                            })),
+                    ),
             )
             .into_any_element()
     } else if busy {
@@ -488,7 +589,7 @@ fn backup_row(
     } else {
         h_flex()
             .items_center()
-            .gap_1()
+            .justify_between()
             .child(
                 Button::new(SharedString::from(format!("bk-rs-{tab_id}-{}", entry.id)))
                     .outline()
@@ -503,7 +604,7 @@ fn backup_row(
                 Button::new(SharedString::from(format!("bk-del-{tab_id}-{}", entry.id)))
                     .ghost()
                     .xsmall()
-                    .label("×")
+                    .label(i18n::t("backup.delete"))
                     .tooltip(i18n::t("backup.deleteTip"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.delete_backup(tab_id, delete_id.clone(), cx);
@@ -515,41 +616,17 @@ fn backup_row(
         .flex_1()
         .min_w_0()
         .gap_1()
-        .pb_3()
-        .child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{kind} · {target}")),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(format_relative_time(entry.created_ms)),
-                ),
-        )
+        .pb_4()
+        .child(header)
         .child(
             div()
                 .text_xs()
                 .text_color(muted)
                 .child(format!("{rows} · {}", size_text(entry.bytes))),
         )
-        .child(
-            div()
-                .text_xs()
-                .font_family(ui::MONO)
-                .text_color(muted)
-                .truncate()
-                .child(entry.sql.clone()),
-        )
-        .child(actions);
-    h_flex().gap_2().items_stretch().child(rail).child(body)
+        .child(sql)
+        .child(div().pt_1().child(actions));
+    h_flex().gap_3().items_stretch().child(rail).child(body)
 }
 
 fn deletion_row(id: u64, entry: &DeleteHistoryEntry, cx: &mut Context<AppView>) -> Div {

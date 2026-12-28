@@ -574,7 +574,7 @@ impl QueryTab {
                     .when(self.history.open, |row| {
                         row.child(
                             div()
-                                .w(px(340.))
+                                .w(px(420.))
                                 .flex_shrink_0()
                                 .min_h_0()
                                 .child(self.history.render(id, is_sql, cx)),

@@ -1149,6 +1149,13 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "query.noBackups",
         "Chưa có bản sao lưu nào. Bật \"Luôn sao lưu trước khi chạy query\" trong Cài đặt.",
     ),
+    ("backup.today", "Hôm nay"),
+    ("backup.earlier", "Trước đó"),
+    ("backup.delete", "Xóa"),
+    (
+        "backup.confirmHint",
+        "Các dòng mà câu lệnh này đã đổi sẽ bị ghi đè bằng bản sao lưu.",
+    ),
     ("backup.kindUpdate", "Cập nhật"),
     ("backup.kindDelete", "Xóa"),
     ("backup.rowCount", "{count} dòng"),
