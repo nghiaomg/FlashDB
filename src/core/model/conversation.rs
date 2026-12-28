@@ -25,6 +25,9 @@ pub struct Query {
     pub report: String,
     #[serde(default)]
     pub row_count: u64,
+    /// How long the last run took, in milliseconds; zero before any run.
+    #[serde(default)]
+    pub elapsed_ms: u64,
     /// Whether there was a table to show, which a reopened chat no longer has.
     #[serde(default)]
     pub had_rows: bool,

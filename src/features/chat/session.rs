@@ -13,6 +13,7 @@ use crate::core::service::{self, Backend};
 use crate::core::snapshot;
 use crate::core::storage::prefs;
 use crate::features::chat::commands::{only_reads, refusal, unasked};
+use crate::features::chat::context_panel::{TableDetail, TableKey};
 use crate::features::chat::outline;
 use crate::features::chat::prompt::{
     change_report, mongo_prompt, redis_prompt, report, shown_to_model, system_prompt,
@@ -22,7 +23,9 @@ use crate::i18n;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
 /// Replies with scripts that may follow one question without the user.
@@ -45,6 +48,13 @@ pub struct ChatState {
     pub table_search: Entity<InputState>,
     /// Whether the context panel on the right is shown.
     pub panel_open: bool,
+    /// The panel's table list: what each table holds, once it is opened.
+    pub table_details: HashMap<TableKey, TableDetail>,
+    pub expanded_table: Option<TableKey>,
+    /// The tables pinned per connection, each as "schema.table".
+    pub pinned: HashMap<String, Vec<String>>,
+    /// Where each result card sits in the conversation, for the panel to jump to.
+    anchors: RefCell<HashMap<ChatCard, ScrollAnchor>>,
     pub scroll: ScrollHandle,
     pub config: Config,
     pub access: AiAccess,
@@ -115,11 +125,24 @@ impl ChatState {
             turn: 0,
             steps: 0,
             charts: HashMap::new(),
+            table_details: HashMap::new(),
+            expanded_table: None,
+            pinned: prefs::pinned_tables(store),
+            anchors: RefCell::new(HashMap::new()),
         };
         (
             state,
             Subscription::join(Subscription::join(events, search_events), table_events),
         )
+    }
+
+    /// The scroll anchor of a result card; the same anchor is returned each time.
+    pub fn anchor(&self, card: &ChatCard) -> ScrollAnchor {
+        self.anchors
+            .borrow_mut()
+            .entry(card.clone())
+            .or_insert_with(|| ScrollAnchor::for_handle(self.scroll.clone()))
+            .clone()
     }
 
     pub fn is_busy(&self) -> bool {
@@ -203,13 +226,118 @@ impl AppView {
         cx.notify();
     }
 
-    /// Puts a question about a table in the composer, for the user to send.
-    pub fn ask_about_table(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let text = i18n::tv("chat.askTable", &[("name", name.to_string())]);
+    /// Puts text in the composer, for the user to read and send.
+    pub fn fill_chat_input(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.input.update(cx, |input, cx| {
             input.set_value(text, window, cx);
             input.focus(window, cx);
         });
+    }
+
+    /// Pins a table to the top of its connection's list, or unpins it.
+    pub fn toggle_pinned_table(
+        &mut self,
+        connection_id: &str,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let pins = self
+            .chat
+            .pinned
+            .entry(connection_id.to_string())
+            .or_default();
+        match pins.iter().position(|pin| *pin == name) {
+            Some(index) => {
+                pins.remove(index);
+            }
+            None => pins.push(name),
+        }
+        prefs::set_pinned_tables(&self.backend.store, &self.chat.pinned);
+        cx.notify();
+    }
+
+    /// Opens a table in the panel, showing its columns, or closes it again.
+    pub fn toggle_table(&mut self, key: TableKey, cx: &mut Context<Self>) {
+        if self.chat.expanded_table.as_ref() == Some(&key) {
+            self.chat.expanded_table = None;
+        } else {
+            self.chat.expanded_table = Some(key.clone());
+            self.load_table_detail(key, cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads a table's columns and primary key, once.
+    fn load_table_detail(&mut self, key: TableKey, cx: &mut Context<Self>) {
+        let detail = self.chat.table_details.entry(key.clone()).or_default();
+        if detail.loaded || detail.loading {
+            return;
+        }
+        detail.loading = true;
+        let (connection_id, schema, table) = key.clone();
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move {
+                let columns =
+                    service::schema_columns(&backend, &connection_id, &schema, &table).await;
+                let keys =
+                    service::schema_primary_keys(&backend, &connection_id, &schema, &table).await;
+                json!({ "columns": columns, "keys": keys })
+            },
+            move |this: &mut Self, reply: Value, cx| {
+                let detail = this.chat.table_details.entry(key).or_default();
+                detail.loading = false;
+                let columns = &reply["columns"];
+                if columns["ok"].as_bool() == Some(true) {
+                    detail.columns = columns["rows"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|row| {
+                            let text = |field: &str| row[field].as_str().unwrap_or("").to_string();
+                            (text("column_name"), text("data_type"))
+                        })
+                        .collect();
+                    detail.primary_key = reply["keys"]["rows"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|row| row.as_str().or_else(|| row["column_name"].as_str()))
+                        .map(str::to_string)
+                        .collect();
+                    detail.loaded = true;
+                } else {
+                    detail.error = Some(columns["error"].as_str().unwrap_or("").to_string());
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// Runs a read-only query of this conversation again, from the context panel.
+    /// The card then shows the new result. A script that writes is not run here,
+    /// and nothing is sent to the model: the conversation stays as it was.
+    pub fn rerun_chat_query(&mut self, id: &str, cx: &mut Context<Self>) {
+        let connection_id = self.chat.current.connection_id.clone();
+        if !self.connected.contains(&connection_id) || self.chat.is_busy() {
+            return;
+        }
+        let driver = self.table_driver(&connection_id);
+        let Some(query) = self.chat.current.query_mut(id) else {
+            return;
+        };
+        if !matches!(query.state, State::Done | State::Failed)
+            || !only_reads(driver, &query.sql)
+            || refusal(driver, &query.sql).is_some()
+        {
+            return;
+        }
+        query.state = State::Running;
+        let sql = query.sql.clone();
+        self.dispatch_chat_query(id.to_string(), connection_id, sql, false, false, cx);
+        self.chat_changed(cx);
     }
 
     pub fn set_model_menu_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -557,8 +685,23 @@ impl AppView {
         }
         query.state = State::Running;
         let sql = query.sql.clone();
-        let id = id.to_string();
+        self.dispatch_chat_query(id.to_string(), connection_id, sql, approved, true, cx);
+        self.chat_changed(cx);
+    }
+
+    /// Sends one script to the database; its reply lands on the query `id`.
+    /// `advance` moves the conversation on afterwards, which a run again must not.
+    fn dispatch_chat_query(
+        &mut self,
+        id: String,
+        connection_id: String,
+        sql: String,
+        approved: bool,
+        advance: bool,
+        cx: &mut Context<Self>,
+    ) {
         let turn = self.chat.turn;
+        let started = Instant::now();
         run_backend(
             cx,
             self.backend.clone(),
@@ -577,14 +720,28 @@ impl AppView {
             },
             move |this: &mut Self, reply, cx| {
                 if this.chat.turn == turn {
-                    this.finish_chat_query(&id, &reply, cx);
+                    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    if let Some(query) = this.chat.current.query_mut(&id) {
+                        query.elapsed_ms = elapsed;
+                    }
+                    if advance {
+                        this.finish_chat_query(&id, &reply, cx);
+                    } else {
+                        this.store_chat_reply(&id, &reply);
+                        this.chat_changed(cx);
+                    }
                 }
             },
         );
-        self.chat_changed(cx);
     }
 
     pub(crate) fn finish_chat_query(&mut self, id: &str, reply: &Value, cx: &mut Context<Self>) {
+        self.store_chat_reply(id, reply);
+        self.advance_chat(cx);
+    }
+
+    /// Puts a script's reply on its card, without moving the conversation on.
+    fn store_chat_reply(&mut self, id: &str, reply: &Value) {
         let share_rows = self.chat.share_rows;
         let mut secrets = self.chat_secrets();
         secrets.add_accounts(
@@ -638,7 +795,6 @@ impl AppView {
             query.columns = vec![error];
             query.state = State::Failed;
         }
-        self.advance_chat(cx);
     }
 
     pub fn decline_chat_query(&mut self, id: &str, cx: &mut Context<Self>) {

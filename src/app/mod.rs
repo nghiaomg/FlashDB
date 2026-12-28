@@ -1178,7 +1178,7 @@ impl Render for AppView {
                         .map(|page| self.render_settings(page, cx)),
                 ),
                 _ if self.is_first_run() => window.child(self.render_start(cx)),
-                Mode::Chat => window.child(self.render_chat(cx)),
+                Mode::Chat => window.child(self.render_chat(_window, cx)),
                 Mode::Classic => window
                     .child(
                         h_flex()

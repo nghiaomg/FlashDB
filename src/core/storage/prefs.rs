@@ -284,6 +284,16 @@ pub fn set_chats(store: &Store, chats: &[Conversation]) {
     save(store, "chats", &chats);
 }
 
+/// The tables pinned to the top of the chat's table list, by connection id,
+/// each as "schema.table".
+pub fn pinned_tables(store: &Store) -> std::collections::HashMap<String, Vec<String>> {
+    load_or_default(store, "preferences.pinnedTables")
+}
+
+pub fn set_pinned_tables(store: &Store, pins: &std::collections::HashMap<String, Vec<String>>) {
+    save(store, "preferences.pinnedTables", pins);
+}
+
 pub fn session(store: &Store) -> SavedSession {
     load_or_default(store, "preferences.session")
 }
