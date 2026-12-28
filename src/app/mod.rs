@@ -54,6 +54,7 @@ actions!(
     [
         NewQuery,
         RunQuery,
+        RunAll,
         CloseTab,
         OpenPalette,
         OpenSettings,
@@ -99,6 +100,11 @@ pub const RUN_QUERY: Shortcut = Shortcut {
     label: "settings.shortcutRun",
     mac: "cmd-enter",
     other: "ctrl-enter",
+};
+pub const RUN_ALL: Shortcut = Shortcut {
+    label: "settings.shortcutRunAll",
+    mac: "cmd-shift-enter",
+    other: "ctrl-shift-enter",
 };
 pub const CLOSE_TAB: Shortcut = Shortcut {
     label: "settings.shortcutClose",
@@ -157,9 +163,10 @@ pub const REFRESH_EXPLORER: Shortcut = Shortcut {
 };
 
 /// Every window shortcut, in the order Settings lists them.
-pub const SHORTCUTS: [Shortcut; 13] = [
+pub const SHORTCUTS: [Shortcut; 14] = [
     NEW_QUERY,
     RUN_QUERY,
+    RUN_ALL,
     CLOSE_TAB,
     OPEN_PALETTE,
     OPEN_SETTINGS,
@@ -197,6 +204,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(NEW_QUERY.keys(), NewQuery, Some("FlashDB")),
         KeyBinding::new(RUN_QUERY.keys(), RunQuery, Some("FlashDB")),
+        KeyBinding::new(RUN_ALL.keys(), RunAll, Some("FlashDB")),
         KeyBinding::new(CLOSE_TAB.keys(), CloseTab, Some("FlashDB")),
         KeyBinding::new(OPEN_PALETTE.keys(), OpenPalette, Some("FlashDB")),
         KeyBinding::new(OPEN_SETTINGS.keys(), OpenSettings, Some("FlashDB")),
@@ -871,7 +879,17 @@ impl AppView {
         .detach();
     }
 
+    /// Ctrl+Enter: the selection, or else the statement the cursor is in.
     fn run_active_query(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_active(true, window, cx);
+    }
+
+    /// Ctrl+Shift+Enter: the whole script in the editor.
+    fn run_active_query_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_active(false, window, cx);
+    }
+
+    fn run_active(&mut self, current: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self
             .active_tab
             .filter(|_| self.mode == Mode::Classic && self.settings.is_none())
@@ -884,6 +902,7 @@ impl AppView {
             .find(|tab| tab.id == id)
             .map(|tab| &tab.body)
         {
+            Some(TabBody::Query(query)) if current => query.statement_to_run(cx),
             Some(TabBody::Query(query)) => query.editor_text(cx),
             _ => return,
         };
@@ -1131,6 +1150,9 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|this, _: &RunQuery, window, cx| this.run_active_query(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &RunAll, window, cx| {
+                this.run_active_query_all(window, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &OpenPalette, window, cx| this.open_palette(window, cx)),
             )

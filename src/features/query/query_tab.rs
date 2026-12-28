@@ -145,6 +145,21 @@ impl QueryTab {
         self.editor.read(cx).value().to_string()
     }
 
+    /// The selected text, or else the statement the cursor is in. A script of
+    /// a kind without statements to pick (MongoDB, Redis) runs whole.
+    pub fn statement_to_run(&self, cx: &App) -> String {
+        let editor = self.editor.read(cx);
+        let text = editor.value().to_string();
+        let range = editor.selected_range();
+        if !range.is_empty() {
+            return text.get(range).unwrap_or_default().to_string();
+        }
+        if !self.driver.is_sql() {
+            return text;
+        }
+        crate::core::sql::split::statement_at(self.driver, &text, range.start).unwrap_or(text)
+    }
+
     pub fn render(
         &self,
         id: u64,
