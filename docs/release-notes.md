@@ -1,4 +1,77 @@
-# FlashDB 0.2.0
+# FlashDB 0.2.5
+
+Safer writes, a faster way around the database, and a calmer screen.
+
+## Safety
+
+- **Rows are backed up before an UPDATE or DELETE.** The rows a write will touch
+  are saved first, compressed and encrypted with a key kept in the system
+  keychain. Restore them from the History panel, with a Stop button while it
+  runs. Writes that would change a key column, or that cannot be planned, are
+  refused.
+- **Read-only by default for production.** A connection marked as production
+  runs its queries read-only, and the guard covers quoted names and functions
+  with side effects.
+- **Preview before a write runs.** The exact statement is shown; Apply is off
+  when the dry run fails.
+- **Open transactions are kept.** A tab whose session holds an open transaction
+  cannot be closed by accident.
+- **NoSQL writes ask first.** In full-access mode, dropping a MongoDB collection,
+  an update or delete with an empty filter, and Redis FLUSHDB, FLUSHALL or
+  SHUTDOWN need your confirmation.
+
+## Databases and connections
+
+- **PL/pgSQL debugger** for PostgreSQL, in a tab.
+- **PostgreSQL object forms** for creating and changing tables, foreign keys,
+  roles and grants, with a view of dependencies.
+- **Switch database on the same server** without a new connection.
+- **Jump hosts, the SSH agent and ~/.ssh/config** are used for tunnels. The
+  host key of a tunnel is checked.
+- **Import from DBeaver and DataGrip.** A team file can be exported without
+  passwords.
+- **ClickHouse and SQLite** connections.
+- **Each query tab has its own session** for PostgreSQL and MySQL.
+
+## Results and editor
+
+- **Run the statement at the cursor** with Ctrl+Enter, or the whole script with
+  Ctrl+Shift+Enter.
+- **Copy a block of cells** as CSV, JSON, INSERT or an IN list.
+- **Undo a cell's last change**, paste spreadsheet cells, and delete several
+  rows at once.
+- **Query editors are highlighted** for SQL and NoSQL.
+- **Open and save .sql files.**
+
+## AI agent
+
+- **Explain and fix** for a failing statement or connection error.
+- **Chat context panel** to the right, with notes about each connection that are
+  sent to the model with its schema.
+- **Token use and cost** shown per chat, with the prompt cached.
+- **Search, rename and edit saved chats**; regenerate the last answer.
+- **One AI access menu** and a single model-and-effort control.
+- **Connection and query errors can be copied**, and a crash report is written
+  to the logs folder.
+
+## Layout
+
+- **Home screen:** connections in two columns, tables and recent queries under
+  them, all aligned to the left.
+- **Sidebar:** Local and Explorer sections fold; the scrollbar is thin and hides
+  when idle; Activity and Snippets sit at the foot.
+- **ER diagram opens in a tab.**
+- **Themes** with previews in Settings.
+- **Keyboard shortcuts** for tabs, mode, theme, ER, snippets and refresh.
+
+## Build and command line
+
+- **flashdb query and flashdb migrate** run scripts and checks in CI.
+- **Builds for macOS Intel and Linux ARM64**, with files named by architecture.
+
+---
+
+## Earlier release: 0.2.0
 
 The AI agent does more, and results leave the app whole.
 

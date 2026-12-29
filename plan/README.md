@@ -33,7 +33,7 @@ Each file lists what is done, what is open, how it was verified, and the next st
 - #63 ER diagram in a tab: present; visual check of a schema with foreign keys pending. See [schema.md](schema.md).
 - #64 Model and effort picker in chat: present and visible; one real chat turn pending. See [chat.md](chat.md).
 - #65 Sidebar Local and Explorer redesign: done and visible; close after keyboard check. See [connections.md](connections.md).
-- #66 Twelve themes with previews: done and visible; close after keyboard check. See [settings.md](settings.md).
+- #66 Themes with previews (14 in the build, 12 requested): done and visible; close after keyboard check. See [settings.md](settings.md).
 
 ## Cross-cutting checks
 
