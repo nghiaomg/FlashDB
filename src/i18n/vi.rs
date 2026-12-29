@@ -732,6 +732,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("sidebar.explorer", "Trình khám phá"),
     ("sidebar.monitor", "Giám sát"),
     ("sidebar.debugger", "Gỡ lỗi"),
+    ("sidebar.connectionActions", "Thao tác kết nối"),
     ("tabs.debuggerTitle", "Gỡ lỗi PL/pgSQL"),
     ("debugger.start", "Bắt đầu"),
     ("debugger.running", "Đang chạy…"),
@@ -843,6 +844,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("explorer.functions", "Hàm"),
     ("explorer.triggers", "Trigger"),
     ("explorer.expandTable", "Xem cột và chỉ mục"),
+    (
+        "explorer.noSchemas",
+        "Kết nối này không có schema nào để duyệt.",
+    ),
     ("query.filterResults", "Lọc các dòng"),
     ("settings.fontSize", "Cỡ chữ"),
     ("grid.selectedBlock", "Đã chọn {rows} hàng × {cols} cột"),
@@ -1175,6 +1180,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("backup.rowCount", "{count} dòng"),
     ("backup.confirmRestore", "Đưa {count} dòng về như trước?"),
     ("backup.restoring", "Đang khôi phục…"),
+    ("backup.stop", "Dừng"),
+    (
+        "backup.restoreStopped",
+        "Đã dừng khôi phục. Nếu cơ sở dữ liệu không hoàn tác, một số dòng có thể đã được khôi phục.",
+    ),
     (
         "backup.rowsRestored",
         "Đã khôi phục {count} dòng từ bản sao lưu",

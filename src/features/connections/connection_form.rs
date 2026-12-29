@@ -243,7 +243,34 @@ impl ConnectionForm {
             base,
         };
         form.show_defaults(window, cx);
+        // Editing the SSH section disarms "Click again to forget".
+        for input in [
+            form.ssh_host.clone(),
+            form.ssh_port.clone(),
+            form.ssh_user.clone(),
+            form.ssh_password.clone(),
+            form.ssh_key_path.clone(),
+            form.ssh_jump.clone(),
+            form.ssh_passphrase.clone(),
+        ] {
+            let subscription = cx.subscribe_in(&input, window, Self::on_ssh_edit);
+            form._subscriptions.push(subscription);
+        }
         form
+    }
+
+    /// Any change to an SSH field starts the forget button over at its first click.
+    fn on_ssh_edit(
+        &mut self,
+        _input: &Entity<InputState>,
+        event: &InputEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(event, InputEvent::Change) && self.forget_armed {
+            self.forget_armed = false;
+            cx.notify();
+        }
     }
 
     /// Greys into the empty boxes what will be used when they are left so.
@@ -1039,6 +1066,7 @@ impl Render for ConnectionForm {
             self.ssh_enabled,
             |this, _, cx| {
                 this.ssh_enabled = !this.ssh_enabled;
+                this.forget_armed = false;
                 cx.notify();
             },
             cx,
@@ -1060,6 +1088,7 @@ impl Render for ConnectionForm {
                         move |this, _, cx| {
                             this.ssh_key_auth = key_auth;
                             this.ssh_agent = agent;
+                            this.forget_armed = false;
                             cx.notify();
                         },
                         cx,

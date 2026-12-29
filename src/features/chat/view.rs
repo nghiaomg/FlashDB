@@ -727,6 +727,7 @@ impl AppView {
             let theme = cx.theme();
             (theme.muted_foreground, theme.primary, theme.border)
         };
+        let show_effort = self.chat.config.supports_effort();
         let level = self.chat.config.effort();
         let level_label = match level {
             Some(level) => i18n::t(&format!("chat.effort.{level}")),
@@ -771,8 +772,8 @@ impl AppView {
                     .font_weight(FontWeight::MEDIUM)
                     .child(display_name(&model)),
             )
-            .child(div().text_color(muted).child(level_label))
-            .child(bar);
+            .children(show_effort.then(|| div().text_color(muted).child(level_label)))
+            .children(show_effort.then_some(bar));
 
         Popover::new("chat-model-picker")
             .anchor(Anchor::BottomLeft)
@@ -858,14 +859,18 @@ impl AppView {
                             .children(rows)
                             .children(use_typed),
                     )
-                    .child(
-                        div()
-                            .px_1()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(i18n::t("chat.effort")),
-                    )
-                    .child(h_flex().flex_wrap().gap_1().children(chips))
+                    .children(show_effort.then(|| {
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(i18n::t("chat.effort")),
+                            )
+                            .child(h_flex().flex_wrap().gap_1().children(chips))
+                    }))
             })
             .into_any_element()
     }

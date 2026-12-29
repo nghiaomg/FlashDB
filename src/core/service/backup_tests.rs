@@ -419,3 +419,100 @@ fn a_deleted_row_with_a_password_is_not_kept() {
     prefs::push_delete_history(&store, deleted);
     assert!(prefs::delete_history(&store).is_empty());
 }
+
+#[tokio::test]
+async fn a_backup_without_a_database_name_is_refused_on_restore() {
+    let store = store_with_keychain("nodb");
+    let id = "0000000001000-0123456789abcdef";
+    let mut old = entry(id, Kind::Update);
+    old.database = String::new();
+    prefs::push_backup(&store, old).unwrap();
+    let backend = Backend::new(store);
+    let reply = restore(&backend, id).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("does not record its database"),
+        "{reply}"
+    );
+    // Refused before the claim, so the backup is not marked as restored.
+    assert!(!prefs::backups(&backend.store)[0].restored);
+}
+
+#[test]
+fn a_script_that_updates_two_tables_is_refused_as_one() {
+    assert_eq!(
+        check(
+            Driver::Postgres,
+            "UPDATE orders SET status = 'x' WHERE id = 1; UPDATE items SET qty = 0 WHERE id = 2"
+        ),
+        Err(ONE_AT_A_TIME.to_string())
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a PostgreSQL server: FLASHDB_TEST_PG names its host"]
+async fn two_updates_on_two_tables_make_two_separate_backups() {
+    let backend = connected().await;
+    let conn = active_connection(&backend, "b").await.unwrap();
+    for sql in [
+        "DROP TABLE IF EXISTS bk_t1",
+        "DROP TABLE IF EXISTS bk_t2",
+        "CREATE TABLE bk_t1 (id int PRIMARY KEY, v int NOT NULL)",
+        "CREATE TABLE bk_t2 (id int PRIMARY KEY, v int NOT NULL)",
+        "INSERT INTO bk_t1 VALUES (1, 10), (2, 20)",
+        "INSERT INTO bk_t2 VALUES (1, 100), (2, 200)",
+    ] {
+        conn.run_control(sql).await.unwrap();
+    }
+    let before = prefs::backups(&backend.store).len();
+
+    let first = "UPDATE bk_t1 SET v = 0 WHERE id = 1";
+    assert!(before_run(&backend, "run", "b", first).await.is_none());
+    let first_taken = newest(&backend);
+    assert_eq!(
+        script_cancellable(&backend, "run", "b", first).await["ok"],
+        true
+    );
+
+    let second = "UPDATE bk_t2 SET v = 0 WHERE id = 2";
+    assert!(before_run(&backend, "run", "b", second).await.is_none());
+    let second_taken = newest(&backend);
+    assert_eq!(
+        script_cancellable(&backend, "run", "b", second).await["ok"],
+        true
+    );
+
+    let all = prefs::backups(&backend.store);
+    assert_eq!(all.len(), before + 2);
+    assert_ne!(first_taken.id, second_taken.id);
+    assert_eq!(first_taken.table, "bk_t1");
+    assert_eq!(second_taken.table, "bk_t2");
+    assert_eq!(first_taken.rows, 1);
+    assert_eq!(second_taken.rows, 1);
+
+    // Each backup puts back only its own table's rows.
+    assert_eq!(restore(&backend, &second_taken.id).await["ok"], true);
+    assert_eq!(
+        number(&backend, "SELECT v::bigint FROM bk_t2 WHERE id = 2").await,
+        200
+    );
+    assert_eq!(
+        number(&backend, "SELECT v::bigint FROM bk_t1 WHERE id = 1").await,
+        0
+    );
+    assert_eq!(restore(&backend, &first_taken.id).await["ok"], true);
+    assert_eq!(
+        number(&backend, "SELECT v::bigint FROM bk_t1 WHERE id = 1").await,
+        10
+    );
+
+    for taken in prefs::backups(&backend.store) {
+        assert_eq!(delete(&backend, &taken.id)["ok"], true);
+    }
+    for sql in ["DROP TABLE bk_t1", "DROP TABLE bk_t2"] {
+        conn.run_control(sql).await.unwrap();
+    }
+}

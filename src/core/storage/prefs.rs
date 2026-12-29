@@ -51,6 +51,28 @@ fn secret_fields(config: &mut ConnectionConfig) -> [(&'static str, &mut String);
 
 const LLM_KEY: &str = "llm/apiKey";
 
+/// The warning of the last secret the keychain refused, until a screen takes it
+/// with [`take_storage_notice`] to show the user.
+static STORAGE_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+fn keep_notice(warning: Option<String>) {
+    if let Some(warning) = warning {
+        *STORAGE_NOTICE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(warning);
+    }
+}
+
+/// The warning left by a save that the system keychain refused, given once. A
+/// secret it refused stays in the settings file in plain text. The status line
+/// must call this after a save; until it does, the allow below applies.
+pub fn take_storage_notice() -> Option<String> {
+    STORAGE_NOTICE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take()
+}
+
 fn secret_key(id: &str, field: &str) -> String {
     format!("conn/{id}/{field}")
 }
@@ -83,7 +105,7 @@ pub fn set_connections(store: &Store, profiles: &[Profile]) {
             for ((field, value), before) in
                 secret_fields(&mut profile.config).into_iter().zip(before)
             {
-                vault.conceal(&secret_key(&id, field), value, &before);
+                keep_notice(vault.conceal(&secret_key(&id, field), value, &before));
             }
         }
         // Deleted connections take their secrets with them.
@@ -384,7 +406,7 @@ pub fn set_llm(store: &Store, config: &Config) {
     let mut config = config.clone();
     if let Some(vault) = store.vault() {
         let stored: Config = load_or_default(store, "preferences.llm");
-        vault.conceal(LLM_KEY, &mut config.api_key, &stored.api_key);
+        keep_notice(vault.conceal(LLM_KEY, &mut config.api_key, &stored.api_key));
     }
     save(store, "preferences.llm", &config);
 }
@@ -494,6 +516,16 @@ mod secret_tests {
         set_connections(&store, &loaded);
         vault.broken.store(false, Ordering::Relaxed);
         assert_eq!(connections(&open())[0].config.password, "hunter2");
+
+        // A refused keychain is reported, and the secret kept in the file.
+        vault.broken.store(true, Ordering::Relaxed);
+        let mut key = llm(&open());
+        key.api_key = "sk-locked-456".into();
+        set_llm(&open(), &key);
+        vault.broken.store(false, Ordering::Relaxed);
+        assert!(file().contains("sk-locked-456"));
+        assert!(take_storage_notice().is_some_and(|text| text.contains("plain text")));
+        assert!(take_storage_notice().is_none());
 
         // Deleting the connection deletes its secret.
         set_connections(&open(), &[]);

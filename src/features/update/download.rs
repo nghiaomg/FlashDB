@@ -187,20 +187,62 @@ fn digest_of(path: &Path) -> Result<Vec<u8>, String> {
     Ok(hash.finish().as_ref().to_vec())
 }
 
-/// Whether the file at `path` still holds what was verified when it was
-/// downloaded. A file this run never verified is refused.
-pub fn unchanged_since_download(path: &Path) -> Result<(), String> {
-    let known = VERIFIED
+/// The checksum `path` was verified with at download. A file this run never
+/// verified is refused.
+fn known_digest(path: &Path) -> Result<Vec<u8>, String> {
+    VERIFIED
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .iter()
         .find(|(known, _)| known == path)
         .map(|(_, digest)| digest.clone())
-        .ok_or_else(|| format!("{} was not downloaded and checked", path.display()))?;
+        .ok_or_else(|| format!("{} was not downloaded and checked", path.display()))
+}
+
+/// Whether the file at `path` still holds what was verified when it was
+/// downloaded. A file this run never verified is refused.
+pub fn unchanged_since_download(path: &Path) -> Result<(), String> {
+    let known = known_digest(path)?;
     match digest_of(path)? == known {
         true => Ok(()),
         false => Err(format!("{} changed after it was checked", path.display())),
     }
+}
+
+/// Copies the verified file at `path` to `copy` in one pass over a single open
+/// handle: the bytes copied are the bytes hashed, so a file swapped after the
+/// check cannot reach `copy`. Fails, leaving no copy, unless they hash to the
+/// checksum verified at download.
+pub fn verified_copy(path: &Path, copy: &Path) -> Result<(), String> {
+    let known = known_digest(path)?;
+    let mut source = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let _ = std::fs::remove_file(copy);
+    let mut target = std::fs::File::create(copy).map_err(|error| error.to_string())?;
+    let mut hash = Context::new(&SHA256);
+    let mut buffer = vec![0u8; 64 * 1024];
+    let copied = (|| -> Result<(), String> {
+        loop {
+            let read = source
+                .read(&mut buffer)
+                .map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            hash.update(&buffer[..read]);
+            target
+                .write_all(&buffer[..read])
+                .map_err(|error| error.to_string())?;
+        }
+        target.sync_all().map_err(|error| error.to_string())?;
+        match hash.finish().as_ref() == known.as_slice() {
+            true => Ok(()),
+            false => Err(format!("{} changed after it was checked", path.display())),
+        }
+    })();
+    if copied.is_err() {
+        let _ = std::fs::remove_file(copy);
+    }
+    copied
 }
 
 #[cfg(test)]
@@ -228,6 +270,13 @@ mod tests {
         assert!(unchanged_since_download(&path).is_ok());
         std::fs::write(&path, b"swapped").unwrap();
         assert!(unchanged_since_download(&path).is_err());
+        let copy = directory.join("FlashDB-setup.exe.install");
+        assert!(verified_copy(&path, &copy).is_err(), "swapped file copied");
+        assert!(!copy.exists());
+        std::fs::write(&path, b"release").unwrap();
+        remember(&path, &digest_of(&path).unwrap());
+        verified_copy(&path, &copy).unwrap();
+        assert_eq!(std::fs::read(&copy).unwrap(), b"release");
         let _ = std::fs::remove_dir_all(&directory);
     }
 

@@ -131,17 +131,24 @@ fn replace_file(new: &Path, target: &Path) -> Result<(), String> {
     placed
 }
 
+/// Where a verified file is copied before it is installed: beside it in the
+/// update folder, which only this user can open.
+fn private_copy(file: &Path) -> PathBuf {
+    let mut copy = file.as_os_str().to_owned();
+    copy.push(".install");
+    PathBuf::from(copy)
+}
+
 /// Installs `file`. The caller quits afterwards; the new version then starts.
 pub fn install(kind: &InstallKind, file: &Path) -> Result<(), String> {
-    // Checked again just before the file is used: one swapped since its
-    // download was verified is refused, not run.
-    let still_verified = || download::unchanged_since_download(file);
     match kind {
         // The setup program closes FlashDB, replaces it and starts it again.
         // Forced, as an AI app may be running `flashdb mcp`, which has no
         // window to be asked through; it only reads, so nothing is lost.
+        // Run from its path, so it is checked again just before it runs; a
+        // handle-based run is not possible here.
         InstallKind::WindowsSetup => {
-            still_verified()?;
+            download::unchanged_since_download(file)?;
             Command::new(file)
                 .args([
                     "/SILENT",
@@ -154,14 +161,22 @@ pub fn install(kind: &InstallKind, file: &Path) -> Result<(), String> {
                 .map(drop)
                 .map_err(|error| error.to_string())
         }
+        // Both install from a private copy, made and checked in one read of
+        // the verified file, so nothing swapped in later is ever installed.
         InstallKind::MacApp(bundle) => {
-            still_verified()?;
-            replace_bundle(file, bundle)?;
+            let copy = private_copy(file);
+            download::verified_copy(file, &copy)?;
+            let placed = replace_bundle(&copy, bundle);
+            let _ = std::fs::remove_file(&copy);
+            placed?;
             after_exit(std::process::id(), "open -n \"$0\"", bundle)
         }
         InstallKind::AppImage(target) => {
-            still_verified()?;
-            replace_file(file, target)?;
+            let copy = private_copy(file);
+            download::verified_copy(file, &copy)?;
+            let placed = replace_file(&copy, target);
+            let _ = std::fs::remove_file(&copy);
+            placed?;
             after_exit(std::process::id(), "exec \"$0\"", target)
         }
         InstallKind::Manual => Err("this copy is updated by hand".to_string()),

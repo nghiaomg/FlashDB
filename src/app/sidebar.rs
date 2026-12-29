@@ -20,8 +20,35 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::cell::RefCell;
+use std::collections::HashSet;
 
 const SIDEBAR_WIDTH: f32 = 280.;
+
+/// Row height shared by the section headers, so the groups line up.
+const HEADER_HEIGHT: f32 = 28.;
+/// Row height of a saved connection.
+const CONNECTION_HEIGHT: f32 = 40.;
+
+thread_local! {
+    /// Sections folded away: an environment's group or the explorer. Kept for
+    /// the session; the sidebar is drawn again on every frame.
+    static COLLAPSED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+fn is_collapsed(key: &str) -> bool {
+    COLLAPSED.with(|set| set.borrow().contains(key))
+}
+
+/// Folds a section that is open, or opens one that is folded.
+fn toggle_collapsed(key: &str) {
+    COLLAPSED.with(|set| {
+        let mut set = set.borrow_mut();
+        if !set.remove(key) {
+            set.insert(key.to_string());
+        }
+    });
+}
 
 impl AppView {
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -161,37 +188,84 @@ impl AppView {
             let Some(first) = matching.first() else {
                 continue;
             };
-            // The dot takes the colour of the environment's connections.
-            let dot = rgb(parse_hex_color(&first.accent()));
-            groups.push(
-                h_flex()
-                    .px_2()
-                    .pt_3()
-                    .pb_1()
-                    .gap_2()
-                    .items_center()
-                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(cx.theme().muted_foreground)
-                            .child(environment.label()),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(matching.len().to_string()),
-                    )
-                    .into_any_element(),
-            );
-            for profile in matching {
-                groups.push(self.render_connection_row(profile, cx).into_any_element());
+            // The dot takes the colour of the environment's connections. A
+            // filter shows the matches even in a folded group.
+            let key = format!("env-{}", environment.key());
+            let collapsed = filter.is_empty() && is_collapsed(&key);
+            if !groups.is_empty() {
+                groups.push(div().h(px(6.)).into_any_element());
+            }
+            groups.push(self.section_header(
+                &key,
+                environment.label(),
+                Some(matching.len()),
+                Some(parse_hex_color(&first.accent())),
+                cx,
+            ));
+            if !collapsed {
+                for profile in matching {
+                    groups.push(self.render_connection_row(profile, cx).into_any_element());
+                }
             }
         }
-        v_flex().gap_px().children(groups)
+        v_flex().children(groups)
+    }
+
+    /// The heading of a collapsible section: a chevron, an optional colour
+    /// dot, the title and the number of items. A click folds or opens it.
+    fn section_header(
+        &self,
+        key: &str,
+        title: String,
+        count: Option<usize>,
+        dot: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let chevron = if is_collapsed(key) {
+            IconName::ChevronRight
+        } else {
+            IconName::ChevronDown
+        };
+        let toggled = key.to_string();
+        h_flex()
+            .id(SharedString::from(format!("section-{key}")))
+            // A tab stop: Enter or Space folds the section, as a click does.
+            .tab_index(0)
+            .h(px(HEADER_HEIGHT))
+            .px_2()
+            .gap_1()
+            .items_center()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|row| row.bg(cx.theme().muted))
+            .child(div().text_color(muted).child(ui::icon(chevron)))
+            .children(dot.map(|dot| {
+                div()
+                    .size(px(7.))
+                    .mx_1()
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .bg(rgb(dot))
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(muted)
+                    .child(title),
+            )
+            .children(count.map(|count| div().text_xs().text_color(muted).child(count.to_string())))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                toggle_collapsed(&toggled);
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     fn render_connection_row(
@@ -225,6 +299,8 @@ impl AppView {
             .ghost()
             .xsmall()
             .icon(ui::icon(IconName::Ellipsis))
+            .tooltip(i18n::t("sidebar.connectionActions"))
+            .accessibility_label(i18n::t("sidebar.connectionActions"))
             .dropdown_menu(move |menu, _, _| {
                 let id = menu_id.clone();
                 let toggle = id.clone();
@@ -275,14 +351,15 @@ impl AppView {
             .id(SharedString::from(format!("connection-{id}")))
             // A tab stop: Enter or Space opens it, as a click does.
             .tab_index(0)
+            .h(px(CONNECTION_HEIGHT))
             .pl_1()
             .pr_1()
-            .py_1()
             .gap_2()
             .items_center()
             .rounded_md()
             .cursor_pointer()
             .hover(|row| row.bg(cx.theme().muted))
+            // The connection being browsed: a tinted row with the accent bar.
             .when(is_active, |row| row.bg(cx.theme().secondary))
             // A bar on the left marks the connection being browsed.
             .child(
@@ -745,6 +822,17 @@ impl AppView {
                 );
             }
             Some(schemas) => {
+                if schemas.is_empty() {
+                    rows.push(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(i18n::t("explorer.noSchemas"))
+                            .into_any_element(),
+                    );
+                }
                 for schema in schemas {
                     let name = schema.name.clone();
                     let chevron = if schema.expanded {
@@ -759,7 +847,7 @@ impl AppView {
                             .id(SharedString::from(format!("schema-{name}")))
                             .mx_1()
                             .px_2()
-                            .h(px(28.))
+                            .h(px(26.))
                             .gap_2()
                             .items_center()
                             .rounded_md()
@@ -866,51 +954,51 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.open_debugger(window, cx)))
             });
-        v_flex()
+        // The schema count shows once the server has listed the schemas.
+        let count = self.explorer.schemas.as_ref().map(Vec::len);
+        let collapsed = is_collapsed("explorer");
+        let header = self.section_header(
+            "explorer",
+            i18n::t("sidebar.explorer").to_string(),
+            count,
+            None,
+            cx,
+        );
+        let mut section = v_flex()
             .id("explorer")
-            .flex_1()
             .min_h_0()
             .mt_2()
             .border_t_1()
             .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .pl_3()
-                    .pr_2()
-                    .pt_2()
-                    .pb_1()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        v_flex()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(muted)
-                                    .child(i18n::t("sidebar.explorer")),
-                            )
-                            .children(self.render_database_switch(cx)),
-                    ),
-            )
-            .children((monitor.is_some() || debugger.is_some()).then(|| {
-                v_flex()
-                    .flex_shrink_0()
-                    .px_1()
-                    .pb_1()
-                    .children(monitor)
-                    .children(debugger)
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .id("sidebar-scroll")
-                    .px_1()
-                    .overflow_y_scrollbar()
-                    .child(v_flex().gap_px().children(rows)),
-            )
+            .child(header);
+        if !collapsed {
+            let body = v_flex()
+                .flex_1()
+                .min_h_0()
+                .children(
+                    self.render_database_switch(cx)
+                        .map(|switch| div().px_1().pb_1().child(switch)),
+                )
+                .children((monitor.is_some() || debugger.is_some()).then(|| {
+                    v_flex()
+                        .flex_shrink_0()
+                        .px_1()
+                        .pb_1()
+                        .children(monitor)
+                        .children(debugger)
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .id("sidebar-scroll")
+                        .px_1()
+                        .overflow_y_scrollbar()
+                        .child(v_flex().gap_px().children(rows)),
+                );
+            section = section.flex_1().child(body);
+        }
+        section
     }
 }
 
@@ -951,4 +1039,19 @@ fn tool_row(
                 .children(icon.map(ui::icon)),
         )
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_collapsed, toggle_collapsed};
+
+    #[test]
+    fn a_section_folds_and_opens_again() {
+        let key = "test-section";
+        assert!(!is_collapsed(key));
+        toggle_collapsed(key);
+        assert!(is_collapsed(key));
+        toggle_collapsed(key);
+        assert!(!is_collapsed(key));
+    }
 }

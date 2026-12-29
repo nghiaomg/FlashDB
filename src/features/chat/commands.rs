@@ -10,6 +10,10 @@ use crate::core::security::read_only::is_read_only;
 use crate::core::security::secrets::{is_secret_name, reaches_credentials};
 use crate::core::sql::lexer::{Kind, tokenize as tokenize_sql};
 use crate::core::sql::query_guard::risks;
+use serde_json::Value;
+
+/// How many keys one DEL or UNLINK may name before it waits for the user.
+const MANY_KEYS: usize = 10;
 
 /// What the model is told when a script is refused for what it reaches.
 pub const BLOCKED: &str = "Blocked by the app: this script could read accounts, passwords, server \
@@ -115,8 +119,102 @@ pub fn unasked(access: AiAccess, driver: Driver, script: &str) -> Option<bool> {
     match access {
         AiAccess::Ask => None,
         AiAccess::Reads => only_reads(driver, script).then_some(false),
-        AiAccess::Full => risks(driver, script).is_empty().then_some(true),
+        AiAccess::Full => (risks(driver, script).is_empty()
+            && nosql_risks(driver, script).is_empty())
+        .then_some(true),
     }
+}
+
+/// Why a MongoDB or Redis script waits for the user even with full access:
+/// it drops, deletes or updates a whole collection, flushes or shuts down the
+/// server, or changes its settings.
+pub fn nosql_risks(driver: Driver, script: &str) -> Vec<&'static str> {
+    let mut reasons = Vec::new();
+    match driver {
+        Driver::MongoDb => {
+            for statement in split_json_statements(script) {
+                if let Ok(command) = serde_json::from_str::<Value>(&statement) {
+                    reasons.extend(mongo_risks(&command));
+                }
+            }
+        }
+        Driver::Redis => {
+            for command in split_redis_commands(script) {
+                reasons.extend(redis_risks(&tokenize(&command)));
+            }
+        }
+        _ => {}
+    }
+    reasons.sort_unstable();
+    reasons.dedup();
+    reasons
+}
+
+fn mongo_risks(command: &Value) -> Vec<&'static str> {
+    let Some(map) = command.as_object() else {
+        return Vec::new();
+    };
+    // A command in the raw form names its change as its first key.
+    let raw = |name: &str| map.contains_key(name);
+    let operation = map
+        .get("operation")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    // No filter, or an empty one, matches every document.
+    let unfiltered = match map.get("filter") {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(filter)) => filter.is_empty(),
+        Some(_) => false,
+    };
+    let mut reasons = Vec::new();
+    if matches!(operation.as_str(), "drop" | "dropdatabase") || raw("drop") || raw("dropDatabase") {
+        reasons.push("drop");
+    }
+    if (operation == "deletemany" || operation == "remove") && unfiltered {
+        reasons.push("deleteAll");
+    }
+    if operation == "updatemany" && unfiltered {
+        reasons.push("updateAll");
+    }
+    // A bulk write that deletes any document may delete all of them.
+    if (operation == "bulkwrite" || raw("bulkWrite")) && mentions_key(command, "deletes") {
+        reasons.push("deleteAll");
+    }
+    reasons
+}
+
+/// Whether `key` names a field anywhere in `value`.
+fn mentions_key(value: &Value, key: &str) -> bool {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .any(|(name, value)| name == key || mentions_key(value, key)),
+        Value::Array(items) => items.iter().any(|item| mentions_key(item, key)),
+        _ => false,
+    }
+}
+
+fn redis_risks(tokens: &[String]) -> Vec<&'static str> {
+    let Some(name) = tokens.first().map(|name| name.to_ascii_lowercase()) else {
+        return Vec::new();
+    };
+    let mut reasons = Vec::new();
+    match name.as_str() {
+        "flushdb" | "flushall" => reasons.push("flush"),
+        "shutdown" => reasons.push("shutdown"),
+        "del" | "unlink" if tokens.len() - 1 > MANY_KEYS => reasons.push("manyKeys"),
+        "config"
+            if tokens
+                .get(1)
+                .is_some_and(|sub| sub.eq_ignore_ascii_case("set")) =>
+        {
+            reasons.push("configSet")
+        }
+        _ if name.contains("drop") => reasons.push("drop"),
+        _ => {}
+    }
+    reasons
 }
 
 #[cfg(test)]
@@ -157,6 +255,58 @@ mod tests {
             );
         }
         assert_eq!(unasked(AiAccess::Full, Driver::Redis, "FLUSHALL"), None);
+    }
+
+    #[test]
+    fn full_access_asks_before_nosql_destruction() {
+        let shop =
+            |body: &str| format!(r#"{{"operation":"{body}","collection":"a","database":"shop"}}"#);
+        for script in [
+            shop("deleteMany"),
+            r#"{"operation":"deleteMany","collection":"a","database":"shop","filter":{}}"#.to_string(),
+            r#"{"operation":"updateMany","collection":"a","database":"shop","filter":{},"update":{"$set":{"a":1}}}"#.to_string(),
+            shop("drop"),
+            r#"{"operation":"bulkWrite","collection":"a","database":"shop","deletes":[{"q":{},"limit":0}]}"#.to_string(),
+            r#"{"dropDatabase":1,"$db":"shop"}"#.to_string(),
+        ] {
+            assert_eq!(
+                unasked(AiAccess::Full, Driver::MongoDb, &script),
+                None,
+                "{script}"
+            );
+        }
+        let filtered =
+            r#"{"operation":"deleteMany","collection":"a","database":"shop","filter":{"_id":"1"}}"#;
+        assert_eq!(
+            unasked(AiAccess::Full, Driver::MongoDb, filtered),
+            Some(true)
+        );
+        assert_eq!(
+            nosql_risks(Driver::MongoDb, &shop("insertOne")),
+            Vec::<&str>::new()
+        );
+
+        for script in [
+            "FLUSHDB",
+            "FLUSHALL",
+            "SHUTDOWN",
+            "SHUTDOWN NOSAVE",
+            "CONFIG SET maxmemory 1",
+            "config set dir /tmp",
+            "UNLINK a b c d e f g h i j k",
+            "DEL a b c d e f g h i j k",
+        ] {
+            assert_eq!(
+                unasked(AiAccess::Full, Driver::Redis, script),
+                None,
+                "{script}"
+            );
+        }
+        assert_eq!(unasked(AiAccess::Full, Driver::Redis, "DEL a"), Some(true));
+        assert_eq!(
+            unasked(AiAccess::Full, Driver::Redis, "SET a 1"),
+            Some(true)
+        );
     }
 
     #[test]

@@ -231,10 +231,18 @@ impl AppView {
         models
     }
 
+    /// Shows a storage warning, such as the keychain being unavailable, in the status line.
+    fn warn_storage_notice(&mut self) {
+        if let Some(text) = prefs::take_storage_notice() {
+            self.set_status(text);
+        }
+    }
+
     /// Makes `model` the chat's model and closes the model menu.
     pub fn set_chat_model(&mut self, model: String, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.config.model = model;
         prefs::set_llm(&self.backend.store, &self.chat.config);
+        self.warn_storage_notice();
         self.set_model_menu_open(false, window, cx);
     }
 
@@ -391,6 +399,7 @@ impl AppView {
     pub fn set_chat_effort(&mut self, effort: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.chat.config.effort = effort.to_string();
         prefs::set_llm(&self.backend.store, &self.chat.config);
+        self.warn_storage_notice();
         self.set_model_menu_open(false, window, cx);
     }
 

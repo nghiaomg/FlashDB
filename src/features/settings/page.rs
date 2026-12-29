@@ -269,6 +269,9 @@ impl AppView {
         }
         page.status = Status::Saved;
         prefs::set_llm(&self.backend.store, &config);
+        if let Some(text) = prefs::take_storage_notice() {
+            eprintln!("{text}");
+        }
         self.chat.config = config;
         self.chat.error = None;
         cx.notify();

@@ -717,6 +717,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("sidebar.explorer", "Explorer"),
     ("sidebar.monitor", "Monitor"),
     ("sidebar.debugger", "Debugger"),
+    ("sidebar.connectionActions", "Connection actions"),
     ("tabs.debuggerTitle", "PL/pgSQL debugger"),
     ("debugger.start", "Start"),
     ("debugger.running", "Running…"),
@@ -825,6 +826,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("explorer.functions", "Functions"),
     ("explorer.triggers", "Triggers"),
     ("explorer.expandTable", "Show columns and indexes"),
+    (
+        "explorer.noSchemas",
+        "This connection has no schemas to browse.",
+    ),
     ("query.filterResults", "Filter the rows"),
     ("settings.fontSize", "Text size"),
     (
@@ -1172,6 +1177,11 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Put {count} rows back as they were?",
     ),
     ("backup.restoring", "Restoring…"),
+    ("backup.stop", "Stop"),
+    (
+        "backup.restoreStopped",
+        "Restore stopped. If the database did not roll back, some rows may already be restored.",
+    ),
     (
         "backup.rowsRestored",
         "Restored {count} rows from the backup",

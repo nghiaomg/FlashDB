@@ -27,6 +27,9 @@ use gpui_kit::*;
 /// How many characters of a past query the list shows.
 const PREVIEW_CHARS: usize = 160;
 
+/// The error a run or restore reports when it was stopped with `query_cancel`.
+const CANCELED: &str = "Query canceled";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryTab {
     Queries,
@@ -666,10 +669,25 @@ fn backup_row(
             )
             .into_any_element()
     } else if busy {
-        div()
-            .text_xs()
-            .text_color(muted)
-            .child(i18n::t("backup.restoring"))
+        let stop_id = entry.id.clone();
+        h_flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(i18n::t("backup.restoring")),
+            )
+            .child(
+                Button::new(SharedString::from(format!("bk-stop-{tab_id}-{}", entry.id)))
+                    .ghost()
+                    .xsmall()
+                    .label(i18n::t("backup.stop"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.stop_restore(stop_id.clone(), cx);
+                    })),
+            )
             .into_any_element()
     } else {
         h_flex()
@@ -1055,12 +1073,27 @@ impl AppView {
                         "backup.rowsRestored",
                         &[("count", reply["rows"].to_string())],
                     ),
+                    _ if reply["error"].as_str() == Some(CANCELED) => {
+                        i18n::t("backup.restoreStopped")
+                    }
                     _ => reply["error"].as_str().unwrap_or_default().to_string(),
                 };
                 this.set_status(text);
                 this.reload_history(tab_id);
                 cx.notify();
             },
+        );
+    }
+
+    /// Stops a running restore of a backup. The reply then arrives as a
+    /// canceled restore; see `restore_backup`.
+    pub fn stop_restore(&mut self, id: String, cx: &mut Context<Self>) {
+        let key = format!("restore-{id}");
+        run_backend(
+            cx,
+            self.backend.clone(),
+            move |backend| async move { service::query_cancel(&backend, &key).await },
+            |_, _, _| {},
         );
     }
 

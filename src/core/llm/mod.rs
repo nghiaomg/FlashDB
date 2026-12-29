@@ -103,8 +103,17 @@ impl Config {
         }
     }
 
-    /// The chosen effort, when it is one the API knows.
+    /// Whether the model takes an effort level. Haiku does not, so the picker
+    /// offers none for it and no effort is sent with it.
+    pub fn supports_effort(&self) -> bool {
+        self.provider == Provider::Anthropic
+    }
+
+    /// The chosen effort, when it is one the API knows and the model takes it.
     pub fn effort(&self) -> Option<&'static str> {
+        if !self.supports_effort() {
+            return None;
+        }
         let effort = self.effort.trim();
         EFFORTS.into_iter().find(|level| *level == effort)
     }
@@ -678,6 +687,18 @@ mod tests {
         assert_eq!(config.effort(), None);
         let body = request(&config, "s", &[]).body;
         assert!(body.get("output_config").is_none(), "{body}");
+
+        // Haiku 5.5 takes effort too, so the chosen level is sent.
+        config.effort = "high".to_string();
+        config.model = "claude-haiku-5-5".to_string();
+        assert!(config.supports_effort());
+        let body = request(&config, "s", &[]).body;
+        assert_eq!(body["output_config"]["effort"], "high");
+
+        config.model = "claude-sonnet-5-6".to_string();
+        assert!(config.supports_effort());
+        let body = request(&config, "s", &[]).body;
+        assert_eq!(body["output_config"]["effort"], "high");
     }
 
     #[test]

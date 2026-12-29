@@ -705,6 +705,71 @@ mod tests {
         assert!(reader.push(b"[\"a\"]\n[\"UInt8\"]\n[1\n").is_err());
     }
 
+    #[test]
+    fn a_malformed_line_stops_the_export_after_the_rows_before_it() {
+        let body = "[\"id\"]\n[\"UInt32\"]\n[1]\n[2\n[3]\n";
+        let mut reader = AnswerReader::default();
+        let mut pieces = Vec::new();
+        let mut failure = None;
+        for chunk in body.as_bytes().chunks(4) {
+            match reader.push(chunk) {
+                Ok(()) => pieces.extend(reader.take_pieces()),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            failure.as_deref(),
+            Some("The answer could not be read"),
+            "the malformed line is reported"
+        );
+        assert_eq!(
+            pieces,
+            vec![
+                Piece::Columns(vec!["id".to_string()]),
+                row(json!({"id": 1})),
+            ],
+            "the rows before the bad line are kept, nothing after it"
+        );
+    }
+
+    #[test]
+    fn an_empty_export_answer_gives_no_rows() {
+        for size in [1, 2, 64] {
+            assert_eq!(
+                pieces_in_chunks("", size),
+                vec![Piece::Columns(Vec::new())],
+                "chunks of {size} bytes"
+            );
+        }
+        // A bare line break is an empty text answer too: no rows, no columns.
+        assert_eq!(pieces_in_chunks("\n", 1), vec![Piece::Columns(Vec::new())]);
+    }
+
+    #[test]
+    fn a_multi_byte_character_split_at_any_byte_is_read_whole() {
+        // The emoji is 4 bytes and the CJK characters 3 each: the split can fall inside any of them.
+        let body = "[\"名前\",\"😀\"]\n[\"String\",\"String\"]\n[\"日本語😀\",\"é😀日本\"]\n";
+        let expected = vec![
+            Piece::Columns(vec!["名前".to_string(), "😀".to_string()]),
+            row(json!({"名前": "日本語😀", "😀": "é😀日本"})),
+        ];
+        assert_eq!(pieces_in_chunks(body, body.len()), expected);
+        for split in 1..body.len() {
+            let (head, tail) = body.as_bytes().split_at(split);
+            let mut reader = AnswerReader::default();
+            let mut pieces = Vec::new();
+            reader.push(head).unwrap();
+            pieces.extend(reader.take_pieces());
+            reader.push(tail).unwrap();
+            pieces.extend(reader.take_pieces());
+            pieces.extend(reader.finish().unwrap());
+            assert_eq!(pieces, expected, "split after byte {split}");
+        }
+    }
+
     /// Needs a ClickHouse server on `FLASHDB_TEST_CH` (`host:port`), with the
     /// `default` account and no password.
     #[tokio::test]

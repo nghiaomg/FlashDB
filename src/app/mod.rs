@@ -552,8 +552,11 @@ impl AppView {
             .to_string()
     }
 
-    pub fn save_profiles(&self) {
+    pub fn save_profiles(&mut self) {
         prefs::set_connections(&self.backend.store, &self.profiles);
+        if let Some(text) = prefs::take_storage_notice() {
+            self.set_status(text);
+        }
     }
 
     /// Asks for a connections file of another tool or of this app, and adds

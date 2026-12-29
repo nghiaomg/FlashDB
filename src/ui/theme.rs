@@ -135,3 +135,44 @@ pub fn preview(id: &str, selected: bool) -> Div {
                 ),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::core::model::theme::THEMES;
+
+    /// WCAG relative luminance of a `#rrggbb` colour.
+    fn luminance(hex: &str) -> f64 {
+        let channel = |start: usize| {
+            let value = u8::from_str_radix(&hex[start..start + 2], 16).unwrap_or(0) as f64 / 255.0;
+            if value <= 0.03928 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    }
+
+    fn contrast(a: &str, b: &str) -> f64 {
+        let (light, dark) = {
+            let (x, y) = (luminance(a), luminance(b));
+            if x > y { (x, y) } else { (y, x) }
+        };
+        (light + 0.05) / (dark + 0.05)
+    }
+
+    /// Body text stays readable on every surface it sits on, in every theme.
+    #[test]
+    fn body_text_has_enough_contrast_in_every_theme() {
+        for palette in THEMES.iter() {
+            for surface in [palette.background, palette.sidebar, palette.selected] {
+                let ratio = contrast(palette.foreground, surface);
+                assert!(
+                    ratio >= 4.5,
+                    "{}: foreground on {surface} is {ratio:.2}:1",
+                    palette.id
+                );
+            }
+        }
+    }
+}

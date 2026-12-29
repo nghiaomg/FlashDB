@@ -1,6 +1,7 @@
 //! What the classic view shows while no tab is open: the tools, tables and
 //! recent queries of the active connection, or the saved connections.
 
+use crate::app::palette_rank::search;
 use crate::app::{AppView, parse_hex_color};
 use crate::core::model::driver::Driver;
 use crate::core::sql::dialect::driver_label;
@@ -10,7 +11,10 @@ use crate::ui;
 use crate::ui::logo::driver_logo;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
+use gpui_kit::component::{
+    ActiveTheme as _, IndexPath, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::*;
 
 /// How many tables and queries the page lists.
@@ -205,18 +209,62 @@ impl AppView {
                     }))
             },
         ));
-        // Only the first tables are listed here; the palette searches them all.
+        // Only the first tables are listed here; the dialog lists them all.
         if total > LISTED {
+            let connection_id = connection_id.to_string();
             panel.child(
                 Button::new("home-show-all-tables")
                     .ghost()
                     .small()
                     .label(i18n::tv("classic.showAll", &[("count", total.to_string())]))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_all_tables(connection_id.clone(), window, cx)
+                    })),
             )
         } else {
             panel
         }
+    }
+
+    /// Every table of the connection in a dialog that filters as one types.
+    fn open_all_tables(
+        &mut self,
+        connection_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tables: Vec<(String, String)> = self
+            .schemas
+            .get(&connection_id)
+            .map(|cache| cache.borrow().locations.clone())
+            .unwrap_or_default();
+        let entries: Vec<(String, String)> = tables
+            .iter()
+            .map(|(schema, table)| (table.clone(), schema.clone()))
+            .collect();
+        let delegate = TableListDelegate {
+            app: cx.weak_entity(),
+            matches: search(&entries, "", usize::MAX),
+            selected: Some(IndexPath::default()),
+            tables,
+            entries,
+        };
+        let list = cx.new(|cx| ListState::new(delegate, window, cx).searchable(true));
+        let focused = list.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog
+                .title(i18n::t("classic.tables"))
+                .width(px(560.))
+                .child(
+                    div()
+                        .h(px(360.))
+                        .child(List::new(&list).search_placeholder(i18n::t("classic.search"))),
+                )
+        });
+        // After the dialog takes focus itself.
+        window.defer(cx, move |window, cx| {
+            focused.update(cx, |list, cx| list.focus(window, cx));
+        });
     }
 
     fn render_recent_queries(&self, connection_id: &str, cx: &mut Context<Self>) -> Div {
@@ -398,4 +446,90 @@ fn empty_line(text: String, cx: &App) -> Div {
         .py_1()
         .text_color(cx.theme().muted_foreground)
         .child(text)
+}
+
+/// The tables of a connection in the dialog that lists them all.
+struct TableListDelegate {
+    app: WeakEntity<AppView>,
+    /// `(schema, table)` of each table.
+    tables: Vec<(String, String)>,
+    /// `(table, schema)` of each table, the label and detail the search reads.
+    entries: Vec<(String, String)>,
+    matches: Vec<usize>,
+    selected: Option<IndexPath>,
+}
+
+impl ListDelegate for TableListDelegate {
+    type Item = ListItem;
+
+    fn items_count(&self, _: usize, _: &App) -> usize {
+        self.matches.len()
+    }
+
+    fn perform_search(
+        &mut self,
+        query: &str,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Task<()> {
+        self.matches = search(&self.entries, query, usize::MAX);
+        self.selected = (!self.matches.is_empty()).then(IndexPath::default);
+        cx.notify();
+        Task::ready(())
+    }
+
+    fn render_item(
+        &mut self,
+        ix: IndexPath,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<ListItem> {
+        let (table, schema) = self.entries.get(*self.matches.get(ix.row)?)?.clone();
+        Some(
+            ListItem::new(ix.row)
+                .selected(self.selected == Some(ix))
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .justify_between()
+                        .child(table)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(schema),
+                        ),
+                ),
+        )
+    }
+
+    fn set_selected_index(
+        &mut self,
+        ix: Option<IndexPath>,
+        _: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) {
+        self.selected = ix;
+        cx.notify();
+    }
+
+    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<ListState<Self>>) {
+        let Some(&index) = self.selected.and_then(|ix| self.matches.get(ix.row)) else {
+            return;
+        };
+        let Some((schema, table)) = self.tables.get(index).cloned() else {
+            return;
+        };
+        let app = self.app.clone();
+        // Close first, so the table's tab is not opened under the dialog.
+        window.defer(cx, move |window, cx| {
+            window.close_dialog(cx);
+            let _ = app.update(cx, |app, cx| app.open_table(schema, table, window, cx));
+        });
+    }
+
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<ListState<Self>>) {
+        window.defer(cx, |window, cx| window.close_dialog(cx));
+    }
 }
