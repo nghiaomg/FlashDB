@@ -199,11 +199,20 @@ impl AppView {
             |(index, (schema, table))| {
                 line(("home-table", index))
                     .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{schema} /")),
+                        // The button centres its content; this row starts left.
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .justify_start()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(format!("{schema} /")),
+                            )
+                            .child(div().min_w_0().text_ellipsis().child(table.clone())),
                     )
-                    .child(div().min_w_0().text_ellipsis().child(table.clone()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_table(schema.clone(), table.clone(), window, cx)
                     }))
@@ -291,14 +300,16 @@ impl AppView {
             line(("home-query", index))
                 .tooltip(sql.clone())
                 .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .font_family(ui::MONO)
-                        .text_xs()
-                        .child(summary),
+                    h_flex().w_full().min_w_0().justify_start().child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_family(ui::MONO)
+                            .text_xs()
+                            .child(summary),
+                    ),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.new_query_tab_on(id.clone(), Some(sql.clone()), window, cx)
@@ -319,26 +330,36 @@ impl AppView {
                 tile(("home-connection", index))
                     .w_full()
                     .child(
-                        div()
-                            .size(px(10.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(accent),
-                    )
-                    .child(driver_logo(profile.config.driver, px(28.), cx))
-                    .child(
-                        v_flex()
+                        // The button centres its content, so the row is
+                        // full width and starts at the left edge.
+                        h_flex()
+                            .w_full()
                             .min_w_0()
-                            .child(div().child(profile.config.name.clone()))
+                            .items_center()
+                            .justify_start()
+                            .gap_3()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{} · {}",
-                                        driver_label(profile.config.driver),
-                                        profile.env_name()
-                                    )),
+                                    .size(px(10.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .bg(accent),
+                            )
+                            .child(driver_logo(profile.config.driver, px(28.), cx))
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(div().child(profile.config.name.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(format!(
+                                                "{} · {}",
+                                                driver_label(profile.config.driver),
+                                                profile.env_name()
+                                            )),
+                                    ),
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.connect(id.clone(), cx)))
@@ -347,11 +368,18 @@ impl AppView {
                 let add = tile("home-add-connection")
                     .w_full()
                     .border_dashed()
-                    .child(badge(IconName::Plus, cx))
                     .child(
-                        div()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(i18n::t("chat.addConnection")),
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_start()
+                            .gap_3()
+                            .child(badge(IconName::Plus, cx))
+                            .child(
+                                div()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(i18n::t("chat.addConnection")),
+                            ),
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_connection_dialog(None, window, cx)
