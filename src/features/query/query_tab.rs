@@ -901,7 +901,8 @@ impl AppView {
             return false;
         };
         let (connection, statement) = (query.connection_id.clone(), result.statement.clone());
-        self.export_all(connection, statement, "query-result", format, cx);
+        let rows = service::ExportRows::query(statement);
+        self.export_all(connection, rows, "query-result", format, cx);
         true
     }
 

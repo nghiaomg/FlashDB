@@ -39,8 +39,6 @@ use crate::features::transfer::backup as transfer;
 use serde_json::{Value, json};
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
 use std::time::{Duration, Instant};
 
 /// Longest one endpoint may run before its timing is recorded as a timeout.
@@ -371,10 +369,10 @@ fn endpoint_timings() {
                 b,
                 "exp-csv",
                 "perf",
-                "SELECT * FROM perf_orders",
+                &ExportRows::query("SELECT * FROM perf_orders"),
                 csv.clone(),
                 FileFormat::Csv,
-                Arc::new(AtomicU64::new(0)),
+                &ExportProgress::default(),
             ),
         )
         .await;
@@ -386,10 +384,10 @@ fn endpoint_timings() {
                 b,
                 "exp-json",
                 "perf",
-                "SELECT * FROM perf_orders WHERE id <= 1000000",
+                &ExportRows::query("SELECT * FROM perf_orders WHERE id <= 1000000"),
                 dir.join("million.json"),
                 FileFormat::Json,
-                Arc::new(AtomicU64::new(0)),
+                &ExportProgress::default(),
             ),
         )
         .await;
@@ -400,10 +398,10 @@ fn endpoint_timings() {
                 b,
                 "exp-xlsx",
                 "perf",
-                "SELECT * FROM perf_orders WHERE id <= 1000000",
+                &ExportRows::query("SELECT * FROM perf_orders WHERE id <= 1000000"),
                 dir.join("million.xlsx"),
                 FileFormat::Xlsx,
-                Arc::new(AtomicU64::new(0)),
+                &ExportProgress::default(),
             ),
         )
         .await;

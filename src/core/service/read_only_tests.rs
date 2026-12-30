@@ -6,8 +6,7 @@ use crate::core::export::FileFormat;
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::profile::{Environment, Profile};
 use mysql_async::prelude::Queryable as _;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// A production profile connects read-only, and the database agrees.
@@ -313,7 +312,17 @@ async fn keyed_paging(backend: &Backend, config: ConnectionConfig) {
     ));
     let export = async |sql: &str| {
         let format = FileFormat::Csv;
-        query_export(backend, "e", &id, sql, path.clone(), format, Arc::default()).await
+        let rows = ExportRows::query(sql);
+        query_export(
+            backend,
+            "e",
+            &id,
+            &rows,
+            path.clone(),
+            format,
+            &ExportProgress::default(),
+        )
+        .await
     };
     let reply = export(&statement).await;
     assert_eq!(reply["rows"], 1500, "{reply}");
@@ -357,18 +366,19 @@ async fn a_canceled_export_leaves_no_file() {
     prefs::set_connections(&backend.store, &[profile]);
     assert_eq!(connection_connect(&backend, "stop").await["ok"], true);
     let (path, part) = (directory.join("big.csv"), directory.join("big.csv.part"));
-    let written = Arc::new(AtomicU64::new(0));
+    let progress = ExportProgress::default();
+    let rows = ExportRows::query("SELECT * FROM generate_series(1, 5000000) t(n)");
     let export = query_export(
         &backend,
         "e",
         "stop",
-        "SELECT * FROM generate_series(1, 5000000) t(n)",
+        &rows,
         path.clone(),
         FileFormat::Csv,
-        written.clone(),
+        &progress,
     );
     let cancel = async {
-        while written.load(Ordering::Relaxed) == 0 {
+        while progress.written.load(Ordering::Relaxed) == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(query_cancel(&backend, "e").await);
@@ -382,7 +392,55 @@ async fn a_canceled_export_leaves_no_file() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(!part.exists() && !path.exists());
-    assert!(written.load(Ordering::Relaxed) < 5_000_000);
+    assert!(progress.written.load(Ordering::Relaxed) < 5_000_000);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
+/// A whole-table export counts its rows before the first is written, so the
+/// progress bar has their total from the start.
+#[tokio::test]
+async fn a_table_export_counts_its_rows_first() {
+    let directory = std::env::temp_dir().join(format!("flashdb-count-{}", std::process::id()));
+    let backend = Backend::new(Store::open(directory.join("flashdb.json")).unwrap());
+    let profile = Profile {
+        config: ConnectionConfig {
+            id: "count".into(),
+            driver: Driver::DuckDb,
+            database: ":memory:".into(),
+            ..ConnectionConfig::default()
+        },
+        ..Profile::default()
+    };
+    prefs::set_connections(&backend.store, &[profile]);
+    assert_eq!(connection_connect(&backend, "count").await["ok"], true);
+    let created = query_run(
+        &backend,
+        "count",
+        "CREATE TABLE counted AS SELECT range AS n FROM range(1500)",
+    )
+    .await;
+    assert_eq!(created["ok"], true, "{created}");
+    let table = PreviewRequest {
+        schema: "main".into(),
+        table: "counted".into(),
+        ..PreviewRequest::default()
+    };
+    let rows = ExportRows::table("SELECT * FROM counted", table);
+    let progress = ExportProgress::default();
+    let path = directory.join("counted.csv");
+    let reply = query_export(
+        &backend,
+        "e",
+        "count",
+        &rows,
+        path.clone(),
+        FileFormat::Csv,
+        &progress,
+    )
+    .await;
+    assert_eq!(reply["rows"], 1500, "{reply}");
+    assert_eq!(progress.total.load(Ordering::Relaxed), 1500);
+    assert_eq!(progress.written.load(Ordering::Relaxed), 1500);
     let _ = std::fs::remove_dir_all(directory);
 }
 
@@ -501,10 +559,10 @@ async fn a_writer_runs_once(backend: &Backend, setup: &[&str], rows: &str) {
         backend,
         "once",
         "once",
-        &sql,
+        &ExportRows::query(sql.as_str()),
         file.clone(),
         FileFormat::Csv,
-        Default::default(),
+        &ExportProgress::default(),
     )
     .await;
     assert_eq!(exported["error"], RUNS_ONCE, "{exported}");

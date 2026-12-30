@@ -1258,6 +1258,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "export.running",
         "Exporting to {file}: {count} rows written",
     ),
+    (
+        "export.running_of",
+        "Exporting to {file}: {count} of {total} rows written ({percent}%)",
+    ),
     ("export.done", "Exported {count} rows to {path}"),
     ("plan.bottleneck", "BOTTLENECK"),
     ("plan.onRelation", "on {relation}"),

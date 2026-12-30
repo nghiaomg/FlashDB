@@ -5,6 +5,7 @@ use crate::core::export::{FileFormat, rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::core::model::conversation::{Item, Query};
 use crate::core::model::driver::Driver;
 use crate::core::security::read_only::is_read_only;
+use crate::core::service::ExportRows;
 use crate::core::sql::split::split_sql_statements;
 use crate::features::chat::commands::only_reads;
 use crate::features::query::chart_view::{ChartChoice, ChatCard};
@@ -72,7 +73,8 @@ impl AppView {
         let partial = (query.rows.len() as u64) < query.row_count;
         if partial && can_run_again(driver, &query.sql) {
             let sql = query.sql.clone();
-            return self.export_all(connection_id, sql, FILE_NAME, format, cx);
+            let rows = ExportRows::query(sql);
+            return self.export_all(connection_id, rows, FILE_NAME, format, cx);
         }
         let (rows, columns) = (&query.rows, &query.columns);
         let content = match format {

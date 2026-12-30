@@ -3,28 +3,33 @@
 
 use crate::app::{AppView, run_backend};
 use crate::core::export::FileFormat;
-use crate::core::service;
+use crate::core::service::{self, ExportProgress, ExportRows};
 use crate::i18n;
 use crate::ui;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use serde_json::Value;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// The key `query_cancel` stops an export by.
 const RUN_KEY: &str = "export";
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+/// How much of the bar the sweep covers while the total is not known.
+const SWEEP_WIDTH: f32 = 0.3;
+const SWEEP_EVERY: Duration = Duration::from_millis(1400);
 
 pub struct ExportJob {
     id: u64,
     pub file: SharedString,
     /// Rows written so far.
     pub rows: u64,
+    /// Rows the export writes, once they are counted. The rows of a query are
+    /// not counted before they are written, so for those this stays `None`.
+    pub total: Option<u64>,
     /// What came of it, once it has ended.
     pub outcome: Option<Result<SharedString, SharedString>>,
 }
@@ -32,6 +37,37 @@ pub struct ExportJob {
 impl ExportJob {
     pub fn running(&self) -> bool {
         self.outcome.is_none()
+    }
+
+    /// The rows written as a share of the total, at most 1.
+    fn share(&self) -> Option<f32> {
+        self.total
+            .map(|total| (self.rows as f32 / total.max(1) as f32).min(1.0))
+    }
+
+    /// The rows written as a percentage of the total, at most 100.
+    fn percent(&self) -> Option<u64> {
+        self.total
+            .map(|total| (self.rows.saturating_mul(100) / total.max(1)).min(100))
+    }
+
+    /// What the banner says while the export runs.
+    fn running_text(&self) -> SharedString {
+        let file = self.file.to_string();
+        let count = self.rows.to_string();
+        match (self.total, self.percent()) {
+            (Some(total), Some(percent)) => i18n::tv(
+                "export.running_of",
+                &[
+                    ("file", file),
+                    ("count", count),
+                    ("total", total.to_string()),
+                    ("percent", percent.to_string()),
+                ],
+            )
+            .into(),
+            _ => i18n::tv("export.running", &[("file", file), ("count", count)]).into(),
+        }
     }
 }
 
@@ -45,12 +81,12 @@ impl AppView {
         busy
     }
 
-    /// Asks where to save, then writes every row `statement` reads. `name` is
-    /// the file name suggested, without its extension.
+    /// Asks where to save, then writes every row `rows` reads. `name` is the
+    /// file name suggested, without its extension.
     pub fn export_all(
         &mut self,
         connection_id: String,
-        statement: String,
+        rows: ExportRows,
         name: &str,
         format: FileFormat,
         cx: &mut Context<Self>,
@@ -66,7 +102,7 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = picked.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.start_export(connection_id, statement, path, format, cx)
+                    this.start_export(connection_id, rows, path, format, cx)
                 });
             }
         })
@@ -76,7 +112,7 @@ impl AppView {
     pub(crate) fn start_export(
         &mut self,
         connection_id: String,
-        statement: String,
+        rows: ExportRows,
         path: PathBuf,
         format: FileFormat,
         cx: &mut Context<Self>,
@@ -95,12 +131,13 @@ impl AppView {
             id,
             file: file.into(),
             rows: 0,
+            total: None,
             outcome: None,
         });
         cx.notify();
 
-        let written = Arc::new(AtomicU64::new(0));
-        let seen = written.clone();
+        let progress = ExportProgress::default();
+        let seen = progress.clone();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(PROGRESS_EVERY).await;
@@ -111,7 +148,11 @@ impl AppView {
                         .filter(|job| job.id == id && job.running());
                     let running = job.is_some();
                     if let Some(job) = job {
-                        job.rows = seen.load(Ordering::Relaxed);
+                        job.rows = seen.written.load(Ordering::Relaxed);
+                        job.total = match seen.total.load(Ordering::Relaxed) {
+                            0 => None,
+                            total => Some(total),
+                        };
                         cx.notify();
                     }
                     running
@@ -132,10 +173,10 @@ impl AppView {
                     &backend,
                     RUN_KEY,
                     &connection_id,
-                    &statement,
+                    &rows,
                     target,
                     format,
-                    written,
+                    &progress,
                 )
                 .await
             },
@@ -178,17 +219,7 @@ impl AppView {
     pub fn render_export_banner(&self, cx: &mut Context<Self>) -> Option<Div> {
         let job = self.export.as_ref()?;
         let (text, failed) = match &job.outcome {
-            None => (
-                i18n::tv(
-                    "export.running",
-                    &[
-                        ("file", job.file.to_string()),
-                        ("count", job.rows.to_string()),
-                    ],
-                )
-                .into(),
-                false,
-            ),
+            None => (job.running_text(), false),
             Some(Ok(text)) => (text.clone(), false),
             Some(Err(text)) => (text.clone(), true),
         };
@@ -207,32 +238,98 @@ impl AppView {
                     cx.notify();
                 })),
         };
+        let bar = job
+            .running()
+            .then(|| progress_bar(job.share(), cx.theme().muted, cx.theme().primary));
         Some(
-            h_flex()
+            v_flex()
                 .flex_shrink_0()
-                .px_3()
-                .py_1()
-                .gap_3()
-                .items_center()
                 .border_b_1()
                 .border_color(cx.theme().border)
                 .child(
-                    div()
-                        .text_color(cx.theme().primary)
-                        .child(ui::icon(IconName::Download)),
+                    h_flex()
+                        .px_3()
+                        .py_1()
+                        .gap_3()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_color(cx.theme().primary)
+                                .child(ui::icon(IconName::Download)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(match failed {
+                                    true => cx.theme().danger,
+                                    false => cx.theme().muted_foreground,
+                                })
+                                .child(text),
+                        )
+                        .child(button),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_xs()
-                        .text_color(match failed {
-                            true => cx.theme().danger,
-                            false => cx.theme().muted_foreground,
-                        })
-                        .child(text),
-                )
-                .child(button),
+                .children(bar),
         )
+    }
+}
+
+/// The 2 px line under a running export: the share of its rows written or,
+/// while the total is not known, a sweep back and forth.
+fn progress_bar(share: Option<f32>, track: Hsla, fill: Hsla) -> AnyElement {
+    let bar = div().relative().h(px(2.)).w_full().bg(track);
+    let shown = div().absolute().top_0().left_0().h_full().bg(fill);
+    match share {
+        Some(share) => bar.child(shown.w(relative(share))).into_any_element(),
+        None => bar
+            .child(
+                shown.w(relative(SWEEP_WIDTH)).with_animation(
+                    "export-sweep",
+                    Animation::new(SWEEP_EVERY)
+                        .repeat()
+                        .with_easing(bounce(ease_in_out)),
+                    |this, delta| this.left(relative(delta * (1.0 - SWEEP_WIDTH))),
+                ),
+            )
+            .into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: GPUI has a `test` macro of its own.
+    use super::ExportJob;
+    use gpui_kit::SharedString;
+
+    fn job(rows: u64, total: Option<u64>) -> ExportJob {
+        ExportJob {
+            id: 1,
+            file: SharedString::from("out.csv"),
+            rows,
+            total,
+            outcome: None,
+        }
+    }
+
+    #[test]
+    fn a_total_that_is_not_known_shows_no_share() {
+        let unknown = job(40, None);
+        assert_eq!(unknown.share(), None);
+        assert_eq!(unknown.percent(), None);
+    }
+
+    #[test]
+    fn the_share_follows_the_rows_written() {
+        let quarter = job(1, Some(4));
+        assert_eq!(quarter.share(), Some(0.25));
+        assert_eq!(quarter.percent(), Some(25));
+    }
+
+    #[test]
+    fn the_share_stops_at_the_whole_when_the_table_grew() {
+        let grown = job(5, Some(4));
+        assert_eq!(grown.share(), Some(1.0));
+        assert_eq!(grown.percent(), Some(100));
     }
 }

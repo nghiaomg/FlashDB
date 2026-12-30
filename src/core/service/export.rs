@@ -2,7 +2,7 @@
 
 use super::cancel::with_cancellation;
 use super::query::open_read_only;
-use super::{Backend, active_connection, effective_config, fail};
+use super::{Backend, PreviewRequest, active_connection, effective_config, fail};
 use crate::core::engine::drivers::Conn;
 use crate::core::export::{FileFormat, RowWriter};
 use crate::core::model::driver::Driver;
@@ -54,18 +54,52 @@ pub async fn dump_session(backend: &Backend, connection_id: &str) -> Result<Arc<
     read_session(backend, connection_id, shared).await
 }
 
-/// Runs the read `statement` again and writes all its rows to `path`.
-/// `written` counts the rows as they go, and [`super::query_cancel`] with `key`
-/// stops it, leaving no file.
-#[allow(clippy::too_many_arguments)]
+/// The rows an export writes: the statement that reads them, and for a whole
+/// table the request it was built from, which lets its rows be counted first.
+#[derive(Debug, Clone)]
+pub struct ExportRows {
+    pub statement: String,
+    pub table: Option<PreviewRequest>,
+}
+
+impl ExportRows {
+    /// The rows one read statement yields. Their total is not known up front.
+    pub fn query(statement: impl Into<String>) -> Self {
+        Self {
+            statement: statement.into(),
+            table: None,
+        }
+    }
+
+    /// Every row of a table as its request selects them: `statement` reads
+    /// them and the request counts them.
+    pub fn table(statement: impl Into<String>, table: PreviewRequest) -> Self {
+        Self {
+            statement: statement.into(),
+            table: Some(table),
+        }
+    }
+}
+
+/// What a running export reports. `written` counts the rows as they go, and
+/// `total` holds the rows to write once they are counted, 0 until then.
+#[derive(Debug, Clone, Default)]
+pub struct ExportProgress {
+    pub written: Arc<AtomicU64>,
+    pub total: Arc<AtomicU64>,
+}
+
+/// Runs the read of `rows` again and writes all its rows to `path`.
+/// `progress` follows it, and [`super::query_cancel`] with `key` stops it,
+/// leaving no file.
 pub async fn query_export(
     backend: &Backend,
     key: &str,
     connection_id: &str,
-    statement: &str,
+    rows: &ExportRows,
     path: PathBuf,
     format: FileFormat,
-    written: Arc<AtomicU64>,
+    progress: &ExportProgress,
 ) -> Value {
     let shared = match active_connection(backend, connection_id).await {
         Ok(conn) => conn,
@@ -76,13 +110,30 @@ pub async fn query_export(
             Ok(conn) => conn,
             Err(error) => return fail(error),
         };
-        let writer = match RowWriter::create(&path, format, written) {
+        if let Some(request) = &rows.table {
+            // Counted before the first row, so the bar can show how far along
+            // the write is. A count that fails leaves the bar with no total.
+            if let Ok(total) = conn
+                .count(
+                    &request.schema,
+                    &request.table,
+                    request.where_clause.as_deref(),
+                    request.join_clause.as_deref(),
+                )
+                .await
+            {
+                progress
+                    .total
+                    .store(u64::try_from(total).unwrap_or(0), Ordering::Relaxed);
+            }
+        }
+        let writer = match RowWriter::create(&path, format, progress.written.clone()) {
             Ok(writer) => writer,
             Err(error) => return fail(error),
         };
         let _stop = StopOnDrop(writer.stopper());
-        match conn.export_rows(statement, writer).await {
-            Ok(rows) => json!({ "ok": true, "rows": rows }),
+        match conn.export_rows(&rows.statement, writer).await {
+            Ok(count) => json!({ "ok": true, "rows": count }),
             Err(error) => fail(error),
         }
     };

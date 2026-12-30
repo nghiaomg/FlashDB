@@ -1258,6 +1258,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("export.busy", "Đang có một lần xuất file khác."),
     ("export.running", "Đang xuất ra {file}: đã ghi {count} dòng"),
+    (
+        "export.running_of",
+        "Đang xuất ra {file}: đã ghi {count} / {total} dòng ({percent}%)",
+    ),
     ("export.done", "Đã xuất {count} dòng ra {path}"),
     ("plan.bottleneck", "ĐIỂM NGHẼN"),
     ("plan.onRelation", "trên {relation}"),

@@ -9,7 +9,7 @@ use crate::core::format::display_text;
 use crate::core::model::driver::Driver;
 use crate::core::model::query::Field;
 use crate::core::model::workspace::{DeleteHistoryEntry, now_millis};
-use crate::core::service::{self, PreviewRequest};
+use crate::core::service::{self, ExportRows, PreviewRequest};
 use crate::core::snapshot;
 use crate::core::sql::pg_objects::{Kind, dependency_report};
 use crate::core::sql::quote::{
@@ -1177,13 +1177,16 @@ impl AppView {
         };
         let (connection, table) = (view.connection_id.clone(), view.table.clone());
         let target = connection.clone();
+        // The export counts the rows the request selects, for its progress bar.
+        let counted = request.clone();
         run_backend(
             cx,
             self.backend.clone(),
             move |backend| async move { service::schema_export_sql(&backend, &target, &request).await },
             move |this, reply, cx| match reply["sql"].as_str() {
                 Some(sql) => {
-                    this.export_all(connection, sql.to_string(), &table, format, cx);
+                    let rows = ExportRows::table(sql, counted);
+                    this.export_all(connection, rows, &table, format, cx);
                 }
                 None => {
                     this.set_status(Self::reply_error(&reply));
