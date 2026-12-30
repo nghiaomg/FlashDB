@@ -58,6 +58,29 @@ impl Conn {
         self.send(sql).await
     }
 
+    /// Runs statements that write and return nothing, in order. PostgreSQL
+    /// takes them in one request rather than one request each.
+    pub async fn run_batch(&self, statements: &[String]) -> Result<(), String> {
+        match &self.inner {
+            ConnKind::Postgres(client) if !self.read_only => {
+                let mut turn = Turn::take(&self.turn).await;
+                turn.start(&self.canceller, &self.tunnel);
+                let result = client
+                    .batch_execute(&statements.join(";\n"))
+                    .await
+                    .map_err(driver_error);
+                turn.done();
+                result
+            }
+            _ => {
+                for statement in statements {
+                    self.run_control(statement).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
     pub async fn run_query(&self, sql: &str) -> Result<QueryOutput, String> {
         self.guard(sql)?;
         self.expect_transaction(sql);

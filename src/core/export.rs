@@ -2,10 +2,11 @@
 //! Native save dialogs and file writes live in the UI layer.
 
 use crate::core::backup::seal::Sealer;
-use crate::core::format::{neutral_row, neutral_value};
+use crate::core::format::{interval_to_iso, is_interval, neutral_row, neutral_value};
 use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,9 @@ pub fn unguard_formula(text: &str) -> &str {
         _ => text,
     }
 }
+
+/// A missing value, for a row shorter than its columns.
+static NULL: Value = Value::Null;
 
 fn csv_escape(value: &Value) -> String {
     let text = match value {
@@ -65,6 +69,14 @@ fn csv_row(row: &Map<String, Value>, columns: &[String]) -> String {
         .map(|column| csv_escape(&neutral_value(row.get(column).unwrap_or(&Value::Null))))
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// The values of `row` in the order of `columns`; a column the row lacks is null.
+fn cells_of(row: &Map<String, Value>, columns: &[String]) -> Vec<Value> {
+    columns
+        .iter()
+        .map(|name| row.get(name).cloned().unwrap_or(Value::Null))
+        .collect()
 }
 
 /// CSV text for a result set. When there are no rows, the header comes from
@@ -123,16 +135,11 @@ fn xlsx_header(sheet: &mut Worksheet, columns: &[String]) -> Result<(), String> 
 }
 
 /// Numbers stay numbers, except integers too large for Excel to hold exactly;
-/// those are written as text.
-fn xlsx_row(
-    sheet: &mut Worksheet,
-    line: u32,
-    columns: &[String],
-    row: &Map<String, Value>,
-) -> Result<(), String> {
-    for (col, name) in columns.iter().enumerate() {
+/// those are written as text. `cells` are the values of one line, by column.
+fn xlsx_cells(sheet: &mut Worksheet, line: u32, cells: &[Value]) -> Result<(), String> {
+    for (col, value) in cells.iter().enumerate() {
         let col = col as u16;
-        match neutral_value(row.get(name).unwrap_or(&Value::Null)) {
+        match neutral_value(value) {
             Value::Null => continue,
             Value::Bool(flag) => sheet.write_boolean(line, col, flag),
             Value::Number(number) => {
@@ -159,7 +166,7 @@ pub fn rows_to_xlsx(rows: &[Map<String, Value>], fields: &[String]) -> Result<Ve
     let sheet = workbook.add_worksheet();
     xlsx_header(sheet, fields)?;
     for (index, row) in rows.iter().enumerate() {
-        xlsx_row(sheet, index as u32 + 1, fields, row)?;
+        xlsx_cells(sheet, index as u32 + 1, &cells_of(row, fields))?;
     }
     workbook.save_to_buffer().map_err(xlsx_failed)
 }
@@ -181,6 +188,9 @@ impl FileFormat {
     }
 }
 
+/// Receives the values of each row, in the order of the columns.
+pub type RowSink = Box<dyn FnMut(&[Value]) -> Result<(), String> + Send>;
+
 /// Writes rows to a file as they arrive, in the same form as the functions
 /// above. The file gets its name only once it is whole.
 pub struct RowWriter {
@@ -189,11 +199,19 @@ pub struct RowWriter {
     /// Where the rows go until then.
     part: PathBuf,
     columns: Vec<String>,
+    /// The keys of a JSON object: each name once, as JSON text, with the
+    /// position of its last column. A name that repeats keeps its last value,
+    /// as a map does.
+    keys: Vec<(String, usize)>,
+    /// One row's text, reused from row to row.
+    line: Vec<u8>,
     text: Option<BufWriter<File>>,
     book: Option<Workbook>,
     /// Set for a backup: rows go here as JSON lines, sealed and compressed.
     /// `format` is not used then.
     sealed: Option<Sealer<BufWriter<File>>>,
+    /// Set for a writer that takes rows in memory or elsewhere: no file.
+    sink: Option<RowSink>,
     rows: u64,
     /// The row count, for whoever shows the progress.
     written: Arc<AtomicU64>,
@@ -205,6 +223,142 @@ fn part_of(path: &Path) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".part");
     path.with_file_name(name)
+}
+
+/// The keys of a JSON object built from `columns`, as a map makes them: each
+/// name once, where it first appears, with the value of its last column.
+fn object_keys(columns: &[String]) -> Vec<(String, usize)> {
+    let mut keys: Vec<(String, usize)> = Vec::new();
+    let mut slot: HashMap<&str, usize> = HashMap::new();
+    for (index, name) in columns.iter().enumerate() {
+        match slot.get(name.as_str()) {
+            Some(&at) => keys[at].1 = index,
+            None => {
+                slot.insert(name.as_str(), keys.len());
+                keys.push((Value::String(name.clone()).to_string(), index));
+            }
+        }
+    }
+    keys
+}
+
+/// One CSV cell, the text [`csv_escape`] gives for the value `neutral_value`
+/// gives, written without copying the value.
+fn push_csv_cell(out: &mut Vec<u8>, value: &Value) {
+    match value {
+        Value::Null => {}
+        Value::Bool(flag) => {
+            let text = if *flag { "true" } else { "false" };
+            out.extend_from_slice(text.as_bytes());
+        }
+        // A number starts with a digit or a sign and parses, so it is no formula.
+        Value::Number(number) => {
+            let _ = write!(out, "{number}");
+        }
+        Value::String(text) => push_csv_text(out, text),
+        Value::Object(_) if !is_interval(value) => push_csv_text(out, &value.to_string()),
+        other => match neutral_value(other) {
+            Value::String(text) => push_csv_text(out, &text),
+            Value::Null => {}
+            neutral => push_csv_text(out, &neutral.to_string()),
+        },
+    }
+}
+
+/// Text as a CSV cell: guarded against formulas, quoted when it must be.
+fn push_csv_text(out: &mut Vec<u8>, text: &str) {
+    let text = guard_formula(text);
+    if text.contains(['"', ',', '\r', '\n']) {
+        out.push(b'"');
+        out.extend_from_slice(text.replace('"', "\"\"").as_bytes());
+        out.push(b'"');
+    } else {
+        out.extend_from_slice(text.as_bytes());
+    }
+}
+
+/// A row of CSV: `count` cells, separated by commas.
+fn push_csv_row(out: &mut Vec<u8>, count: usize, cells: &[Value]) {
+    for index in 0..count {
+        if index > 0 {
+            out.push(b',');
+        }
+        push_csv_cell(out, cells.get(index).unwrap_or(&NULL));
+    }
+}
+
+/// A row of a JSON file: one object, laid out as `serde_json::to_string_pretty`
+/// lays out a row of [`rows_to_json`], indented one level deeper.
+fn push_json_object(
+    out: &mut Vec<u8>,
+    keys: &[(String, usize)],
+    cells: &[Value],
+) -> Result<(), String> {
+    if keys.is_empty() {
+        out.extend_from_slice(b"{}");
+        return Ok(());
+    }
+    out.push(b'{');
+    for (number, (key, index)) in keys.iter().enumerate() {
+        if number > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(b"\n    ");
+        out.extend_from_slice(key.as_bytes());
+        out.extend_from_slice(b": ");
+        push_json_value(out, cells.get(*index).unwrap_or(&NULL))?;
+    }
+    out.extend_from_slice(b"\n  }");
+    Ok(())
+}
+
+/// A value of a JSON row: intervals in ISO-8601 form, as [`neutral_row`] gives
+/// them. A layout of more than one line gets four more spaces on each line.
+fn push_json_value(out: &mut Vec<u8>, value: &Value) -> Result<(), String> {
+    let failed = |error: serde_json::Error| error.to_string();
+    if is_interval(value) {
+        return serde_json::to_writer(&mut *out, &interval_to_iso(value)).map_err(failed);
+    }
+    match value {
+        Value::Array(_) => {
+            let text = serde_json::to_string_pretty(&neutral_value(value)).map_err(failed)?;
+            out.extend_from_slice(text.replace('\n', "\n    ").as_bytes());
+            Ok(())
+        }
+        Value::Object(_) => {
+            let text = serde_json::to_string_pretty(value).map_err(failed)?;
+            out.extend_from_slice(text.replace('\n', "\n    ").as_bytes());
+            Ok(())
+        }
+        scalar => serde_json::to_writer(&mut *out, scalar).map_err(failed),
+    }
+}
+
+/// A row of a backup: one JSON object on a line, its values as they are.
+fn push_compact_row(
+    out: &mut Vec<u8>,
+    keys: &[(String, usize)],
+    cells: &[Value],
+) -> Result<(), String> {
+    out.push(b'{');
+    for (number, (key, index)) in keys.iter().enumerate() {
+        if number > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(key.as_bytes());
+        out.push(b':');
+        serde_json::to_writer(&mut *out, cells.get(*index).unwrap_or(&NULL))
+            .map_err(|error| error.to_string())?;
+    }
+    out.push(b'}');
+    Ok(())
+}
+
+fn write_to(out: &mut Option<BufWriter<File>>, bytes: &[u8]) -> Result<(), String> {
+    match out {
+        Some(out) => out.write_all(bytes).map_err(io_failed),
+        None => Ok(()),
+    }
 }
 
 impl RowWriter {
@@ -222,9 +376,12 @@ impl RowWriter {
             path: path.to_path_buf(),
             part,
             columns: Vec::new(),
+            keys: Vec::new(),
+            line: Vec::new(),
             text: None,
             book: None,
             sealed: Some(Sealer::new(file, key)?),
+            sink: None,
             rows: 0,
             written,
             stopped: Arc::default(),
@@ -252,14 +409,38 @@ impl RowWriter {
             path: path.to_path_buf(),
             part,
             columns: Vec::new(),
+            keys: Vec::new(),
+            line: Vec::new(),
             text,
             book,
             sealed: None,
+            sink: None,
             rows: 0,
             written,
             stopped: Arc::default(),
             done: false,
         })
+    }
+
+    /// A writer that hands each row to `sink` and writes no file. The rows
+    /// are the same ones a file would hold, value by value.
+    pub fn sink(sink: RowSink) -> RowWriter {
+        RowWriter {
+            format: FileFormat::Json,
+            path: PathBuf::new(),
+            part: PathBuf::new(),
+            columns: Vec::new(),
+            keys: Vec::new(),
+            line: Vec::new(),
+            text: None,
+            book: None,
+            sealed: None,
+            sink: Some(sink),
+            rows: 0,
+            written: Arc::default(),
+            stopped: Arc::default(),
+            done: true,
+        }
     }
 
     /// Set it to have the next row refused, where the reading of rows cannot
@@ -269,19 +450,19 @@ impl RowWriter {
     }
 
     fn put(&mut self, text: &str) -> Result<(), String> {
-        match &mut self.text {
+        write_to(&mut self.text, text.as_bytes())
+    }
+
+    fn put_sealed(&mut self, text: &str) -> Result<(), String> {
+        match &mut self.sealed {
             Some(out) => out.write_all(text.as_bytes()).map_err(io_failed),
             None => Ok(()),
         }
     }
 
-    fn sheet(&mut self) -> Result<&mut Worksheet, String> {
-        let book = self.book.as_mut().ok_or("not a workbook")?;
-        book.worksheet_from_index(0).map_err(xlsx_failed)
-    }
-
     /// Takes the column names, before the first row.
     pub fn columns(&mut self, columns: Vec<String>) -> Result<(), String> {
+        self.keys = object_keys(&columns);
         self.columns = columns;
         if self.sealed.is_some() {
             let header = serde_json::json!({ "columns": self.columns });
@@ -295,50 +476,59 @@ impl RowWriter {
             FileFormat::Json => self.put("["),
             FileFormat::Xlsx => {
                 let columns = self.columns.clone();
-                xlsx_header(self.sheet()?, &columns)
+                let book = self.book.as_mut().ok_or("not a workbook")?;
+                let sheet = book.worksheet_from_index(0).map_err(xlsx_failed)?;
+                xlsx_header(sheet, &columns)
             }
         }
     }
 
-    fn put_sealed(&mut self, text: &str) -> Result<(), String> {
-        match &mut self.sealed {
-            Some(out) => out.write_all(text.as_bytes()).map_err(io_failed),
-            None => Ok(()),
-        }
+    /// Writes one row given as a map, by column name.
+    pub fn row(&mut self, row: &Map<String, Value>) -> Result<(), String> {
+        let cells = cells_of(row, &self.columns);
+        self.cells(&cells)
     }
 
-    pub fn row(&mut self, row: &Map<String, Value>) -> Result<(), String> {
+    /// Writes one row whose values are given in the order of the columns from
+    /// [`RowWriter::columns`]. A value that is missing is null. This is the
+    /// way a row is written: no map is built for it.
+    pub fn cells(&mut self, cells: &[Value]) -> Result<(), String> {
         if self.stopped.load(Ordering::Relaxed) {
             return Err("Query canceled".to_string());
         }
-        if self.sealed.is_some() {
-            let line = serde_json::to_string(row).map_err(|error| error.to_string())?;
-            self.put_sealed(&format!("{line}\n"))?;
-            self.rows += 1;
-            self.written.store(self.rows, Ordering::Relaxed);
-            return Ok(());
-        }
-        match self.format {
-            FileFormat::Csv => {
-                let line = csv_row(row, &self.columns);
-                self.put("\r\n")?;
-                self.put(&line)?;
-            }
-            FileFormat::Json => {
-                let item = serde_json::to_string_pretty(&Value::Object(neutral_row(row)))
-                    .map_err(|error| error.to_string())?;
-                self.put(if self.rows == 0 { "\n  " } else { ",\n  " })?;
-                // Strings hold no line breaks, so each one is layout.
-                self.put(&item.replace('\n', "\n  "))?;
-            }
-            FileFormat::Xlsx => {
-                if self.rows >= SHEET_ROWS {
-                    return Err(format!(
-                        "A worksheet holds at most {SHEET_ROWS} rows. Export as CSV instead."
-                    ));
+        let count = self.columns.len();
+        self.line.clear();
+        if let Some(sink) = self.sink.as_mut() {
+            sink(cells)?;
+        } else if let Some(out) = self.sealed.as_mut() {
+            push_compact_row(&mut self.line, &self.keys, cells)?;
+            self.line.push(b'\n');
+            out.write_all(&self.line).map_err(io_failed)?;
+        } else {
+            match self.format {
+                FileFormat::Csv => {
+                    self.line.extend_from_slice(b"\r\n");
+                    push_csv_row(&mut self.line, count, cells);
+                    write_to(&mut self.text, &self.line)?;
                 }
-                let (columns, line) = (self.columns.clone(), self.rows as u32 + 1);
-                xlsx_row(self.sheet()?, line, &columns, row)?;
+                FileFormat::Json => {
+                    let separator: &[u8] = if self.rows == 0 { b"\n  " } else { b",\n  " };
+                    self.line.extend_from_slice(separator);
+                    push_json_object(&mut self.line, &self.keys, cells)?;
+                    write_to(&mut self.text, &self.line)?;
+                }
+                FileFormat::Xlsx => {
+                    if self.rows >= SHEET_ROWS {
+                        return Err(format!(
+                            "A worksheet holds at most {SHEET_ROWS} rows. Export as CSV instead."
+                        ));
+                    }
+                    let line = self.rows as u32 + 1;
+                    let cells = &cells[..count.min(cells.len())];
+                    let book = self.book.as_mut().ok_or("not a workbook")?;
+                    let sheet = book.worksheet_from_index(0).map_err(xlsx_failed)?;
+                    xlsx_cells(sheet, line, cells)?;
+                }
             }
         }
         self.rows += 1;
@@ -348,6 +538,9 @@ impl RowWriter {
 
     /// Completes the file and gives it its name. Returns how many rows it holds.
     pub fn finish(mut self) -> Result<u64, String> {
+        if self.sink.is_some() {
+            return Ok(self.rows);
+        }
         if let Some(sealed) = self.sealed.take() {
             sealed.finish().map_err(io_failed)?;
             std::fs::rename(&self.part, &self.path).map_err(io_failed)?;
@@ -386,6 +579,7 @@ impl Drop for RowWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::pg_values::interval_json;
     use serde_json::json;
 
     fn rows() -> Vec<Map<String, Value>> {
@@ -398,12 +592,14 @@ mod tests {
         .collect()
     }
 
+    fn columns() -> Vec<String> {
+        ["id", "note", "tags"].map(String::from).to_vec()
+    }
+
     fn written(name: &str, format: FileFormat, rows: &[Map<String, Value>]) -> String {
         let path = std::env::temp_dir().join(format!("flashdb-{name}-{}", std::process::id()));
         let mut writer = RowWriter::create(&path, format, Arc::default()).unwrap();
-        writer
-            .columns(vec!["id".into(), "note".into(), "tags".into()])
-            .unwrap();
+        writer.columns(columns()).unwrap();
         for row in rows {
             writer.row(row).unwrap();
         }
@@ -416,17 +612,105 @@ mod tests {
     /// A file written row by row reads the same as one written at once.
     #[test]
     fn rows_written_one_by_one_match_the_whole_text() {
-        let columns = ["id".to_string(), "note".to_string(), "tags".to_string()];
         for rows in [rows(), Vec::new()] {
             assert_eq!(
                 written("csv", FileFormat::Csv, &rows),
-                rows_to_csv(&rows, &columns)
+                rows_to_csv(&rows, &columns())
             );
             assert_eq!(
                 written("json", FileFormat::Json, &rows),
                 rows_to_json(&rows)
             );
         }
+    }
+
+    /// Every kind of value, written from its cells, reads as the map helpers
+    /// write it.
+    #[test]
+    fn cells_match_the_map_helpers_for_every_kind_of_value() {
+        let names: Vec<String> = [
+            "id", "text", "list", "span", "meta", "flag", "ratio", "tricky",
+        ]
+        .map(String::from)
+        .to_vec();
+        let span = interval_json(1, 2, 3);
+        let maps: Vec<Map<String, Value>> = [
+            json!({"id": 1, "text": "a,b\nc \"q\"", "list": ["x", span.clone(), null],
+                   "span": span.clone(), "meta": {"k": [1, span.clone()]}, "flag": true,
+                   "ratio": 2.5, "tricky": "-x"}),
+            json!({"id": -7, "text": "=1+1", "list": [], "span": null, "meta": {},
+                   "flag": false, "ratio": 1.0, "tricky": "'=2"}),
+            json!({"id": 3, "text": "", "list": [[1, 2], {"a": {"b": 1}}], "span": span,
+                   "meta": {"n": null}, "flag": null, "ratio": -0.5, "tricky": "@x"}),
+        ]
+        .iter()
+        .map(|row| row.as_object().unwrap().clone())
+        .collect();
+        for format in [FileFormat::Csv, FileFormat::Json] {
+            let path = std::env::temp_dir().join(format!("flashdb-cells-{}", std::process::id()));
+            let mut writer = RowWriter::create(&path, format, Arc::default()).unwrap();
+            writer.columns(names.clone()).unwrap();
+            for row in &maps {
+                writer.cells(&cells_of(row, &names)).unwrap();
+            }
+            assert_eq!(writer.finish().unwrap(), maps.len() as u64);
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let expected = match format {
+                FileFormat::Csv => rows_to_csv(&maps, &names),
+                _ => rows_to_json(&maps),
+            };
+            assert_eq!(text, expected, "{format:?}");
+        }
+    }
+
+    /// A sink gets each row's values in column order and writes no file.
+    #[test]
+    fn a_sink_gets_the_values_of_every_row() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<Vec<Value>>::new()));
+        let keep = seen.clone();
+        let mut writer = RowWriter::sink(Box::new(move |cells: &[Value]| {
+            keep.lock().unwrap().push(cells.to_vec());
+            Ok(())
+        }));
+        writer.columns(columns()).unwrap();
+        for row in rows() {
+            writer.row(&row).unwrap();
+        }
+        assert_eq!(writer.finish().unwrap(), 2);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                vec![json!(1), json!("a,b\nc"), json!(["x", "y"])],
+                vec![json!(2), json!("=1+1"), Value::Null],
+            ]
+        );
+    }
+
+    /// A name that repeats is one key in JSON, with the last value, as a map
+    /// has it. In CSV each column keeps its own value.
+    #[test]
+    fn a_repeated_column_name_keeps_its_last_value_in_json() {
+        let names = ["id", "id", "note"].map(String::from).to_vec();
+        let row = json!({"id": 2, "note": "n"}).as_object().unwrap().clone();
+        let path = std::env::temp_dir().join(format!("flashdb-dup-{}", std::process::id()));
+        let cells = [json!(1), json!(2), json!("n")];
+        let mut json_writer = RowWriter::create(&path, FileFormat::Json, Arc::default()).unwrap();
+        json_writer.columns(names.clone()).unwrap();
+        json_writer.cells(&cells).unwrap();
+        json_writer.finish().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(text, rows_to_json(std::slice::from_ref(&row)));
+        assert_eq!(text.matches("\"id\"").count(), 1);
+
+        let mut csv_writer = RowWriter::create(&path, FileFormat::Csv, Arc::default()).unwrap();
+        csv_writer.columns(names).unwrap();
+        csv_writer.cells(&cells).unwrap();
+        csv_writer.finish().unwrap();
+        let csv = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(csv, "id,id,note\r\n1,2,n");
     }
 
     #[test]

@@ -12,6 +12,8 @@ pub mod debugger;
 mod debugger_tests;
 mod documents;
 mod export;
+#[cfg(test)]
+mod perf_tests;
 mod query;
 #[cfg(test)]
 mod read_only_tests;

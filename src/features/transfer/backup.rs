@@ -2,6 +2,7 @@
 //! PostgreSQL client tools. The table definitions come from the engine itself,
 //! so types, defaults and constraints survive. Replaces `src/lib/backup.ts`.
 
+use crate::core::export::{RowSink, RowWriter};
 use crate::core::model::driver::{ConnectionConfig, Driver};
 use crate::core::model::snapshot::TableInfo;
 use crate::core::service::{self, Backend};
@@ -13,6 +14,7 @@ use crate::features::transfer::backup_file::{self, Problem};
 use crate::features::transfer::native_ops::{NativeCliRequest, run_native_db_cli};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Mode {
@@ -33,7 +35,7 @@ pub struct Options {
 const BATCH: usize = 100;
 const MAX_TABLES: usize = 2000;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Column {
     name: String,
     /// Full definition after the name; only filled for PostgreSQL.
@@ -58,7 +60,6 @@ struct Table {
     after: Vec<String>,
     /// PostgreSQL foreign keys, added after every table has its rows.
     foreign: Vec<String>,
-    rows: Vec<Map<String, Value>>,
 }
 
 async fn query(backend: &Backend, id: &str, sql: &str) -> Result<Vec<Map<String, Value>>, String> {
@@ -376,10 +377,98 @@ fn dependency_order(mut tables: Vec<Table>) -> Vec<Table> {
     ordered
 }
 
-fn script(driver: Driver, options: Options, tables: &[Table]) -> String {
-    let mut lines: Vec<String> = Vec::new();
+/// The SQL of a dump, written as its rows are read. An INSERT goes in as soon
+/// as its batch is full, so no table is held in memory.
+struct Script {
+    /// The checksum header, then every statement.
+    text: String,
+    /// The statements written, so that a dump with none is still one line.
+    lines: usize,
+    /// The start of each INSERT of the table being read.
+    head: String,
+    /// Rows in the INSERT being written; it is open while this is not zero.
+    batch: usize,
+    /// Rows of the table being read.
+    rows: usize,
+}
+
+impl Script {
+    fn new() -> Script {
+        Script {
+            text: backup_file::sql_header(),
+            lines: 0,
+            head: String::new(),
+            batch: 0,
+            rows: 0,
+        }
+    }
+
+    fn line(&mut self, statement: &str) {
+        self.text.push_str(statement);
+        self.text.push('\n');
+        self.lines += 1;
+    }
+
+    /// Starts the rows of a table, each INSERT beginning with `head`.
+    fn begin_rows(&mut self, head: String) {
+        self.head = head;
+        self.batch = 0;
+        self.rows = 0;
+    }
+
+    /// Adds a row, given as its parenthesised values.
+    fn add_row(&mut self, values: &str) {
+        if self.batch == 0 {
+            self.text.push_str(&self.head);
+        } else {
+            self.text.push_str(", ");
+        }
+        self.text.push_str(values);
+        self.batch += 1;
+        self.rows += 1;
+        if self.batch == BATCH {
+            self.close_insert();
+        }
+    }
+
+    fn close_insert(&mut self) {
+        if self.batch > 0 {
+            self.text.push_str(";\n");
+            self.lines += 1;
+            self.batch = 0;
+        }
+    }
+
+    /// Ends the rows of a table. Its sequences are moved past the rows only
+    /// when it had some. Returns how many rows it had.
+    fn end_rows(&mut self, sequences: &[String]) -> usize {
+        self.close_insert();
+        if self.rows > 0 {
+            for statement in sequences {
+                self.line(statement);
+            }
+        }
+        self.rows
+    }
+
+    /// The text of the dump. A dump with no statements is one line break.
+    fn finish(&mut self) -> String {
+        if self.lines == 0 {
+            self.text.push('\n');
+        }
+        std::mem::take(&mut self.text)
+    }
+}
+
+fn lock(script: &Mutex<Script>) -> MutexGuard<'_, Script> {
+    script.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The statements before the tables: MySQL's foreign key checks, the drops
+/// and the schemas.
+fn opening(driver: Driver, options: Options, tables: &[Table]) -> Vec<String> {
+    let mut lines = Vec::new();
     let schema = options.mode != Mode::DataOnly;
-    let data = options.mode != Mode::SchemaOnly;
     if driver == Driver::MySql {
         lines.push("SET FOREIGN_KEY_CHECKS = 0;".to_string());
     }
@@ -405,78 +494,119 @@ fn script(driver: Driver, options: Options, tables: &[Table]) -> String {
             ));
         }
     }
-    for table in tables {
-        let name = target(driver, &table.info);
-        if schema {
-            if driver == Driver::Postgres {
-                let mut parts: Vec<String> = table
-                    .columns
-                    .iter()
-                    .map(|c| format!("{} {}", quote_ident(driver, &c.name), c.definition))
-                    .collect();
-                // Generated columns were collected apart.
-                if !table.create.is_empty() {
-                    parts.push(table.create.trim_end_matches(", ").to_string());
-                }
-                lines.push(format!("CREATE TABLE {name} ({});", parts.join(", ")));
-            } else {
-                lines.push(table.create.clone());
-            }
-        }
-        if !data || table.rows.is_empty() {
-            continue;
-        }
-        let names: Vec<String> = table
-            .columns
-            .iter()
-            .map(|c| quote_ident(driver, &c.name))
-            .collect();
-        for batch in table.rows.chunks(BATCH) {
-            let tuples: Vec<String> = batch
-                .iter()
-                .map(|row| {
-                    let values: Vec<String> = table
-                        .columns
-                        .iter()
-                        .map(|c| literal(driver, c, row.get(&c.name).unwrap_or(&Value::Null)))
-                        .collect();
-                    format!("({})", values.join(", "))
-                })
-                .collect();
-            // Identity columns declared ALWAYS take explicit values only so.
-            let overriding =
-                if driver == Driver::Postgres && table.columns.iter().any(|c| c.sequence) {
-                    " OVERRIDING SYSTEM VALUE"
-                } else {
-                    ""
-                };
-            lines.push(format!(
-                "INSERT INTO {name} ({}){overriding} VALUES {};",
-                names.join(", "),
-                tuples.join(", ")
-            ));
-        }
-        for column in table.columns.iter().filter(|c| c.sequence) {
-            let quoted = quote_ident(driver, &column.name);
-            lines.push(format!(
-                "SELECT setval(pg_get_serial_sequence({}, {}), (SELECT max({quoted}) FROM {name}));",
-                string_literal(driver, &name),
-                string_literal(driver, &column.name)
-            ));
-        }
-    }
-    if schema {
-        for table in tables {
-            lines.extend(table.after.iter().cloned());
-        }
-        for table in tables {
-            lines.extend(table.foreign.iter().cloned());
-        }
+    lines
+}
+
+/// The statements after the rows: constraints and indexes, then the foreign
+/// keys, once every table has its rows.
+fn closing(driver: Driver, options: Options, tables: &[Table]) -> Vec<String> {
+    let mut lines = Vec::new();
+    if options.mode != Mode::DataOnly {
+        lines.extend(tables.iter().flat_map(|t| t.after.iter().cloned()));
+        lines.extend(tables.iter().flat_map(|t| t.foreign.iter().cloned()));
     }
     if driver == Driver::MySql {
         lines.push("SET FOREIGN_KEY_CHECKS = 1;".to_string());
     }
-    lines.join("\n") + "\n"
+    lines
+}
+
+/// The `CREATE TABLE` statement of a table, as the engine writes it.
+fn definition(driver: Driver, table: &Table) -> String {
+    if driver != Driver::Postgres {
+        return table.create.clone();
+    }
+    let mut parts: Vec<String> = table
+        .columns
+        .iter()
+        .map(|c| format!("{} {}", quote_ident(driver, &c.name), c.definition))
+        .collect();
+    // Generated columns were collected apart.
+    if !table.create.is_empty() {
+        parts.push(table.create.trim_end_matches(", ").to_string());
+    }
+    format!(
+        "CREATE TABLE {} ({});",
+        target(driver, &table.info),
+        parts.join(", ")
+    )
+}
+
+/// The start of a table's INSERT statements.
+fn insert_head(driver: Driver, table: &Table) -> String {
+    let names: Vec<String> = table
+        .columns
+        .iter()
+        .map(|c| quote_ident(driver, &c.name))
+        .collect();
+    // Identity columns declared ALWAYS take explicit values only so.
+    let overriding = if driver == Driver::Postgres && table.columns.iter().any(|c| c.sequence) {
+        " OVERRIDING SYSTEM VALUE"
+    } else {
+        ""
+    };
+    format!(
+        "INSERT INTO {} ({}){overriding} VALUES ",
+        target(driver, &table.info),
+        names.join(", ")
+    )
+}
+
+/// The statements that move a table's sequences past its rows.
+fn sequences(driver: Driver, table: &Table) -> Vec<String> {
+    let name = target(driver, &table.info);
+    table
+        .columns
+        .iter()
+        .filter(|c| c.sequence)
+        .map(|column| {
+            let quoted = quote_ident(driver, &column.name);
+            format!(
+                "SELECT setval(pg_get_serial_sequence({}, {}), (SELECT max({quoted}) FROM {name}));",
+                string_literal(driver, &name),
+                string_literal(driver, &column.name)
+            )
+        })
+        .collect()
+}
+
+/// The read of a table, its columns in the order of `table.columns`.
+fn select(driver: Driver, table: &Table) -> String {
+    let names: Vec<String> = table
+        .columns
+        .iter()
+        .map(|c| {
+            let name = quote_ident(driver, &c.name);
+            if c.bytes {
+                format!("HEX({name}) AS {name}")
+            } else if c.bits {
+                format!("{name} + 0 AS {name}")
+            } else {
+                name
+            }
+        })
+        .collect();
+    let from = quote_qualified(driver, &table.info.schema, &table.info.name);
+    format!("SELECT {} FROM {from}", names.join(", "))
+}
+
+/// A row as its parenthesised values, in the order of the columns.
+fn tuple(driver: Driver, columns: &[Column], cells: &[Value]) -> String {
+    let values: Vec<String> = columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| literal(driver, column, cells.get(index).unwrap_or(&Value::Null)))
+        .collect();
+    format!("({})", values.join(", "))
+}
+
+/// Receives the rows of one table, as the reader gives them, into the script.
+fn row_sink(driver: Driver, columns: Vec<Column>, script: Arc<Mutex<Script>>) -> RowSink {
+    Box::new(move |cells: &[Value]| -> Result<(), String> {
+        let values = tuple(driver, &columns, cells);
+        lock(&script).add_row(&values);
+        Ok(())
+    })
 }
 
 pub struct Backup {
@@ -487,6 +617,7 @@ pub struct Backup {
 
 /// Every table of the connection with all of its rows. Each table is read on
 /// its own, so concurrent writes can leave them inconsistent with each other.
+/// The rows are read on one session and go into the script as they arrive.
 pub async fn export(
     backend: &Backend,
     connection_id: &str,
@@ -512,32 +643,37 @@ pub async fn export(
             ..Table::default()
         };
         describe(backend, connection_id, driver, &mut table).await?;
-        if options.mode != Mode::SchemaOnly {
-            let names: Vec<String> = table
-                .columns
-                .iter()
-                .map(|c| {
-                    let name = quote_ident(driver, &c.name);
-                    if c.bytes {
-                        format!("HEX({name}) AS {name}")
-                    } else if c.bits {
-                        format!("{name} + 0 AS {name}")
-                    } else {
-                        name
-                    }
-                })
-                .collect();
-            let name = quote_qualified(driver, &table.info.schema, &table.info.name);
-            let sql = format!("SELECT {} FROM {name}", names.join(", "));
-            table.rows = query(backend, connection_id, &sql).await?;
-        }
         tables.push(table);
     }
     let tables = dependency_order(tables);
+    let session = service::dump_session(backend, connection_id).await?;
+    let script = Arc::new(Mutex::new(Script::new()));
+    for statement in opening(driver, options, &tables) {
+        lock(&script).line(&statement);
+    }
+    let mut rows = 0;
+    for table in &tables {
+        if options.mode != Mode::DataOnly {
+            lock(&script).line(&definition(driver, table));
+        }
+        if options.mode != Mode::SchemaOnly {
+            lock(&script).begin_rows(insert_head(driver, table));
+            let sink = row_sink(driver, table.columns.clone(), script.clone());
+            session
+                .export_rows(&select(driver, table), RowWriter::sink(sink))
+                .await?;
+            rows += lock(&script).end_rows(&sequences(driver, table));
+        }
+    }
+    for statement in closing(driver, options, &tables) {
+        lock(&script).line(&statement);
+    }
+    let mut sql = lock(&script).finish();
+    backup_file::seal_sql_in_place(&mut sql);
     Ok(Backup {
-        sql: backup_file::seal_sql(&script(driver, options, &tables)),
+        sql,
         tables: tables.len(),
-        rows: tables.iter().map(|t| t.rows.len()).sum(),
+        rows,
     })
 }
 
@@ -774,6 +910,34 @@ mod tests {
             literal(Driver::Postgres, &document, &json!("x")),
             r#"'"x"'"#
         );
+    }
+
+    #[test]
+    fn rows_fill_insert_batches_and_seal_as_one_text() {
+        let mut script = Script::new();
+        script.begin_rows("INSERT INTO t (id) VALUES ".to_string());
+        for id in 0..=BATCH {
+            script.add_row(&format!("({id})"));
+        }
+        let sequences = ["SELECT setval('t_id_seq', 101);".to_string()];
+        assert_eq!(script.end_rows(&sequences), BATCH + 1);
+        let mut sql = script.finish();
+        backup_file::seal_sql_in_place(&mut sql);
+        assert_eq!(backup_file::verify_sql(&sql), Some(true));
+        let body: Vec<&str> = sql.lines().skip(1).collect();
+        assert_eq!(body.len(), 3);
+        assert!(body[0].starts_with("INSERT INTO t (id) VALUES (0), (1), "));
+        assert!(body[0].ends_with("(99);"));
+        assert_eq!(body[1], "INSERT INTO t (id) VALUES (100);");
+        assert_eq!(body[2], "SELECT setval('t_id_seq', 101);");
+    }
+
+    #[test]
+    fn a_dump_with_no_statements_is_one_line_break() {
+        let mut sql = Script::new().finish();
+        backup_file::seal_sql_in_place(&mut sql);
+        assert_eq!(backup_file::verify_sql(&sql), Some(true));
+        assert!(sql.ends_with("\n\n"));
     }
 
     #[test]

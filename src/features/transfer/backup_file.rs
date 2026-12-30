@@ -2,24 +2,43 @@
 //! and the check run on any backup before it is restored.
 
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 
 const FORMAT: &str = "flashdb-backup";
 /// First line of an SQL backup: the checksum of everything after it.
 const SQL_MARK: &str = "-- flashdb-backup crc32=";
+/// The mark, eight hex digits of checksum and a line break.
+pub const SQL_HEADER_LEN: usize = SQL_MARK.len() + 9;
 
+/// The CRC-32 of `bytes`, the polynomial zip and gzip use. A table of the
+/// eight shifts of every byte value makes a step one lookup.
 pub fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for byte in bytes {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
-        }
-    }
+    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        std::array::from_fn(|index| {
+            (0..8).fold(index as u32, |crc, _| {
+                (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg())
+            })
+        })
+    });
+    let crc = bytes.iter().fold(u32::MAX, |crc, byte| {
+        table[((crc ^ u32::from(*byte)) & 0xff) as usize] ^ (crc >> 8)
+    });
     !crc
 }
 
-pub fn seal_sql(script: &str) -> String {
-    format!("{SQL_MARK}{:08x}\n{script}", crc32(script.as_bytes()))
+/// The header of an SQL backup, its checksum not yet known: the script goes
+/// after it, and [`seal_sql_in_place`] then fills the checksum in. Writing the
+/// header first means the script is never copied to add it.
+pub fn sql_header() -> String {
+    format!("{SQL_MARK}00000000\n")
+}
+
+/// Fills in the checksum of a script written after [`sql_header`].
+pub fn seal_sql_in_place(text: &mut String) {
+    let checksum = crc32(text.as_bytes().get(SQL_HEADER_LEN..).unwrap_or_default());
+    let at = SQL_MARK.len();
+    text.replace_range(at..at + 8, &format!("{checksum:08x}"));
 }
 
 fn checksum(objects: &[Value]) -> String {
@@ -110,11 +129,38 @@ mod tests {
         assert_eq!(open_snapshot(&changed), Err(Problem::Checksum));
         assert_eq!(open_snapshot("{"), Err(Problem::Unreadable));
 
-        let script = seal_sql("SELECT 1;\n");
+        let mut script = sql_header();
+        script.push_str("SELECT 1;\n");
+        seal_sql_in_place(&mut script);
         assert_eq!(verify_sql(&script), Some(true));
         assert_eq!(verify_sql(&script.replace('1', "2")), Some(false));
         assert_eq!(verify_sql("SELECT 1;"), None);
         assert!(is_complete_sql("SELECT 1;\n-- end\n"));
         assert!(!is_complete_sql("INSERT INTO t VALUES (1"));
+    }
+
+    /// The table gives the same checksums as the bit-by-bit definition.
+    #[test]
+    fn the_table_matches_the_bitwise_checksum() {
+        fn bitwise(bytes: &[u8]) -> u32 {
+            let mut crc = u32::MAX;
+            for byte in bytes {
+                crc ^= u32::from(*byte);
+                for _ in 0..8 {
+                    crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+                }
+            }
+            !crc
+        }
+        let sample: Vec<u8> = (0..70_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect();
+        for length in [0, 1, 2, 9, 255, 4096, sample.len()] {
+            assert_eq!(
+                crc32(&sample[..length]),
+                bitwise(&sample[..length]),
+                "length {length}"
+            );
+        }
     }
 }

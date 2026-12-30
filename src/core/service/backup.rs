@@ -406,15 +406,10 @@ async fn apply_rows(
         let row: Map<String, Value> =
             serde_json::from_str(&line).map_err(|_| "The backup is damaged".to_string())?;
         count += 1;
-        match entry.kind {
-            Kind::Update => run_all(conn, entry, std::slice::from_ref(&row)).await?,
-            Kind::Delete => {
-                batch.push(row);
-                if batch.len() == restore::INSERT_BATCH {
-                    run_all(conn, entry, &batch).await?;
-                    batch.clear();
-                }
-            }
+        batch.push(row);
+        if batch.len() == restore::INSERT_BATCH {
+            run_all(conn, entry, &batch).await?;
+            batch.clear();
         }
     }
     if !batch.is_empty() {
@@ -423,11 +418,10 @@ async fn apply_rows(
     Ok(count)
 }
 
+/// Runs the statements that put back `rows`, together where the engine allows.
 async fn run_all(conn: &Conn, entry: &Entry, rows: &[Map<String, Value>]) -> Result<(), String> {
-    for sql in restore::statements(entry.driver, entry, rows)? {
-        conn.run_control(&sql).await?;
-    }
-    Ok(())
+    let statements = restore::statements(entry.driver, entry, rows)?;
+    conn.run_batch(&statements).await
 }
 
 /// Removes a backup and its file.

@@ -147,12 +147,17 @@ pub(super) async fn run_pg_all(
                 data_type_id: column.type_().oid() as i32,
             })
             .collect();
-        let messages = client.simple_query(statement).await.map_err(driver_error)?;
+        // Read as the server sends it: no second list of the messages is kept.
+        let messages = client
+            .simple_query_raw(statement)
+            .await
+            .map_err(driver_error)?;
+        let mut messages = std::pin::pin!(messages);
         let mut fields = prepared_fields;
         let mut rows = Vec::new();
         let mut affected = 0u64;
-        for message in messages {
-            match message {
+        while let Some(message) = messages.next().await {
+            match message.map_err(driver_error)? {
                 SimpleQueryMessage::RowDescription(columns) => {
                     if fields.is_empty() {
                         fields = columns
@@ -179,21 +184,25 @@ pub(super) async fn run_pg_all(
     Ok(outputs)
 }
 
+/// One value of the text protocol, read by its column's type.
+fn pg_cell(row: &tokio_postgres::SimpleQueryRow, index: usize, fields: &[Field]) -> Value {
+    match row.get(index) {
+        Some(text) => {
+            let oid = fields
+                .get(index)
+                .map(|field| field.data_type_id.max(0) as u32)
+                .unwrap_or(0);
+            crate::core::pg_values::decode_pg_text(oid, text)
+        }
+        None => Value::Null,
+    }
+}
+
 /// One row of the text protocol, each value read by its column's type.
 fn pg_row(row: &tokio_postgres::SimpleQueryRow, fields: &[Field]) -> Map<String, Value> {
     let mut map = Map::new();
     for (index, column) in row.columns().iter().enumerate() {
-        let value = match row.get(index) {
-            Some(text) => {
-                let oid = fields
-                    .get(index)
-                    .map(|field| field.data_type_id.max(0) as u32)
-                    .unwrap_or(0);
-                crate::core::pg_values::decode_pg_text(oid, text)
-            }
-            None => Value::Null,
-        };
-        map.insert(column.name().to_string(), value);
+        map.insert(column.name().to_string(), pg_cell(row, index, fields));
     }
     map
 }
@@ -221,9 +230,13 @@ pub(super) async fn export_pg(
         .await
         .map_err(driver_error)?;
     let mut messages = std::pin::pin!(messages);
+    // One buffer serves every row: the writer takes the values in column order.
+    let mut cells: Vec<Value> = Vec::with_capacity(fields.len());
     while let Some(message) = messages.next().await {
         if let SimpleQueryMessage::Row(row) = message.map_err(driver_error)? {
-            writer.row(&pg_row(&row, &fields))?;
+            cells.clear();
+            cells.extend((0..row.columns().len()).map(|index| pg_cell(&row, index, &fields)));
+            writer.cells(&cells)?;
         }
     }
     Ok(())
