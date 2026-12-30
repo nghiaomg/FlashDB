@@ -127,8 +127,8 @@ impl GuardForm {
         };
         self.grid.update(cx, |grid, cx| {
             let delegate = grid.delegate_mut();
-            delegate.fields = fields;
-            delegate.rows = rows;
+            delegate.set_fields(fields);
+            delegate.load_rows(rows);
             delegate.highlighted = changed;
             grid.refresh(cx);
         });

@@ -91,9 +91,26 @@ pub struct CellUndo {
     pub before: Option<PendingCellEdit>,
 }
 
+/// Text that a column's values must contain, ignoring case: a `%text%` match
+/// over the rows the grid holds. It runs no query.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColumnFilter {
+    pub column: String,
+    pub text: String,
+}
+
 #[derive(Default)]
 pub struct RowsDelegate {
+    /// The columns the grid shows, in order: `all_fields` without the hidden ones.
     pub fields: Vec<GridField>,
+    /// Every column of the result or table, shown or hidden.
+    pub all_fields: Vec<GridField>,
+    /// Names of the columns hidden from the grid. Their values stay in the rows.
+    pub hidden: Vec<String>,
+    /// The column filters. A filter with empty text does nothing.
+    pub column_filters: Vec<ColumnFilter>,
+    /// Whether a row must pass any column filter, rather than every one.
+    pub any_column: bool,
     pub rows: Vec<Map<String, Value>>,
     /// Primary-key columns. Inline editing is enabled only when this is non-empty.
     pub primary_keys: Vec<String>,
@@ -127,11 +144,96 @@ pub struct RowsDelegate {
 impl RowsDelegate {
     pub fn new(fields: Vec<GridField>, rows: Vec<Map<String, Value>>) -> Self {
         Self {
+            all_fields: fields.clone(),
             fields,
             source: rows.clone(),
             rows,
             ..Self::default()
         }
+    }
+
+    /// Sets the columns of the result or table. Columns that stay hidden are
+    /// still hidden.
+    pub fn set_fields(&mut self, all: Vec<GridField>) {
+        self.all_fields = all;
+        self.refresh_fields();
+    }
+
+    /// Rebuilds the shown columns from `all_fields` and the hidden names. The
+    /// sort follows its column, whatever index that column now has.
+    fn refresh_fields(&mut self) {
+        let sorted = self
+            .local_sort
+            .and_then(|(col, descending)| Some((self.fields.get(col)?.name.clone(), descending)));
+        self.fields = self
+            .all_fields
+            .iter()
+            .filter(|field| !self.hidden.contains(&field.name))
+            .cloned()
+            .collect();
+        self.local_sort = sorted.and_then(|(name, descending)| {
+            let col = self.fields.iter().position(|field| field.name == name)?;
+            Some((col, descending))
+        });
+        self.apply_view();
+    }
+
+    /// Hides a shown column or shows a hidden one. Hiding also drops the
+    /// column's filter: no filter works on a column the grid does not show.
+    pub fn toggle_hidden(&mut self, column: &str) {
+        match self.hidden.iter().position(|name| name == column) {
+            Some(ix) => {
+                self.hidden.remove(ix);
+            }
+            None => {
+                self.hidden.push(column.to_string());
+                self.column_filters.retain(|filter| filter.column != column);
+            }
+        }
+        self.refresh_fields();
+    }
+
+    pub fn is_hidden(&self, column: &str) -> bool {
+        self.hidden.iter().any(|name| name == column)
+    }
+
+    pub fn show_all_columns(&mut self) {
+        self.hidden.clear();
+        self.refresh_fields();
+    }
+
+    /// Shows every column and drops every filter: for a new result.
+    pub fn reset_columns(&mut self) {
+        self.column_filters.clear();
+        self.show_all_columns();
+    }
+
+    /// Sets the text a column's values must contain. Empty text filters nothing.
+    pub fn set_column_filter(&mut self, column: &str, text: String) {
+        if let Some(filter) = self
+            .column_filters
+            .iter_mut()
+            .find(|filter| filter.column == column)
+        {
+            filter.text = text;
+        } else {
+            self.column_filters.push(ColumnFilter {
+                column: column.to_string(),
+                text,
+            });
+        }
+        self.apply_view();
+    }
+
+    pub fn remove_column_filter(&mut self, column: &str) {
+        self.column_filters.retain(|filter| filter.column != column);
+        self.apply_view();
+    }
+
+    /// Whether a row must pass any column filter, rather than every one.
+    pub fn set_any_column(&mut self, any: bool) {
+        self.any_column = any;
+        self.apply_view();
     }
 
     /// Replaces the rows of a result grid: a new result starts unsorted.
@@ -151,14 +253,21 @@ impl RowsDelegate {
     /// order of the sort.
     fn apply_view(&mut self) {
         let needle = self.filter.trim().to_lowercase();
+        let filters: Vec<(&str, String)> = self
+            .column_filters
+            .iter()
+            .map(|filter| (filter.column.as_str(), filter.text.trim().to_lowercase()))
+            .filter(|(_, text)| !text.is_empty())
+            .collect();
         let mut rows: Vec<Map<String, Value>> = self
             .source
             .iter()
             .filter(|row| {
-                needle.is_empty()
+                (needle.is_empty()
                     || row
                         .values()
-                        .any(|value| display_text(value).to_lowercase().contains(&needle))
+                        .any(|value| display_text(value).to_lowercase().contains(&needle)))
+                    && passes_column_filters(row, &filters, self.any_column)
             })
             .cloned()
             .collect();
@@ -260,14 +369,14 @@ impl RowsDelegate {
     }
 
     /// The rows as they may be shown: a chart must not reveal what the grid hides.
+    /// Hidden columns are masked too.
     pub fn visible_rows(&self) -> Vec<Map<String, Value>> {
         let mut rows = self.rows.clone();
-        for col in 0..self.fields.len() {
-            let Some(category) = self.hidden_as(col) else {
+        for field in &self.all_fields {
+            let Some(category) = self.category_of(&field.name) else {
                 continue;
             };
-            let name = &self.fields[col].name;
-            for value in rows.iter_mut().filter_map(|row| row.get_mut(name)) {
+            for value in rows.iter_mut().filter_map(|row| row.get_mut(&field.name)) {
                 if !value.is_null() {
                     *value = Value::String(masking::mask(value, category));
                 }
@@ -276,11 +385,16 @@ impl RowsDelegate {
         rows
     }
 
-    fn hidden_as(&self, col: usize) -> Option<masking::Category> {
+    /// The category that hides a column's values, while masking is on.
+    fn category_of(&self, name: &str) -> Option<masking::Category> {
         if !self.masked {
             return None;
         }
-        masking::category(&self.fields.get(col)?.name)
+        masking::category(name)
+    }
+
+    fn hidden_as(&self, col: usize) -> Option<masking::Category> {
+        self.category_of(&self.fields.get(col)?.name)
     }
 
     /// Drops every staged change and closes any open cell editor.
@@ -306,11 +420,24 @@ impl RowsDelegate {
         }
     }
 
+    /// Whether a column holds numbers: by its PostgreSQL type where the engine
+    /// names one. Otherwise by its values, since SQLite and others name none.
     fn is_numeric(&self, col: usize) -> bool {
-        self.fields
-            .get(col)
-            .map(|field| pg_types::is_numeric(field.oid))
-            .unwrap_or(false)
+        let Some(field) = self.fields.get(col) else {
+            return false;
+        };
+        if pg_types::is_numeric(field.oid) {
+            return true;
+        }
+        let mut numbers = false;
+        for row in &self.rows {
+            match row.get(&field.name) {
+                Some(Value::Number(_)) => numbers = true,
+                Some(Value::Null) | None => {}
+                Some(_) => return false,
+            }
+        }
+        numbers
     }
 
     /// The stored value of a cell, or `Null` when the cell does not exist.
@@ -444,12 +571,31 @@ fn compare_cells(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
     }
 }
 
-fn row_action_button(link: Option<TableLink>, row_ix: usize) -> impl IntoElement {
+/// Whether a row passes the column filters: each filter's text must be in its
+/// column, and every filter must hold, or any one when `any` is set. A NULL
+/// cell contains no text, so it passes none.
+fn passes_column_filters(row: &Map<String, Value>, filters: &[(&str, String)], any: bool) -> bool {
+    let holds = |(column, text): &(&str, String)| {
+        row.get(*column).is_some_and(|value| {
+            !value.is_null() && display_text(value).to_lowercase().contains(text.as_str())
+        })
+    };
+    if filters.is_empty() {
+        true
+    } else if any {
+        filters.iter().any(holds)
+    } else {
+        filters.iter().all(holds)
+    }
+}
+
+fn row_action_button(link: Option<TableLink>, row_ix: usize, muted: Hsla) -> impl IntoElement {
     h_flex().size_full().justify_center().child(
         Button::new(("row-delete", row_ix))
             .ghost()
             .xsmall()
-            .icon(crate::ui::icon(gpui_kit::assets::IconName::Trash))
+            // Quiet until wanted: a trash icon on every row is noise.
+            .icon(crate::ui::icon(gpui_kit::assets::IconName::Trash).text_color(muted))
             .tooltip(i18n::t("data.deleteRow"))
             .on_click(move |_, window, cx| {
                 if let Some(link) = &link {
@@ -550,7 +696,7 @@ impl TableDelegate for RowsDelegate {
             .resizable(true);
         // Table tabs sort on the server, result grids on their own rows.
         let column = column.sortable();
-        if pg_types::is_numeric(field.oid) {
+        if self.is_numeric(col_ix) {
             column.text_right()
         } else {
             column
@@ -565,7 +711,8 @@ impl TableDelegate for RowsDelegate {
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         if col_ix >= self.fields.len() {
-            return row_action_button(self.link.clone(), row_ix).into_any_element();
+            return row_action_button(self.link.clone(), row_ix, cx.theme().muted_foreground)
+                .into_any_element();
         }
         if let Some(editor) = self
             .editing
@@ -1092,5 +1239,151 @@ mod tests {
         let staged = grid.paste(1, 1, "a\tb\nc\td");
         assert_eq!(staged, 1);
         assert_eq!(grid.edits.len(), 1);
+    }
+
+    /// Three people, each with a name and a full name.
+    fn people() -> RowsDelegate {
+        let fields = vec![
+            GridField {
+                name: "name".into(),
+                oid: TEXT,
+            },
+            GridField {
+                name: "fullname".into(),
+                oid: TEXT,
+            },
+        ];
+        let rows = [
+            ("Anna", "Anna Lee"),
+            ("Bob", "Bob Stone"),
+            ("Carl", "Carl Ray"),
+        ]
+        .into_iter()
+        .map(|(name, fullname)| {
+            let mut row = Map::new();
+            row.insert("name".into(), json!(name));
+            row.insert("fullname".into(), json!(fullname));
+            row
+        })
+        .collect();
+        RowsDelegate::new(fields, rows)
+    }
+
+    fn names(grid: &RowsDelegate) -> Vec<Value> {
+        grid.rows.iter().map(|row| row["name"].clone()).collect()
+    }
+
+    #[test]
+    fn a_column_filter_keeps_the_rows_whose_column_contains_its_text() {
+        let mut grid = people();
+        grid.set_column_filter("name", "A".into());
+        assert_eq!(names(&grid), vec![json!("Anna"), json!("Carl")]);
+        grid.set_column_filter("name", String::new());
+        assert_eq!(names(&grid).len(), 3);
+    }
+
+    #[test]
+    fn column_filters_must_all_hold_unless_any_is_chosen() {
+        let mut grid = people();
+        grid.set_column_filter("name", "a".into());
+        grid.set_column_filter("fullname", "stone".into());
+        assert!(grid.rows.is_empty());
+        grid.set_any_column(true);
+        assert_eq!(
+            names(&grid),
+            vec![json!("Anna"), json!("Bob"), json!("Carl")]
+        );
+    }
+
+    #[test]
+    fn a_null_cell_contains_no_text_for_a_filter() {
+        let mut grid = people();
+        grid.source[0].insert("name".into(), Value::Null);
+        grid.set_column_filter("name", "a".into());
+        assert_eq!(names(&grid), vec![json!("Carl")]);
+    }
+
+    #[test]
+    fn hiding_a_column_takes_its_filter_and_showing_it_brings_it_back() {
+        let mut grid = people();
+        grid.set_column_filter("fullname", "lee".into());
+        grid.toggle_hidden("fullname");
+        assert_eq!(grid.fields.len(), 1);
+        assert!(grid.column_filters.is_empty());
+        assert!(grid.is_hidden("fullname"));
+        // A hidden column keeps its values in the rows, for filters and exports.
+        assert_eq!(grid.rows[0]["fullname"], json!("Anna Lee"));
+        grid.toggle_hidden("fullname");
+        assert_eq!(grid.fields.len(), 2);
+    }
+
+    #[test]
+    fn new_columns_keep_the_hidden_ones_hidden() {
+        let mut grid = people();
+        grid.toggle_hidden("name");
+        grid.set_fields(people().all_fields);
+        let shown: Vec<&str> = grid
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(shown, vec!["fullname"]);
+    }
+
+    #[test]
+    fn the_sort_follows_its_column_when_another_column_is_hidden() {
+        let mut grid = people();
+        grid.local_sort = Some((1, true));
+        grid.apply_view();
+        assert_eq!(
+            names(&grid),
+            vec![json!("Carl"), json!("Bob"), json!("Anna")]
+        );
+        grid.toggle_hidden("name");
+        assert_eq!(grid.local_sort, Some((0, true)));
+    }
+
+    #[test]
+    fn a_reset_shows_every_column_and_drops_every_filter() {
+        let mut grid = people();
+        grid.toggle_hidden("name");
+        grid.set_column_filter("fullname", "a".into());
+        grid.reset_columns();
+        assert_eq!(grid.fields.len(), 2);
+        assert!(grid.column_filters.is_empty());
+        assert_eq!(grid.rows.len(), 3);
+    }
+
+    #[test]
+    fn copy_takes_the_rows_and_columns_on_screen() {
+        let mut grid = people();
+        grid.set_column_filter("name", "a".into());
+        grid.toggle_hidden("fullname");
+        // Anna and Carl pass the filter, and name is the only column shown.
+        grid.pick_start(0, 0);
+        grid.pick_over(1, 0, true);
+        let text = grid.copy_text(Format::Csv, Driver::Postgres, "\"people\"");
+        assert!(text.contains("Anna") && text.contains("Carl"));
+        assert!(!text.contains("Bob"));
+        assert!(!text.contains("Anna Lee"));
+    }
+
+    #[test]
+    fn a_hidden_sensitive_column_stays_masked_in_a_chart() {
+        let row = json!({"email": "an@x.vn", "name": "Anna"});
+        let fields = vec![
+            GridField {
+                name: "email".into(),
+                oid: TEXT,
+            },
+            GridField {
+                name: "name".into(),
+                oid: TEXT,
+            },
+        ];
+        let mut grid = RowsDelegate::new(fields, vec![row.as_object().unwrap().clone()]);
+        grid.masked = true;
+        grid.toggle_hidden("email");
+        assert_eq!(grid.visible_rows()[0]["email"], "a***@x.vn");
     }
 }

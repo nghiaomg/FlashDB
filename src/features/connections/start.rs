@@ -8,9 +8,8 @@ use crate::core::model::profile::Profile;
 use crate::core::sql::dialect::driver_label;
 use crate::i18n;
 use crate::ui;
-use crate::ui::logo::{driver_card, driver_logo};
+use crate::ui::logo::driver_logo;
 use gpui_kit::assets::IconName;
-use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
@@ -29,24 +28,21 @@ impl AppView {
         if self.local_servers.is_empty() {
             return None;
         }
-        let servers = self
+        let rows: Vec<AnyElement> = self
             .local_servers
             .clone()
             .into_iter()
             .enumerate()
             .map(|(index, driver)| {
-                let theme = cx.theme();
+                let muted = cx.theme().muted_foreground;
                 h_flex()
-                    .flex_1()
-                    .min_w(px(300.))
-                    .gap_3()
+                    .w_full()
+                    .min_w_0()
+                    .h(px(52.))
                     .px_3()
-                    .py_2()
+                    .gap_3()
                     .items_center()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(driver_logo(driver, px(28.), cx))
+                    .child(driver_logo(driver, px(24.), cx))
                     .child(
                         v_flex()
                             .flex_1()
@@ -59,7 +55,7 @@ impl AppView {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(muted)
                                     .child(format!("localhost:{}", driver.default_port())),
                             ),
                     )
@@ -72,8 +68,9 @@ impl AppView {
                                 this.connect_local(driver, window, cx)
                             })),
                     )
+                    .into_any_element()
             })
-            .collect::<Vec<_>>();
+            .collect();
         Some(
             v_flex()
                 .gap_2()
@@ -82,20 +79,23 @@ impl AppView {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(i18n::t("start.localTitle")),
                 )
-                .child(h_flex().flex_wrap().gap_2().children(servers)),
+                .child(ui::cell_grid(1, rows, cx)),
         )
     }
 
     pub(crate) fn render_start(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme();
-        let (muted, soft) = (theme.muted_foreground, theme.secondary);
-        // One frame: the tinted box itself, without a border on top of it.
+        let (muted, border) = {
+            let theme = cx.theme();
+            (theme.muted_foreground, theme.border)
+        };
+        // One row: the words on the left, the one action on the right.
         let sample = h_flex()
             .gap_4()
             .p_4()
             .items_center()
-            .rounded_xl()
-            .bg(soft)
+            .rounded_lg()
+            .border_1()
+            .border_color(border)
             .child(
                 v_flex()
                     .flex_1()
@@ -115,7 +115,7 @@ impl AppView {
                     .label(i18n::t("start.sampleButton"))
                     .on_click(cx.listener(|this, _, window, cx| this.open_sample(window, cx))),
             );
-        let kinds = [
+        let kinds: Vec<AnyElement> = [
             (Driver::Postgres, "PostgreSQL".to_string()),
             (Driver::MySql, "MySQL / MariaDB".to_string()),
             (Driver::DuckDb, i18n::t("start.duckFile")),
@@ -126,11 +126,29 @@ impl AppView {
         .into_iter()
         .enumerate()
         .map(|(index, (driver, label))| {
-            driver_card(("start-kind", index), driver, label, false, cx).on_click(cx.listener(
-                move |this, _, window, cx| this.open_new_connection(driver, false, window, cx),
-            ))
+            Button::new(("start-kind", index))
+                .ghost()
+                .w_full()
+                .h(px(52.))
+                .px_3()
+                .gap_3()
+                .justify_start()
+                .rounded_none()
+                .child(driver_logo(driver, px(24.), cx))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_new_connection(driver, false, window, cx)
+                }))
+                .into_any_element()
         })
-        .collect::<Vec<_>>();
+        .collect();
         let local = self.render_local_servers(cx);
         let column = v_flex()
             .w_full()
@@ -141,20 +159,14 @@ impl AppView {
             .gap_6()
             .child(
                 v_flex()
-                    .items_center()
-                    .gap_2()
+                    .gap_1()
                     .child(
                         div()
                             .text_2xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(i18n::t("start.title")),
                     )
-                    .child(
-                        div()
-                            .text_center()
-                            .text_color(muted)
-                            .child(i18n::t("start.subtitle")),
-                    ),
+                    .child(div().text_color(muted).child(i18n::t("start.subtitle"))),
             )
             .children(local)
             .child(sample)
@@ -166,11 +178,11 @@ impl AppView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(i18n::t("start.ownTitle")),
                     )
-                    // Three to a row, so the cards keep their width as the window narrows.
-                    .child(div().grid().grid_cols(3).gap_2().children(kinds))
+                    // Three to a row, so the cells keep their width as the window narrows.
+                    .child(ui::cell_grid(3, kinds, cx))
                     .child(
                         h_flex()
-                            .gap_2()
+                            .gap_1()
                             .child(
                                 Button::new("start-url")
                                     .ghost()
@@ -190,17 +202,6 @@ impl AppView {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.import_connections(window, cx)
                                     })),
-                            )
-                            .child(
-                                Button::new("start-export")
-                                    .ghost()
-                                    .small()
-                                    .icon(ui::icon(IconName::Save))
-                                    .label(i18n::t("connections.export"))
-                                    .disabled(self.profiles.is_empty())
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.export_connections(cx)),
-                                    ),
                             ),
                     ),
             );

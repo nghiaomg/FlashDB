@@ -137,7 +137,8 @@ impl AppView {
                     i18n::t("empty.noConnectionDescription"),
                     cx,
                 ))
-                .child(self.render_home_connections(cx)),
+                .child(self.render_home_connections(cx))
+                .child(self.render_export_connections(cx)),
         };
         div().id("home").size_full().overflow_y_scroll().child(page)
     }
@@ -162,25 +163,35 @@ impl AppView {
         if tools.is_empty() {
             return None;
         }
-        let grid = div().grid().grid_cols(3).gap_3();
-        Some(grid.children(tools.into_iter().map(|tool| {
-            let (id, label, icon) = tool.face();
-            tile(id)
-                .min_w_0()
-                .child(badge(icon, cx))
-                .child(div().min_w_0().child(i18n::t(label)))
-                .on_click(cx.listener(move |this, _, window, cx| match tool {
-                    Tool::Monitor => this.open_server_monitor(window, cx),
-                    Tool::Health => this.open_table_health(cx),
-                    Tool::Builder => this.open_query_builder(window, cx),
-                    Tool::NewTable => this.open_table_designer(window, cx),
-                    Tool::Diagram => this.open_er_diagram(window, cx),
-                    Tool::Compare => this.open_diff(window, cx),
-                    Tool::Lint => this.open_schema_lint(window, cx),
-                    Tool::Backup => this.open_backup(window, cx),
-                    Tool::Profile => this.open_profile(window, cx),
-                }))
-        })))
+        let cells: Vec<AnyElement> = tools
+            .into_iter()
+            .map(|tool| {
+                let (id, label, icon) = tool.face();
+                tile(id)
+                    .child(ui::icon(icon).text_color(cx.theme().muted_foreground))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(i18n::t(label)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| match tool {
+                        Tool::Monitor => this.open_server_monitor(window, cx),
+                        Tool::Health => this.open_table_health(cx),
+                        Tool::Builder => this.open_query_builder(window, cx),
+                        Tool::NewTable => this.open_table_designer(window, cx),
+                        Tool::Diagram => this.open_er_diagram(window, cx),
+                        Tool::Compare => this.open_diff(window, cx),
+                        Tool::Lint => this.open_schema_lint(window, cx),
+                        Tool::Backup => this.open_backup(window, cx),
+                        Tool::Profile => this.open_profile(window, cx),
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        Some(ui::cell_grid(3, cells, cx))
     }
 
     fn render_home_tables(&self, connection_id: &str, cx: &mut Context<Self>) -> Div {
@@ -317,18 +328,29 @@ impl AppView {
         }))
     }
 
-    /// Connection cards in two equal columns, with the add button as the last
-    /// cell, so a row never leaves the page's right side empty.
+    /// Saves the saved connections as a file a team can import. Passwords stay out.
+    fn render_export_connections(&self, cx: &mut Context<Self>) -> Div {
+        h_flex().justify_end().child(
+            Button::new("home-export-connections")
+                .ghost()
+                .small()
+                .icon(ui::icon(IconName::Save))
+                .label(i18n::t("connections.export"))
+                .on_click(cx.listener(|this, _, _, cx| this.export_connections(cx))),
+        )
+    }
+
+    /// The saved connections in two columns, with the add cell last.
     fn render_home_connections(&self, cx: &mut Context<Self>) -> Div {
-        div()
-            .grid()
-            .grid_cols(2)
-            .gap_3()
-            .children(self.profiles.iter().enumerate().map(|(index, profile)| {
+        let mut cells: Vec<AnyElement> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(index, profile)| {
                 let id = profile.config.id.clone();
                 let accent = rgb(parse_hex_color(&profile.accent()));
                 tile(("home-connection", index))
-                    .w_full()
+                    .h(px(56.))
                     .child(
                         // The button centres its content, so the row is
                         // full width and starts at the left edge.
@@ -363,35 +385,26 @@ impl AppView {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.connect(id.clone(), cx)))
-            }))
-            .child({
-                let add = tile("home-add-connection")
-                    .w_full()
-                    .border_dashed()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_start()
-                            .gap_3()
-                            .child(badge(IconName::Plus, cx))
-                            .child(
-                                div()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(i18n::t("chat.addConnection")),
-                            ),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_connection_dialog(None, window, cx)
-                    }));
-                // With an odd count of cells the add tile takes the whole row,
-                // so no row is left half empty.
-                if self.profiles.len().is_multiple_of(2) {
-                    add.col_span_full()
-                } else {
-                    add
-                }
+                    .into_any_element()
             })
+            .collect();
+        cells.push(
+            tile("home-add-connection")
+                .h(px(56.))
+                .child(ui::icon(IconName::Plus).text_color(cx.theme().muted_foreground))
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(i18n::t("chat.addConnection")),
+                )
+                .on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.open_connection_dialog(None, window, cx)
+                    }),
+                )
+                .into_any_element(),
+        );
+        ui::cell_grid(2, cells, cx)
     }
 }
 
@@ -411,49 +424,37 @@ fn heading(title: String, subtitle: String, cx: &App) -> Div {
         )
 }
 
-/// A large thing to click. It is a button, so the keyboard reaches it and
-/// Enter and Space press it.
+/// A cell to click. It is a button, so the keyboard reaches it and Enter and
+/// Space press it.
 fn tile(id: impl Into<ElementId>) -> Button {
     Button::new(id)
-        .outline()
-        .h_auto()
+        .ghost()
+        .w_full()
+        .h(px(44.))
         .px_3()
-        .py_3()
-        .gap_3()
-        .rounded_lg()
+        .gap_2()
+        .rounded_none()
         .justify_start()
 }
 
-fn badge(icon: IconName, cx: &App) -> Div {
-    div()
-        .p_2()
-        .rounded_md()
-        .bg(cx.theme().secondary)
-        .child(ui::icon(icon))
-}
-
-/// A titled list, one of the two columns under the tools.
+/// A titled list, one of the two columns under the tools. Its heading has a
+/// hairline under it; the list needs no frame of its own.
 fn panel(title: String, icon: IconName, cx: &App) -> Div {
-    v_flex()
-        .min_w_0()
-        .p_3()
-        .gap_1()
-        .rounded_lg()
-        .border_1()
-        .border_color(cx.theme().border)
-        .child(
-            h_flex()
-                .gap_2()
-                .px_2()
-                .pb_2()
-                .items_center()
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(ui::icon(icon)),
-                )
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
-        )
+    v_flex().min_w_0().gap_1().child(
+        h_flex()
+            .gap_2()
+            .px_2()
+            .pb_2()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(ui::icon(icon)),
+            )
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title)),
+    )
 }
 
 /// One row of a list: a button, so it takes the keyboard too.

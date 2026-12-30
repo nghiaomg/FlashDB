@@ -335,16 +335,12 @@ impl AppView {
                 ))
             });
 
-        // The logo sits on a small tile so every database has the same frame.
+        // The logo sits in a fixed box, so the names of every row line up.
         let tile = h_flex()
             .size(px(30.))
             .flex_shrink_0()
             .justify_center()
             .items_center()
-            .rounded_md()
-            .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
             .child(driver_logo(profile.config.driver, px(18.), cx));
 
         h_flex()

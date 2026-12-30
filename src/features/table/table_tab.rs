@@ -27,6 +27,7 @@ use crate::ui;
 use crate::ui::grid::{
     RowsDelegate, TableLink, copy_bar, fields_from_reply, primary_key_names, rows_from_reply,
 };
+use crate::ui::grid_tools::GridTools;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::WindowExt as _;
@@ -53,6 +54,8 @@ pub struct TableTab {
     pub error: Option<SharedString>,
     pub filter: Entity<InputState>,
     pub grid: Entity<TableState<RowsDelegate>>,
+    /// Hides columns and filters the loaded rows, on screen only.
+    pub grid_tools: Entity<GridTools>,
     /// Filter text the current page was loaded with.
     pub applied_filter: String,
     pub driver: Driver,
@@ -86,10 +89,13 @@ impl TableTab {
         let filter_events = cx.subscribe_in(
             &filter,
             window,
-            move |this, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
+            move |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => {
                     this.apply_table_filter(id, cx);
                 }
+                // The Apply button shows while the text differs from the applied one.
+                InputEvent::Change => cx.notify(),
+                _ => {}
             },
         );
         let mut delegate = RowsDelegate::new(Vec::new(), Vec::new());
@@ -114,6 +120,7 @@ impl TableTab {
             }),
         });
         let grid = cx.new(|cx| TableState::new(delegate, window, cx));
+        let grid_tools = cx.new(|_| GridTools::new(grid.clone()));
         Self {
             connection_id,
             schema,
@@ -124,6 +131,7 @@ impl TableTab {
             error: None,
             filter,
             grid,
+            grid_tools,
             applied_filter: String::new(),
             driver,
             columns: Vec::new(),
@@ -149,7 +157,7 @@ impl TableTab {
                 &[
                     ("page", (self.page + 1).to_string()),
                     ("pages", page_count.to_string()),
-                    ("total", total.to_string()),
+                    ("total", crate::ui::numbers::count_text(total)),
                 ],
             ),
             None => String::new(),
@@ -268,6 +276,7 @@ impl TableTab {
         let app = cx.entity();
         let loading = self.loading;
         let postgres = self.driver == Driver::Postgres;
+        let show_create_here = matches!(self.driver, Driver::Postgres | Driver::MySql);
         let (connection, schema, table) = (
             self.connection_id.clone(),
             self.schema.clone(),
@@ -279,17 +288,28 @@ impl TableTab {
             .icon(ui::icon(IconName::Ellipsis))
             .disabled(loading)
             .dropdown_menu(move |menu, _, _| {
-                menu.item(ui::menu_item(
-                    &app,
-                    i18n::t("data.importCsv"),
-                    move |this, window, cx| this.open_csv_import(id, window, cx),
-                ))
-                .item(ui::menu_item(
-                    &app,
-                    i18n::t("table.renameColumn"),
-                    move |this, window, cx| this.open_rename_column_dialog(id, window, cx),
-                ))
-                .when(postgres, |menu| {
+                // Rename stays the second entry; Show CREATE follows it.
+                let menu = menu
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::t("data.importCsv"),
+                        move |this, window, cx| this.open_csv_import(id, window, cx),
+                    ))
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::t("table.renameColumn"),
+                        move |this, window, cx| this.open_rename_column_dialog(id, window, cx),
+                    ));
+                let menu = if show_create_here {
+                    menu.item(ui::menu_item(
+                        &app,
+                        i18n::t("table.showCreate"),
+                        move |this, window, cx| this.show_create(id, window, cx),
+                    ))
+                } else {
+                    menu
+                };
+                let menu = if postgres {
                     let target = (connection.clone(), schema.clone(), table.clone());
                     let grant_target = target.clone();
                     let impact_target = target.clone();
@@ -414,18 +434,20 @@ impl TableTab {
                             )
                         },
                     ))
-                })
-                .separator()
-                .item(ui::menu_item(
-                    &app,
-                    i18n::tv("data.seed", &[("count", "10".to_string())]),
-                    move |this, window, cx| this.seed_table(id, 10, window, cx),
-                ))
-                .item(ui::menu_item(
-                    &app,
-                    i18n::tv("data.seed", &[("count", "100".to_string())]),
-                    move |this, window, cx| this.seed_table(id, 100, window, cx),
-                ))
+                } else {
+                    menu
+                };
+                menu.separator()
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::tv("data.seed", &[("count", "10".to_string())]),
+                        move |this, window, cx| this.seed_table(id, 10, window, cx),
+                    ))
+                    .item(ui::menu_item(
+                        &app,
+                        i18n::tv("data.seed", &[("count", "100".to_string())]),
+                        move |this, window, cx| this.seed_table(id, 100, window, cx),
+                    ))
             });
 
         let header = h_flex()
@@ -487,6 +509,9 @@ impl TableTab {
             })
             .child(export);
 
+        // Enter applies the filter, so its button shows only while there is a
+        // change to apply.
+        let filter_pending = self.filter.read(cx).value().as_ref() != self.applied_filter.as_str();
         let toolbar = h_flex()
             .gap_2()
             .items_center()
@@ -498,18 +523,23 @@ impl TableTab {
                     .flex_shrink_0()
                     .child(Input::new(&self.filter).small().cleanable(true)),
             )
-            .child(
-                Button::new(("filter-apply", id))
-                    .outline()
-                    .small()
-                    .label(i18n::t("data.applyFilter"))
-                    .disabled(self.loading)
-                    .on_click(cx.listener(move |this, _, _, cx| this.apply_table_filter(id, cx))),
-            )
+            .when(filter_pending, |row| {
+                row.child(
+                    Button::new(("filter-apply", id))
+                        .outline()
+                        .small()
+                        .label(i18n::t("data.applyFilter"))
+                        .disabled(self.loading)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.apply_table_filter(id, cx)),
+                        ),
+                )
+            })
             .when(editable && picked_rows > 0, |row| {
                 row.child(
                     Button::new(("table-delete-picked", id))
-                        .ghost()
+                        .danger()
+                        .outline()
                         .small()
                         .icon(ui::icon(IconName::Trash))
                         .label(i18n::tv(
@@ -521,21 +551,6 @@ impl TableTab {
                         })),
                 )
             })
-            .when(
-                matches!(self.driver, Driver::Postgres | Driver::MySql),
-                |row| {
-                    row.child(
-                        Button::new(("table-create", id))
-                            .ghost()
-                            .small()
-                            .icon(ui::icon(IconName::FileText))
-                            .label(i18n::t("table.showCreate"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.show_create(id, window, cx);
-                            })),
-                    )
-                },
-            )
             .when(self.driver == Driver::MongoDb, |row| {
                 let (connection, schema, collection) = (
                     self.connection_id.clone(),
@@ -623,6 +638,7 @@ impl TableTab {
             .child(header)
             .child(toolbar)
             .children(error)
+            .child(self.grid_tools.clone())
             .child(copy_bar(&self.grid, self.driver, target, cx))
             .child(
                 div()
@@ -992,8 +1008,8 @@ impl AppView {
                         let rows = rows_from_reply(&preview);
                         view.grid.update(cx, |grid, cx| {
                             let delegate = grid.delegate_mut();
-                            delegate.fields = fields;
-                            delegate.rows = rows;
+                            delegate.set_fields(fields);
+                            delegate.load_rows(rows);
                             delegate.references = references
                                 .into_iter()
                                 .map(|key| (key.column.clone(), key))

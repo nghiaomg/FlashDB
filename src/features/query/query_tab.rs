@@ -19,6 +19,7 @@ use crate::ui;
 use crate::ui::grid::{
     GridField, RowsDelegate, copy_bar as grid_copy_bar, fields_from_reply, rows_from_reply,
 };
+use crate::ui::grid_tools::GridTools;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -76,6 +77,8 @@ pub struct QueryTab {
     pub history: HistoryPanel,
     pub editor: Entity<EditorState>,
     pub grid: Entity<TableState<RowsDelegate>>,
+    /// Hides columns and filters the result's rows, on screen only.
+    pub grid_tools: Entity<GridTools>,
     pub plan: Option<Value>,
     pub message: SharedString,
     pub error: Option<SharedString>,
@@ -124,6 +127,7 @@ impl QueryTab {
         });
         let grid =
             cx.new(|cx| TableState::new(RowsDelegate::new(Vec::new(), Vec::new()), window, cx));
+        let grid_tools = cx.new(|_| GridTools::new(grid.clone()));
         let result_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder(i18n::t("query.filterResults")));
         let filter_events = cx.subscribe(&result_filter, |this, input, event: &InputEvent, cx| {
@@ -137,6 +141,7 @@ impl QueryTab {
             history: HistoryPanel::new(window, cx),
             editor,
             grid,
+            grid_tools,
             plan: None,
             message: SharedString::default(),
             error: None,
@@ -160,9 +165,11 @@ impl QueryTab {
         let (fields, rows) = (result.fields.clone(), result.rows.clone());
         self.shown = index;
         self.message = result.message.clone();
+        // A new result starts with every column shown and no filter.
+        self.grid_tools.update(cx, |tools, cx| tools.reset(cx));
         self.grid.update(cx, |grid, cx| {
             let delegate = grid.delegate_mut();
-            delegate.fields = fields;
+            delegate.set_fields(fields);
             delegate.load_rows(rows);
             grid.refresh(cx);
         });
@@ -238,6 +245,13 @@ impl QueryTab {
                     move |this, _, cx| this.copy_tab_markdown(id, cx),
                 ))
             });
+        // The shortcut is the run button's tooltip, so the bar has no hint text.
+        let shortcut = if cfg!(target_os = "macos") {
+            "Cmd + Enter"
+        } else {
+            "Ctrl + Enter"
+        };
+        // Editor actions on the left, and what the query does with its text.
         let toolbar = h_flex()
             .gap_2()
             .items_center()
@@ -250,6 +264,7 @@ impl QueryTab {
                     .small()
                     .icon(ui::icon(IconName::Play))
                     .label(i18n::t("query.run"))
+                    .tooltip(shortcut)
                     .loading(running)
                     .disabled(running)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -268,7 +283,7 @@ impl QueryTab {
             })
             .child(
                 Button::new(("explain", id))
-                    .outline()
+                    .ghost()
                     .small()
                     .label(i18n::t("query.explain"))
                     .disabled(running)
@@ -286,6 +301,18 @@ impl QueryTab {
                         this.format_tab_sql(id, window, cx);
                     })),
             )
+            // A read-only connection gives every statement its own transaction.
+            .children((is_sql && !in_transaction && !read_only).then(|| {
+                Button::new(("begin", id))
+                    .ghost()
+                    .small()
+                    .label(i18n::t("transaction.begin"))
+                    .disabled(running)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_query(id, "BEGIN".to_string(), false, cx);
+                    }))
+            }))
+            .child(ui::divider(cx))
             .child(
                 Button::new(("open-sql", id))
                     .ghost()
@@ -307,27 +334,6 @@ impl QueryTab {
                         this.save_text_file("query.sql", sql, cx);
                     })),
             )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(if cfg!(target_os = "macos") {
-                        "Cmd + Enter"
-                    } else {
-                        "Ctrl + Enter"
-                    }),
-            )
-            // A read-only connection gives every statement its own transaction.
-            .children((is_sql && !in_transaction && !read_only).then(|| {
-                Button::new(("begin", id))
-                    .ghost()
-                    .small()
-                    .label(i18n::t("transaction.begin"))
-                    .disabled(running)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.run_query(id, "BEGIN".to_string(), false, cx);
-                    }))
-            }))
             .child(div().flex_1())
             .children(is_sql.then(|| {
                 Button::new(("multi-env", id))
@@ -346,7 +352,13 @@ impl QueryTab {
                     .icon(ui::icon(IconName::Clock))
                     .label(i18n::t("query.history"))
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_history(id, cx))),
-            )
+            );
+
+        // What a result offers. These act on its rows, so they sit by the status line.
+        let result_actions = h_flex()
+            .gap_1()
+            .items_center()
+            .flex_shrink_0()
             .child(
                 Button::new(("stats", id))
                     .ghost()
@@ -366,8 +378,8 @@ impl QueryTab {
                     .disabled(!has_rows)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_chart(id, cx))),
             )
-            .when(has_sensitive, |toolbar| {
-                toolbar.child(
+            .when(has_sensitive, |row| {
+                row.child(
                     Button::new(("mask", id))
                         .ghost()
                         .small()
@@ -403,6 +415,15 @@ impl QueryTab {
                 .child(self.message.clone()),
         };
 
+        // The status on the left, what the result offers on the right.
+        let status_row = h_flex()
+            .w_full()
+            .gap_3()
+            .items_center()
+            .justify_between()
+            .child(div().flex_1().min_w_0().child(status))
+            .child(result_actions);
+
         let stats = (self.show_stats && self.plan.is_none()).then(|| {
             let delegate = self.grid.read(cx).delegate();
             let lines: Vec<String> = delegate
@@ -430,7 +451,7 @@ impl QueryTab {
                 } else {
                     self.message.to_string()
                 };
-                ui::placeholder(IconName::SquareTerminal, text, cx)
+                ui::placeholder(text, cx)
                     .border_1()
                     .border_color(cx.theme().border)
                     .rounded_lg()
@@ -454,6 +475,7 @@ impl QueryTab {
                                 .child(Input::new(&self.result_filter).small()),
                         ),
                     )
+                    .child(self.grid_tools.clone())
                     .child(grid_copy_bar(
                         &self.grid,
                         self.driver,
@@ -560,7 +582,7 @@ impl QueryTab {
             .child(Editor::new(&self.editor).h(px(190.)))
             .child(toolbar)
             .children(transaction)
-            .child(status)
+            .child(status_row)
             .children(fix)
             .children(stats)
             .children(strip)
