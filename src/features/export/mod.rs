@@ -25,7 +25,7 @@ const SWEEP_EVERY: Duration = Duration::from_millis(1400);
 pub struct ExportJob {
     id: u64,
     pub file: SharedString,
-    /// Rows written so far.
+    /// Rows read so far, kept or not.
     pub rows: u64,
     /// Rows the export writes, once they are counted. The rows of a query are
     /// not counted before they are written, so for those this stays `None`.

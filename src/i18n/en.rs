@@ -1262,13 +1262,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Not run: the command was not in a form the app can check.",
     ),
     ("export.busy", "Another export is running."),
-    (
-        "export.running",
-        "Exporting to {file}: {count} rows written",
-    ),
+    ("export.running", "Exporting to {file}: {count} rows read"),
     (
         "export.running_of",
-        "Exporting to {file}: {count} of {total} rows written ({percent}%)",
+        "Exporting to {file}: {count} of {total} rows read ({percent}%)",
     ),
     ("export.done", "Exported {count} rows to {path}"),
     ("plan.bottleneck", "BOTTLENECK"),

@@ -5,6 +5,7 @@ pub mod copy;
 pub mod engine;
 pub mod export;
 pub mod format;
+pub mod grid_filter;
 pub mod llm;
 pub mod model;
 pub mod number;

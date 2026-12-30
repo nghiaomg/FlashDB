@@ -6,6 +6,7 @@
 
 use crate::core::copy::{self, Format};
 use crate::core::format::display_text;
+use crate::core::grid_filter::{ColumnFilter, GridView};
 use crate::core::model::driver::Driver;
 use crate::core::model::snapshot::ForeignKey;
 use crate::core::sql::sql_builders::PendingCellEdit;
@@ -91,13 +92,7 @@ pub struct CellUndo {
     pub before: Option<PendingCellEdit>,
 }
 
-/// Text that a column's values must contain, ignoring case: a `%text%` match
-/// over the rows the grid holds. It runs no query.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ColumnFilter {
-    pub column: String,
-    pub text: String,
-}
+static NULL: Value = Value::Null;
 
 #[derive(Default)]
 pub struct RowsDelegate {
@@ -134,7 +129,7 @@ pub struct RowsDelegate {
     picking: bool,
     /// Every row of a result grid, before the filter and the sort.
     pub source: Vec<Map<String, Value>>,
-    /// Text the rows of a result grid must contain, in any cell.
+    /// Text the rows of a result grid must contain, in any shown cell.
     pub filter: String,
     /// Column index and whether it sorts descending, for a result grid.
     pub local_sort: Option<(usize, bool)>,
@@ -186,6 +181,10 @@ impl RowsDelegate {
                 self.hidden.remove(ix);
             }
             None => {
+                // The grid keeps one column on screen, so there is always one to show.
+                if self.fields.len() <= 1 {
+                    return;
+                }
                 self.hidden.push(column.to_string());
                 self.column_filters.retain(|filter| filter.column != column);
             }
@@ -206,6 +205,16 @@ impl RowsDelegate {
     pub fn reset_columns(&mut self) {
         self.column_filters.clear();
         self.show_all_columns();
+    }
+
+    /// What the grid shows, for copies and exports: its columns, text and filters.
+    pub fn view(&self) -> GridView {
+        GridView {
+            shown: self.fields.iter().map(|field| field.name.clone()).collect(),
+            text: self.filter.clone(),
+            columns: self.column_filters.clone(),
+            any_column: self.any_column,
+        }
     }
 
     /// Sets the text a column's values must contain. Empty text filters nothing.
@@ -252,23 +261,16 @@ impl RowsDelegate {
     /// The rows the grid shows: the loaded rows that pass the filter, in the
     /// order of the sort.
     fn apply_view(&mut self) {
-        let needle = self.filter.trim().to_lowercase();
-        let filters: Vec<(&str, String)> = self
-            .column_filters
+        let source: Vec<String> = self
+            .all_fields
             .iter()
-            .map(|filter| (filter.column.as_str(), filter.text.trim().to_lowercase()))
-            .filter(|(_, text)| !text.is_empty())
+            .map(|field| field.name.clone())
             .collect();
+        let view = self.view().compile(&source);
         let mut rows: Vec<Map<String, Value>> = self
             .source
             .iter()
-            .filter(|row| {
-                (needle.is_empty()
-                    || row
-                        .values()
-                        .any(|value| display_text(value).to_lowercase().contains(&needle)))
-                    && passes_column_filters(row, &filters, self.any_column)
-            })
+            .filter(|row| view.keeps(|column| row.get(&source[column]).unwrap_or(&NULL)))
             .cloned()
             .collect();
         if let Some((col, descending)) = self.local_sort
@@ -568,24 +570,6 @@ fn compare_cells(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
         (Some(x), Some(y)) => display_text(x)
             .to_lowercase()
             .cmp(&display_text(y).to_lowercase()),
-    }
-}
-
-/// Whether a row passes the column filters: each filter's text must be in its
-/// column, and every filter must hold, or any one when `any` is set. A NULL
-/// cell contains no text, so it passes none.
-fn passes_column_filters(row: &Map<String, Value>, filters: &[(&str, String)], any: bool) -> bool {
-    let holds = |(column, text): &(&str, String)| {
-        row.get(*column).is_some_and(|value| {
-            !value.is_null() && display_text(value).to_lowercase().contains(text.as_str())
-        })
-    };
-    if filters.is_empty() {
-        true
-    } else if any {
-        filters.iter().any(holds)
-    } else {
-        filters.iter().all(holds)
     }
 }
 
@@ -1366,6 +1350,26 @@ mod tests {
         assert!(text.contains("Anna") && text.contains("Carl"));
         assert!(!text.contains("Bob"));
         assert!(!text.contains("Anna Lee"));
+    }
+
+    #[test]
+    fn a_hidden_column_is_not_searched_by_the_text_filter() {
+        let mut grid = people();
+        grid.toggle_hidden("fullname");
+        grid.filter = "lee".into();
+        grid.apply_view();
+        assert!(grid.rows.is_empty());
+        grid.toggle_hidden("fullname");
+        assert_eq!(grid.rows.len(), 1);
+    }
+
+    #[test]
+    fn the_last_shown_column_stays_shown() {
+        let mut grid = people();
+        grid.toggle_hidden("name");
+        grid.toggle_hidden("fullname");
+        assert_eq!(grid.fields.len(), 1);
+        assert!(!grid.is_hidden("fullname"));
     }
 
     #[test]

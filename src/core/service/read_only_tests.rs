@@ -444,6 +444,71 @@ async fn a_table_export_counts_its_rows_first() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+/// A whole-table export writes only the rows and columns the grid shows. It
+/// still reads every row of the table, so its progress reaches the total.
+#[tokio::test]
+async fn a_table_export_follows_the_grid_view() {
+    use crate::core::grid_filter::{ColumnFilter, GridView};
+    let directory = std::env::temp_dir().join(format!("flashdb-table-view-{}", std::process::id()));
+    let backend = Backend::new(Store::open(directory.join("flashdb.json")).unwrap());
+    let profile = Profile {
+        config: ConnectionConfig {
+            id: "view".into(),
+            driver: Driver::DuckDb,
+            database: ":memory:".into(),
+            ..ConnectionConfig::default()
+        },
+        ..Profile::default()
+    };
+    prefs::set_connections(&backend.store, &[profile]);
+    assert_eq!(connection_connect(&backend, "view").await["ok"], true);
+    let created = query_run(
+        &backend,
+        "view",
+        "CREATE TABLE viewed AS SELECT range AS n, 'x' || range AS label FROM range(1500)",
+    )
+    .await;
+    assert_eq!(created["ok"], true, "{created}");
+    let table = PreviewRequest {
+        schema: "main".into(),
+        table: "viewed".into(),
+        ..PreviewRequest::default()
+    };
+    // Only the label is shown, and only the rows whose n has a 7 in it.
+    let view = GridView {
+        shown: vec!["label".into()],
+        text: String::new(),
+        columns: vec![ColumnFilter {
+            column: "n".into(),
+            text: "7".into(),
+        }],
+        any_column: false,
+    };
+    let rows = ExportRows::table("SELECT * FROM viewed", table).with_view(view);
+    let progress = ExportProgress::default();
+    let path = directory.join("viewed.csv");
+    let reply = query_export(
+        &backend,
+        "v",
+        "view",
+        &rows,
+        path.clone(),
+        FileFormat::Csv,
+        &progress,
+    )
+    .await;
+    let kept = (0..1500).filter(|n| n.to_string().contains('7')).count();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let _ = std::fs::remove_dir_all(directory);
+    assert_eq!(reply["rows"], kept, "{reply}");
+    assert_eq!(progress.total.load(Ordering::Relaxed), 1500);
+    assert_eq!(progress.written.load(Ordering::Relaxed), 1500);
+    assert_eq!(text.lines().next(), Some("label"), "{text}");
+    assert_eq!(text.lines().count(), kept + 1, "{text}");
+    assert!(text.lines().any(|line| line == "x7"), "{text}");
+    assert!(!text.lines().any(|line| line == "x8"), "{text}");
+}
+
 /// The preview shows old and new values, and nothing is written.
 #[tokio::test]
 async fn a_dry_run_previews_and_writes_nothing() {

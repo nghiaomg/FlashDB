@@ -159,15 +159,22 @@ impl Render for GridTools {
                 .label(i18n::t("grid.columns"))
                 .dropdown_menu(move |menu, _, _| {
                     let mut menu = menu;
+                    // The grid keeps one column on screen, so the last one cannot be hidden.
+                    let shown_count = all
+                        .iter()
+                        .filter(|field| !hidden.contains(&field.name))
+                        .count();
                     for field in &all {
                         let name = field.name.clone();
                         let toggled = name.clone();
                         let shown = !hidden.contains(&name);
+                        let last_shown = shown && shown_count <= 1;
                         menu = menu.item(
                             ui::menu_item(&view, name, move |this, _, cx| {
                                 this.toggle_column(&toggled, cx)
                             })
-                            .checked(shown),
+                            .checked(shown)
+                            .disabled(last_shown),
                         );
                     }
                     if !hidden.is_empty() {

@@ -5,6 +5,7 @@ use super::query::open_read_only;
 use super::{Backend, PreviewRequest, active_connection, effective_config, fail};
 use crate::core::engine::drivers::Conn;
 use crate::core::export::{FileFormat, RowWriter};
+use crate::core::grid_filter::GridView;
 use crate::core::model::driver::Driver;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -60,6 +61,8 @@ pub async fn dump_session(backend: &Backend, connection_id: &str) -> Result<Arc<
 pub struct ExportRows {
     pub statement: String,
     pub table: Option<PreviewRequest>,
+    /// What the grid shows, when the file should hold only that.
+    pub view: Option<GridView>,
 }
 
 impl ExportRows {
@@ -68,6 +71,7 @@ impl ExportRows {
         Self {
             statement: statement.into(),
             table: None,
+            view: None,
         }
     }
 
@@ -77,12 +81,20 @@ impl ExportRows {
         Self {
             statement: statement.into(),
             table: Some(table),
+            view: None,
         }
+    }
+
+    /// Writes only the rows and columns `view` keeps: those the grid shows.
+    pub fn with_view(mut self, view: GridView) -> Self {
+        self.view = Some(view);
+        self
     }
 }
 
-/// What a running export reports. `written` counts the rows as they go, and
-/// `total` holds the rows to write once they are counted, 0 until then.
+/// What a running export reports. `written` counts the rows read as they go,
+/// kept or not, and `total` holds the rows the read selects once they are
+/// counted, 0 until then.
 #[derive(Debug, Clone, Default)]
 pub struct ExportProgress {
     pub written: Arc<AtomicU64>,
@@ -130,6 +142,10 @@ pub async fn query_export(
         let writer = match RowWriter::create(&path, format, progress.written.clone()) {
             Ok(writer) => writer,
             Err(error) => return fail(error),
+        };
+        let writer = match &rows.view {
+            Some(view) => writer.with_view(view.clone()),
+            None => writer,
         };
         let _stop = StopOnDrop(writer.stopper());
         match conn.export_rows(&rows.statement, writer).await {

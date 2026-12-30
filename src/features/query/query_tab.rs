@@ -3,6 +3,7 @@
 
 use crate::app::{AppView, TabBody, run_backend};
 use crate::core::export::{FileFormat, rows_to_csv, rows_to_json, rows_to_xlsx};
+use crate::core::grid_filter::shown_only;
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::{QueryHistoryEntry, now_millis};
 use crate::core::service;
@@ -923,7 +924,9 @@ impl AppView {
             return false;
         };
         let (connection, statement) = (query.connection_id.clone(), result.statement.clone());
-        let rows = service::ExportRows::query(statement);
+        // The file holds the rows and columns the grid shows now.
+        let shown = query.grid.read(cx).delegate().view();
+        let rows = service::ExportRows::query(statement).with_view(shown);
         self.export_all(connection, rows, "query-result", format, cx);
         true
     }
@@ -954,7 +957,10 @@ impl AppView {
             if csv {
                 (rows_to_csv(&delegate.rows, &names), "query-result.csv")
             } else {
-                (rows_to_json(&delegate.rows), "query-result.json")
+                (
+                    rows_to_json(&shown_only(&delegate.rows, &names)),
+                    "query-result.json",
+                )
             }
         };
         self.save_text_file(file, content, cx);

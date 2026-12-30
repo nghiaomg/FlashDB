@@ -6,6 +6,7 @@ use crate::app::explorer::SourceRequest;
 use crate::app::{AppView, TabBody, run_backend};
 use crate::core::export::{FileFormat, rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::core::format::display_text;
+use crate::core::grid_filter::shown_only;
 use crate::core::model::driver::Driver;
 use crate::core::model::query::Field;
 use crate::core::model::workspace::{DeleteHistoryEntry, now_millis};
@@ -1192,6 +1193,9 @@ impl AppView {
             return false;
         };
         let (connection, table) = (view.connection_id.clone(), view.table.clone());
+        // The file holds the rows and columns the grid shows now: its column
+        // filters, its text filter and its hidden columns all apply.
+        let shown = view.grid.read(cx).delegate().view();
         let target = connection.clone();
         // The export counts the rows the request selects, for its progress bar.
         let counted = request.clone();
@@ -1201,7 +1205,7 @@ impl AppView {
             move |backend| async move { service::schema_export_sql(&backend, &target, &request).await },
             move |this, reply, cx| match reply["sql"].as_str() {
                 Some(sql) => {
-                    let rows = ExportRows::table(sql, counted);
+                    let rows = ExportRows::table(sql, counted).with_view(shown);
                     this.export_all(connection, rows, &table, format, cx);
                 }
                 None => {
@@ -1240,7 +1244,10 @@ impl AppView {
             if csv {
                 (rows_to_csv(&delegate.rows, &names), format!("{table}.csv"))
             } else {
-                (rows_to_json(&delegate.rows), format!("{table}.json"))
+                (
+                    rows_to_json(&shown_only(&delegate.rows, &names)),
+                    format!("{table}.json"),
+                )
             }
         };
         self.save_text_file(&file, content, cx);

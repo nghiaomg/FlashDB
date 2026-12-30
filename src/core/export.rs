@@ -3,6 +3,7 @@
 
 use crate::core::backup::seal::Sealer;
 use crate::core::format::{interval_to_iso, is_interval, neutral_row, neutral_value};
+use crate::core::grid_filter::{Compiled, GridView};
 use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -213,10 +214,18 @@ pub struct RowWriter {
     /// Set for a writer that takes rows in memory or elsewhere: no file.
     sink: Option<RowSink>,
     rows: u64,
-    /// The row count, for whoever shows the progress.
+    /// The rows read, kept or not, for whoever shows the progress.
     written: Arc<AtomicU64>,
+    /// The rows read so far, kept or not.
+    seen: u64,
     stopped: Arc<AtomicBool>,
     done: bool,
+    /// The view the rows are filtered and shown by, until the columns come.
+    view: Option<GridView>,
+    /// The view compiled against the columns, when it keeps less than all.
+    filter: Option<Compiled>,
+    /// Every column the rows come with, when `filter` is set.
+    source: Vec<String>,
 }
 
 fn part_of(path: &Path) -> PathBuf {
@@ -384,8 +393,12 @@ impl RowWriter {
             sink: None,
             rows: 0,
             written,
+            seen: 0,
             stopped: Arc::default(),
             done: false,
+            view: None,
+            filter: None,
+            source: Vec::new(),
         })
     }
 
@@ -417,9 +430,20 @@ impl RowWriter {
             sink: None,
             rows: 0,
             written,
+            seen: 0,
             stopped: Arc::default(),
             done: false,
+            view: None,
+            filter: None,
+            source: Vec::new(),
         })
+    }
+
+    /// Writes only the rows and columns the view keeps: the columns it shows,
+    /// in the order the rows come with, and the rows that pass its filters.
+    pub fn with_view(mut self, view: GridView) -> Self {
+        self.view = Some(view);
+        self
     }
 
     /// A writer that hands each row to `sink` and writes no file. The rows
@@ -438,8 +462,12 @@ impl RowWriter {
             sink: Some(sink),
             rows: 0,
             written: Arc::default(),
+            seen: 0,
             stopped: Arc::default(),
             done: true,
+            view: None,
+            filter: None,
+            source: Vec::new(),
         }
     }
 
@@ -462,6 +490,22 @@ impl RowWriter {
 
     /// Takes the column names, before the first row.
     pub fn columns(&mut self, columns: Vec<String>) -> Result<(), String> {
+        let columns = match self.view.take() {
+            None => columns,
+            Some(view) => {
+                let compiled = view.compile(&columns);
+                let shown: Vec<String> = compiled
+                    .shown
+                    .iter()
+                    .map(|&column| columns[column].clone())
+                    .collect();
+                if !compiled.is_open(columns.len()) {
+                    self.source = columns;
+                    self.filter = Some(compiled);
+                }
+                shown
+            }
+        };
         self.keys = object_keys(&columns);
         self.columns = columns;
         if self.sealed.is_some() {
@@ -485,7 +529,10 @@ impl RowWriter {
 
     /// Writes one row given as a map, by column name.
     pub fn row(&mut self, row: &Map<String, Value>) -> Result<(), String> {
-        let cells = cells_of(row, &self.columns);
+        let cells = match self.filter.is_some() {
+            true => cells_of(row, &self.source),
+            false => cells_of(row, &self.columns),
+        };
         self.cells(&cells)
     }
 
@@ -496,6 +543,24 @@ impl RowWriter {
         if self.stopped.load(Ordering::Relaxed) {
             return Err("Query canceled".to_string());
         }
+        self.seen += 1;
+        self.written.store(self.seen, Ordering::Relaxed);
+        let shown: Vec<Value>;
+        let cells: &[Value] = match &self.filter {
+            None => cells,
+            Some(filter) => {
+                let value_at = |column: usize| cells.get(column).unwrap_or(&NULL);
+                if !filter.keeps(value_at) {
+                    return Ok(());
+                }
+                shown = filter
+                    .shown
+                    .iter()
+                    .map(|&column| cells.get(column).cloned().unwrap_or(Value::Null))
+                    .collect();
+                shown.as_slice()
+            }
+        };
         let count = self.columns.len();
         self.line.clear();
         if let Some(sink) = self.sink.as_mut() {
@@ -532,7 +597,6 @@ impl RowWriter {
             }
         }
         self.rows += 1;
-        self.written.store(self.rows, Ordering::Relaxed);
         Ok(())
     }
 
@@ -725,5 +789,44 @@ mod tests {
             part.push(".part");
             assert!(!Path::new(&part).exists());
         }
+    }
+
+    /// A view writes the rows it keeps, in the columns it shows. The progress
+    /// counts every row read, kept or not.
+    #[test]
+    fn a_view_writes_the_rows_and_columns_it_keeps() {
+        use crate::core::grid_filter::ColumnFilter;
+        let view = GridView {
+            shown: ["note", "id"].map(String::from).to_vec(),
+            text: String::new(),
+            columns: vec![ColumnFilter {
+                column: "id".into(),
+                text: "1".into(),
+            }],
+            any_column: false,
+        };
+        let path =
+            std::env::temp_dir().join(format!("flashdb-rowwriter-view-{}", std::process::id()));
+        let read = Arc::new(AtomicU64::new(0));
+        let mut writer = RowWriter::create(&path, FileFormat::Csv, read.clone())
+            .unwrap()
+            .with_view(view);
+        writer.columns(columns()).unwrap();
+        writer
+            .cells(&[json!(1), json!("a,b\nc"), json!(["x", "y"])])
+            .unwrap();
+        writer
+            .cells(&[json!(2), json!("keep out"), Value::Null])
+            .unwrap();
+        assert_eq!(writer.finish().unwrap(), 1);
+        assert_eq!(read.load(Ordering::Relaxed), 2);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(text.starts_with("note,id"), "{text}");
+        assert!(text.contains("\"a,b\nc\",1"), "{text}");
+        assert!(
+            !text.contains("keep out") && !text.contains("tags"),
+            "{text}"
+        );
     }
 }
