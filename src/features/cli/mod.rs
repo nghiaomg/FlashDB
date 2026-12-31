@@ -218,7 +218,7 @@ async fn apply_locked(
     let pending = migrations::plan(files, &applied)?;
     let mut labels = Vec::new();
     for migration in pending {
-        conn.transaction(&migrations::statements_for(driver, migration))
+        conn.transaction(&migrations::statements_for(driver, migration)?)
             .await
             .map_err(|error| format!("{}: {error}", migration.label()))?;
         labels.push(migration.label());

@@ -41,7 +41,12 @@ pub struct Applied {
 /// The engines whose DDL and inserts can share one transaction.
 pub fn check_supported(driver: Driver) -> Result<(), String> {
     match driver {
-        Driver::Postgres | Driver::MySql | Driver::Sqlite | Driver::DuckDb => Ok(()),
+        Driver::Postgres | Driver::Sqlite | Driver::DuckDb => Ok(()),
+        Driver::MySql => Err(
+            "migrate does not run on MySQL: its DDL commits by itself, so a failed step would \
+             leave the earlier ones applied"
+                .to_string(),
+        ),
         Driver::ClickHouse => Err(
             "migrate needs transactions, and ClickHouse has none: a failed step would leave \
              the earlier ones applied"
@@ -191,13 +196,33 @@ pub fn select_sql() -> String {
 }
 
 /// The statements of one migration, its record included, for one transaction.
-pub fn statements_for(driver: Driver, migration: &Migration) -> Vec<String> {
+/// A file may not end or open the transaction itself: the run owns it, and a
+/// COMMIT inside a file would leave the rest of it outside.
+pub fn statements_for(driver: Driver, migration: &Migration) -> Result<Vec<String>, String> {
     let mut statements = split_sql_statements(driver, &migration.sql);
+    for statement in &statements {
+        let word = statement
+            .trim_start()
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .next()
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        if [
+            "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE",
+        ]
+        .contains(&word.as_str())
+        {
+            return Err(format!(
+                "{}: a migration may not control its transaction ({word})",
+                migration.label()
+            ));
+        }
+    }
     statements.push(format!(
         "INSERT INTO {TABLE} (version, name, checksum) VALUES ('{:03}', '{}', '{}')",
         migration.version, migration.name, migration.checksum
     ));
-    statements
+    Ok(statements)
 }
 
 /// Reads the rows of [`select_sql`].
@@ -333,7 +358,7 @@ mod tests {
             "add_people",
             "CREATE TABLE p (x INT);\nINSERT INTO p VALUES (1);",
         );
-        let statements = statements_for(Driver::Sqlite, &migration);
+        let statements = statements_for(Driver::Sqlite, &migration).expect("plain DDL");
         assert_eq!(statements.len(), 3);
         assert_eq!(
             statements[2],
@@ -349,5 +374,39 @@ mod tests {
         assert!(check_supported(Driver::ClickHouse).is_err());
         assert!(check_supported(Driver::Postgres).is_ok());
         assert!(check_supported(Driver::Redis).is_err());
+    }
+}
+
+#[cfg(test)]
+mod transaction_rules_tests {
+    use super::*;
+
+    fn migration(sql: &str) -> Migration {
+        Migration {
+            version: 1,
+            name: "a".into(),
+            sql: sql.into(),
+            checksum: "x".into(),
+            file: PathBuf::from("V001__a.sql"),
+        }
+    }
+
+    #[test]
+    fn a_file_cannot_commit_or_roll_back_on_its_own() {
+        for sql in [
+            "COMMIT;",
+            "rollback;",
+            "BEGIN; CREATE TABLE t (id int);",
+            "START TRANSACTION;",
+        ] {
+            assert!(statements_for(Driver::Postgres, &migration(sql)).is_err(), "{sql}");
+        }
+        assert!(statements_for(Driver::Postgres, &migration("CREATE TABLE t (id int);")).is_ok());
+    }
+
+    #[test]
+    fn mysql_is_refused_because_its_ddl_commits() {
+        assert!(check_supported(Driver::MySql).is_err());
+        assert!(check_supported(Driver::Postgres).is_ok());
     }
 }
