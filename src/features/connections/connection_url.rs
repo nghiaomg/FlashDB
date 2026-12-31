@@ -114,6 +114,10 @@ pub enum Ssl {
     On,
     Require,
     Prefer,
+    /// Encrypted, and the server certificate is checked against a CA.
+    VerifyCa,
+    /// Encrypted, with the CA and host name both checked.
+    VerifyFull,
 }
 
 impl Ssl {
@@ -123,6 +127,8 @@ impl Ssl {
             Ssl::On => Some(SslSetting::Bool(true)),
             Ssl::Require => Some(SslSetting::Mode("require".to_string())),
             Ssl::Prefer => Some(SslSetting::Mode("prefer".to_string())),
+            Ssl::VerifyCa => Some(SslSetting::Mode("verify-ca".to_string())),
+            Ssl::VerifyFull => Some(SslSetting::Mode("verify-full".to_string())),
         }
     }
 
@@ -138,8 +144,13 @@ impl Ssl {
             Some(SslSetting::Mode(mode)) => match mode.to_ascii_lowercase().as_str() {
                 "require" => Ssl::Require,
                 "prefer" => Ssl::Prefer,
+                "verify-ca" => Ssl::VerifyCa,
+                "verify-full" => Ssl::VerifyFull,
                 "true" | "on" | "1" => Ssl::On,
-                _ => Ssl::Off,
+                "disable" | "off" | "false" | "0" | "" => Ssl::Off,
+                // An unknown mode fails closed: TLS stays on rather than falling
+                // back to plaintext.
+                _ => Ssl::Require,
             },
         }
     }
@@ -247,6 +258,8 @@ pub fn format_postgres_url(config: &ConnectionConfig, include_password: bool) ->
         Ssl::On => params.push("ssl=true".to_string()),
         Ssl::Require => params.push("sslmode=require".to_string()),
         Ssl::Prefer => params.push("sslmode=prefer".to_string()),
+        Ssl::VerifyCa => params.push("sslmode=verify-ca".to_string()),
+        Ssl::VerifyFull => params.push("sslmode=verify-full".to_string()),
         Ssl::Off => {}
     }
     if let Some(ms) = config.connection_timeout_millis.filter(|ms| *ms > 0) {
@@ -516,7 +529,9 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnection, UrlParseErr
     if lower.starts_with("postgres://") || lower.starts_with("postgresql://") {
         let parsed = parse_postgres_url(trimmed)?;
         let ssl = match parsed.sslmode.as_deref() {
-            Some("require") | Some("verify-ca") | Some("verify-full") => Ssl::Require,
+            Some("require") => Ssl::Require,
+            Some("verify-ca") => Ssl::VerifyCa,
+            Some("verify-full") => Ssl::VerifyFull,
             Some("prefer") | Some("allow") => Ssl::Prefer,
             _ => Ssl::Off,
         };
@@ -637,7 +652,9 @@ pub fn format_connection_url(config: &ConnectionConfig, include_password: bool) 
             };
             let mut params: Vec<String> = Vec::new();
             match Ssl::from_setting(config.ssl.as_ref()) {
-                Ssl::Require => params.push("ssl=require".to_string()),
+                Ssl::Require | Ssl::VerifyCa | Ssl::VerifyFull => {
+                    params.push("ssl=require".to_string())
+                }
                 Ssl::On | Ssl::Prefer => params.push("ssl=true".to_string()),
                 Ssl::Off => {}
             }
@@ -755,5 +772,36 @@ mod sqlite_url_tests {
             assert_eq!(parsed.database, path, "{text}");
         }
         assert!(parse_connection_url("sqlite://").is_err());
+    }
+}
+
+#[cfg(test)]
+mod tls_mode_tests {
+    use super::*;
+
+    #[test]
+    fn verify_modes_survive_a_url_round_trip() {
+        for mode in ["verify-ca", "verify-full", "require"] {
+            let mut config = ConnectionConfig {
+                driver: Driver::Postgres,
+                host: "db.example".to_string(),
+                database: "app".to_string(),
+                ..ConnectionConfig::default()
+            };
+            config.ssl = Some(SslSetting::Mode(mode.to_string()));
+            let url = format_postgres_url(&config, false);
+            assert!(url.contains(&format!("sslmode={mode}")), "{url}");
+            let back = parse_connection_url(&url).expect("parses");
+            let expected = Ssl::from_setting(config.ssl.as_ref());
+            assert_eq!(back.ssl, expected, "{mode}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_tls_mode_fails_closed() {
+        assert_eq!(
+            Ssl::from_setting(Some(&SslSetting::Mode("strict-please".to_string()))),
+            Ssl::Require
+        );
     }
 }
