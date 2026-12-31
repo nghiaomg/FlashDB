@@ -125,9 +125,92 @@ pub fn unasked(access: AiAccess, driver: Driver, script: &str) -> Option<bool> {
         AiAccess::Ask => None,
         AiAccess::Reads => only_reads(driver, script).then_some(false),
         AiAccess::Full => (risks(driver, script).is_empty()
-            && nosql_risks(driver, script).is_empty())
+            && nosql_risks(driver, script).is_empty()
+            && !calls_user_function(driver, script))
         .then_some(true),
     }
+}
+
+/// Whether a SQL script calls a function other than the common built-in ones.
+/// A user function can write rows (a function that deletes is a write the
+/// guard cannot see), so with full access the user decides on it.
+pub fn calls_user_function(driver: Driver, script: &str) -> bool {
+    if !matches!(driver, Driver::Postgres | Driver::MySql | Driver::DuckDb) {
+        return false;
+    }
+    const NOT_FUNCTIONS: &[&str] = &[
+        "in", "values", "exists", "as", "over", "filter", "cast", "select", "from", "where", "on",
+        "using", "and", "or", "not", "with", "join", "any", "all", "some", "array", "row",
+    ];
+    const BUILT_IN: &[&str] = &[
+        "count",
+        "sum",
+        "avg",
+        "min",
+        "max",
+        "now",
+        "lower",
+        "upper",
+        "length",
+        "char_length",
+        "coalesce",
+        "nullif",
+        "greatest",
+        "least",
+        "abs",
+        "round",
+        "ceil",
+        "floor",
+        "concat",
+        "substring",
+        "substr",
+        "trim",
+        "ltrim",
+        "rtrim",
+        "replace",
+        "date_trunc",
+        "to_char",
+        "to_date",
+        "to_timestamp",
+        "extract",
+        "date_part",
+        "current_date",
+        "current_timestamp",
+        "md5",
+        "left",
+        "right",
+        "position",
+        "strpos",
+        "split_part",
+        "regexp_replace",
+        "json_extract_path_text",
+        "jsonb_extract_path_text",
+        "row_number",
+        "rank",
+        "dense_rank",
+        "lag",
+        "lead",
+        "first_value",
+        "last_value",
+        "string_agg",
+        "unnest",
+        "generate_series",
+    ];
+    let tokens = tokenize_sql(driver, script);
+    let mut words = tokens.iter().filter(|(kind, _)| *kind != Kind::Space);
+    let mut previous = words.next();
+    for next in words {
+        if let Some((Kind::Word, name)) = previous
+            && next.1 == "("
+        {
+            let lower = name.to_ascii_lowercase();
+            if !NOT_FUNCTIONS.contains(&lower.as_str()) && !BUILT_IN.contains(&lower.as_str()) {
+                return true;
+            }
+        }
+        previous = Some(next);
+    }
+    false
 }
 
 /// Whether a DuckDB script can read or write outside its own database: file
@@ -518,5 +601,34 @@ mod tests {
         ));
         assert!(replies_unnamed_secrets(Driver::Redis, "HVALS user:1"));
         assert!(!replies_unnamed_secrets(Driver::Redis, "HGET user:1 name"));
+    }
+}
+
+#[cfg(test)]
+mod user_function_tests {
+    use super::*;
+
+    #[test]
+    fn a_user_function_waits_for_the_user_with_full_access() {
+        assert!(calls_user_function(
+            Driver::Postgres,
+            "SELECT purge_orders()"
+        ));
+        assert!(!calls_user_function(
+            Driver::Postgres,
+            "SELECT count(*), lower(name) FROM t"
+        ));
+        assert!(!calls_user_function(
+            Driver::Postgres,
+            "SELECT x FROM t WHERE x IN (1, 2)"
+        ));
+        assert_eq!(
+            unasked(AiAccess::Full, Driver::Postgres, "SELECT purge_orders()"),
+            None
+        );
+        assert_eq!(
+            unasked(AiAccess::Full, Driver::Postgres, "SELECT count(*) FROM t"),
+            Some(true)
+        );
     }
 }
