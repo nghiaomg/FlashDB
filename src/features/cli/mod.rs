@@ -46,11 +46,12 @@ pub fn run(command: &str, args: &[String]) -> i32 {
 }
 
 fn query(args: &[String]) -> Result<(), String> {
-    check(args, &["--file", "--out"], &["--write"])?;
+    check(args, &["--file", "--out", "--confirm"], &["--write"])?;
     let file = option(args, "--file").ok_or("query needs --file <script.sql>")?;
     let sql = std::fs::read_to_string(file).map_err(|error| format!("{file}: {error}"))?;
     let config = connection()?;
     if flag(args, "--write") {
+        confirmed(args, &config)?;
         let affected = block_on(run_write(&config, &sql))??;
         println!("{affected} row(s) affected");
         return Ok(());
@@ -62,7 +63,7 @@ fn query(args: &[String]) -> Result<(), String> {
 }
 
 fn migrate(args: &[String]) -> Result<(), String> {
-    check(args, &["--dir"], &["--status"])?;
+    check(args, &["--dir", "--confirm"], &["--status"])?;
     let dir = option(args, "--dir").ok_or("migrate needs --dir <folder>")?;
     let config = connection()?;
     migrations::check_supported(config.driver)?;
@@ -70,6 +71,7 @@ fn migrate(args: &[String]) -> Result<(), String> {
     if flag(args, "--status") {
         return block_on(print_status(&config, &files))?;
     }
+    confirmed(args, &config)?;
     let applied = block_on(apply(&config, &files))??;
     if applied.is_empty() {
         println!(
@@ -302,6 +304,24 @@ fn option<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+/// A write from the command line names the database it changes, and that
+/// name must match the one in FLASHDB_URL. The URL carries no environment, so
+/// this is the check that stops a write to the wrong database.
+fn confirmed(args: &[String], config: &ConnectionConfig) -> Result<(), String> {
+    let named = option(args, "--confirm").unwrap_or("");
+    if config.database.is_empty() || named != config.database {
+        return Err(format!(
+            "a write needs --confirm {} : the database named in FLASHDB_URL",
+            if config.database.is_empty() {
+                "<database>"
+            } else {
+                config.database.as_str()
+            }
+        ));
+    }
+    Ok(())
+}
+
 fn flag(args: &[String], name: &str) -> bool {
     args.iter().any(|arg| arg == name)
 }
@@ -309,6 +329,18 @@ fn flag(args: &[String], name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_must_name_the_database_it_changes() {
+        let config = ConnectionConfig {
+            database: "shop".into(),
+            ..ConnectionConfig::default()
+        };
+        let argv = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+        assert!(confirmed(&argv(&["--write"]), &config).is_err());
+        assert!(confirmed(&argv(&["--write", "--confirm", "other"]), &config).is_err());
+        assert!(confirmed(&argv(&["--write", "--confirm", "shop"]), &config).is_ok());
+    }
     use crate::core::model::driver::Driver;
     use serde_json::json;
     use std::path::PathBuf;
