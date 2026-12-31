@@ -573,7 +573,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Đã ghi {written}; đã có sẵn {skipped}.",
     ),
     ("backup.unreadable", "Đây không phải tệp sao lưu đọc được."),
-    ("backup.badChecksum", "Tệp bị hỏng hoặc đã được sửa sau khi ghi."),
+    (
+        "backup.badChecksum",
+        "Tệp bị hỏng hoặc đã được sửa sau khi ghi.",
+    ),
     (
         "backup.wrongEngine",
         "Bản sao lưu này được tạo từ loại cơ sở dữ liệu khác.",

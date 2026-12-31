@@ -326,9 +326,9 @@ fn confirmed(args: &[String], config: &ConnectionConfig) -> Result<(), String> {
 /// such as `--out --write`, is a value and does not count as the switch.
 fn flag(args: &[String], name: &str) -> bool {
     const VALUE_OPTIONS: [&str; 4] = ["--file", "--out", "--dir", "--confirm"];
-    args.iter().enumerate().any(|(at, arg)| {
-        arg == name && !(at > 0 && VALUE_OPTIONS.contains(&args[at - 1].as_str()))
-    })
+    args.iter()
+        .enumerate()
+        .any(|(at, arg)| arg == name && !(at > 0 && VALUE_OPTIONS.contains(&args[at - 1].as_str())))
 }
 
 #[cfg(test)]
@@ -341,7 +341,12 @@ mod tests {
             database: "shop".into(),
             ..ConnectionConfig::default()
         };
-        let argv = |items: &[&str]| items.iter().map(|item| item.to_string()).collect::<Vec<_>>();
+        let argv = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| item.to_string())
+                .collect::<Vec<_>>()
+        };
         assert!(confirmed(&argv(&["--write"]), &config).is_err());
         assert!(confirmed(&argv(&["--write", "--confirm", "other"]), &config).is_err());
         assert!(confirmed(&argv(&["--write", "--confirm", "shop"]), &config).is_ok());

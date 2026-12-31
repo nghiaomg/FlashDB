@@ -1285,7 +1285,10 @@ mod pg_tool_target_tests {
             ..ConnectionConfig::default()
         };
         let request = cli(&config, "pg_dump", Vec::new()).expect("plain name");
-        assert_eq!(request.env.get("PGDATABASE").map(String::as_str), Some("shop"));
+        assert_eq!(
+            request.env.get("PGDATABASE").map(String::as_str),
+            Some("shop")
+        );
         assert!(!request.args.iter().any(|arg| arg.starts_with("--dbname")));
         config.database = "host=attacker.example".to_string();
         assert!(cli(&config, "pg_dump", Vec::new()).is_err());

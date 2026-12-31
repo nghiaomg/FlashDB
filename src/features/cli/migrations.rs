@@ -208,7 +208,13 @@ pub fn statements_for(driver: Driver, migration: &Migration) -> Result<Vec<Strin
             .unwrap_or("")
             .to_ascii_uppercase();
         if [
-            "BEGIN", "START", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE",
+            "BEGIN",
+            "START",
+            "COMMIT",
+            "END",
+            "ROLLBACK",
+            "SAVEPOINT",
+            "RELEASE",
         ]
         .contains(&word.as_str())
         {
@@ -399,7 +405,10 @@ mod transaction_rules_tests {
             "BEGIN; CREATE TABLE t (id int);",
             "START TRANSACTION;",
         ] {
-            assert!(statements_for(Driver::Postgres, &migration(sql)).is_err(), "{sql}");
+            assert!(
+                statements_for(Driver::Postgres, &migration(sql)).is_err(),
+                "{sql}"
+            );
         }
         assert!(statements_for(Driver::Postgres, &migration("CREATE TABLE t (id int);")).is_ok());
     }

@@ -239,10 +239,18 @@ async fn start_tunnel_with(
             port: hop.port,
             known: known.clone(),
         };
+        // A machine that accepts the connection and then never answers must not
+        // hold the app forever.
+        let limit = std::time::Duration::from_secs(20);
+        let silent = |label: &str| format!("{label} did not finish the SSH handshake in time");
         let mut handle = match chain.last() {
-            None => client::connect(config, (hop.host.as_str(), hop.port), key)
-                .await
-                .map_err(|error| refused(error, hop.label))?,
+            None => tokio::time::timeout(
+                limit,
+                client::connect(config, (hop.host.as_str(), hop.port), key),
+            )
+            .await
+            .map_err(|_| silent(hop.label))?
+            .map_err(|error| refused(error, hop.label))?,
             Some(previous) => {
                 let channel = previous
                     .channel_open_direct_tcpip(
@@ -253,9 +261,13 @@ async fn start_tunnel_with(
                     )
                     .await
                     .map_err(|error| format!("{} could not be reached: {error}", hop.label))?;
-                client::connect_stream(config, channel.into_stream(), key)
-                    .await
-                    .map_err(|error| refused(error, hop.label))?
+                tokio::time::timeout(
+                    limit,
+                    client::connect_stream(config, channel.into_stream(), key),
+                )
+                .await
+                .map_err(|_| silent(hop.label))?
+                .map_err(|error| refused(error, hop.label))?
             }
         };
         authenticate(&mut handle, &hop.user, settings, hop.label).await?;

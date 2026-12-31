@@ -131,7 +131,10 @@ mod mechanism_tests {
             vec![("authMechanism", "mongodb-aws")],
             vec![("authMechanismProperties", "ENVIRONMENT:gcp")],
         ] {
-            assert!(sanitize_uri_options(&with(&options), false).is_err(), "{options:?}");
+            assert!(
+                sanitize_uri_options(&with(&options), false).is_err(),
+                "{options:?}"
+            );
         }
         assert!(sanitize_uri_options(&with(&[("authMechanism", "SCRAM-SHA-256")]), false).is_ok());
     }
