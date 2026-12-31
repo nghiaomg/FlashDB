@@ -172,7 +172,9 @@ fn changes_unseen(driver: Driver, statement: &str) -> bool {
     matches!(first, "merge" | "replace" | "upsert")
         || writes_in_with
         || pair("on", "conflict")
-        || words.windows(3).any(|w| w[0] == "on" && w[1] == "duplicate" && w[2] == "key")
+        || words
+            .windows(3)
+            .any(|w| w[0] == "on" && w[1] == "duplicate" && w[2] == "key")
 }
 
 /// Whether a statement the planner cannot read may still change rows or
@@ -246,7 +248,7 @@ pub async fn make(
         connection_id: connection_id.to_string(),
         driver: conn.driver(),
         // Masked when it names a password, and cut short, as the activity log keeps it.
-        sql: activity::sanitize(sql),
+        sql: activity::sanitize_for(conn.driver(), sql),
         kind,
         database: database.to_string(),
         schema: Some(schema),

@@ -36,7 +36,7 @@ impl Provider {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
     pub provider: Provider,
@@ -45,6 +45,26 @@ pub struct Config {
     pub model: String,
     /// How hard the model thinks; empty leaves it to the model's default.
     pub effort: String,
+}
+
+// Debug hides the key: a stray `{:?}` must never print it.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("provider", &self.provider)
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &if self.api_key.is_empty() {
+                    ""
+                } else {
+                    "[REDACTED]"
+                },
+            )
+            .field("model", &self.model)
+            .field("effort", &self.effort)
+            .finish()
+    }
 }
 
 /// The Anthropic models the chat offers, the default first.

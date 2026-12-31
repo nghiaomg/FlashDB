@@ -1,59 +1,66 @@
 //! Keeps credentials out of error messages and logs.
 
-/// Remove URI userinfo and `password=` parameters from free-form error text.
+/// Remove URI userinfo and secret `key=value` pairs from free-form text.
+///
+/// Userinfo runs to the last `@` of its token, so a password with `#`, `/` or
+/// `?` in it is still removed. A secret value runs to the next space, quote,
+/// `&` or `)`, so `password=ab;cd` loses both halves.
 pub fn redact_credentials(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
     let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
     let mut index = 0usize;
-    while index < bytes.len() {
-        if let Some(remaining) = text[index..].find("://") {
-            let scheme_start = index + remaining;
-            let authority_start = scheme_start + 3;
-            let mut authority_end = authority_start;
-            while authority_end < bytes.len()
-                && !matches!(
-                    bytes[authority_end],
-                    b'/' | b'?' | b'#' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\''
-                )
-            {
-                authority_end += 1;
-            }
-            let authority = &text[authority_start..authority_end];
-            if authority.contains('@') {
-                out.push_str(&text[index..authority_start]);
-                let after_at = authority.rfind('@').unwrap() + 1;
-                out.push_str("[REDACTED]@");
-                out.push_str(&authority[after_at..]);
-                index = authority_end;
-                continue;
-            }
-            out.push_str(&text[index..authority_end]);
-            index = authority_end;
-            continue;
+    while let Some(found) = text[index..].find("://") {
+        let authority_start = index + found + 3;
+        let mut end = authority_start;
+        while end < bytes.len()
+            && !matches!(
+                bytes[end],
+                b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')' | b'>'
+            )
+        {
+            end += 1;
         }
-        break;
+        match text[authority_start..end].rfind('@') {
+            Some(at) => {
+                out.push_str(&text[index..authority_start]);
+                out.push_str("[REDACTED]@");
+                index = authority_start + at + 1;
+            }
+            None => {
+                out.push_str(&text[index..end]);
+                index = end;
+            }
+        }
     }
     out.push_str(&text[index..]);
 
-    // Also strip key/value spellings commonly emitted by URI parsers.
-    let keys = ["password=", "pass=", "pwd="];
+    const KEYS: [&str; 8] = [
+        "password=",
+        "passwd=",
+        "pass=",
+        "pwd=",
+        "secret=",
+        "token=",
+        "api_key=",
+        "apikey=",
+    ];
     let lowered = out.to_ascii_lowercase();
+    let lowered = lowered.as_bytes();
     let mut redacted = String::with_capacity(out.len());
     let mut cursor = 0usize;
-    let mut index = 0usize;
-    while index < lowered.len() {
-        // Bytes, not text: `index` may stand inside a letter such as `ỗ`.
-        let matched = keys
+    let mut at = 0usize;
+    while at < lowered.len() {
+        let matched = KEYS
             .iter()
-            .find(|key| lowered.as_bytes()[index..].starts_with(key.as_bytes()))
+            .find(|key| lowered[at..].starts_with(key.as_bytes()))
             .map(|key| key.len());
         if let Some(key_len) = matched {
-            let value_start = index + key_len;
+            let value_start = at + key_len;
             let mut value_end = value_start;
             while value_end < lowered.len()
                 && !matches!(
-                    lowered.as_bytes()[value_end],
-                    b'&' | b' ' | b',' | b';' | b'"' | b'\'' | b')'
+                    lowered[value_end],
+                    b'&' | b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'\'' | b')'
                 )
             {
                 value_end += 1;
@@ -62,11 +69,11 @@ pub fn redact_credentials(text: &str) -> String {
                 redacted.push_str(&out[cursor..value_start]);
                 redacted.push_str("[REDACTED]");
                 cursor = value_end;
-                index = value_end;
+                at = value_end;
                 continue;
             }
         }
-        index += 1;
+        at += 1;
     }
     redacted.push_str(&out[cursor..]);
     redacted
@@ -87,6 +94,16 @@ mod tests {
     }
 
     #[test]
+    fn passwords_with_url_or_key_value_delimiters_are_removed() {
+        let raw = "mysql://app:s3cr#t@db.internal/shop and password=ab;cd, token=xyz";
+        let redacted = redact_credentials(raw);
+        assert!(!redacted.contains("s3cr"));
+        assert!(!redacted.contains("cd,"));
+        assert!(!redacted.contains("xyz"));
+        assert!(redacted.contains("[REDACTED]@db.internal/shop"));
+    }
+
+    #[test]
     fn text_beyond_ascii_is_redacted_not_a_crash() {
         assert_eq!(
             redact_credentials("Mỗi bảng có bao nhiêu dòng? 🙂"),
@@ -94,7 +111,7 @@ mod tests {
         );
         assert_eq!(
             redact_credentials("lỗi: PWD=mật-khẩu; máy chủ postgres://tôi:bí@máy/dữ"),
-            "lỗi: PWD=[REDACTED]; máy chủ postgres://[REDACTED]@máy/dữ"
+            "lỗi: PWD=[REDACTED] máy chủ postgres://[REDACTED]@máy/dữ"
         );
     }
 }

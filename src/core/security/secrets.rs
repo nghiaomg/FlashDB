@@ -306,20 +306,34 @@ fn forbidden_kind(driver: Driver, statement: &str) -> bool {
         "set" => all.iter().any(account),
         "create" | "alter" | "drop" => {
             // Code hides what it reads; accounts carry passwords.
-            all.iter()
-                .take(6)
-                .any(|word| matches!(*word, "function" | "procedure" | "server" | "subscription" | "secret"))
-                || matches!(second, "user" | "role" | "group")
+            all.iter().take(6).any(|word| {
+                matches!(
+                    *word,
+                    "function" | "procedure" | "server" | "subscription" | "secret"
+                )
+            }) || matches!(second, "user" | "role" | "group")
         }
         _ => false,
     }
 }
 
 /// The accounts and passwords the app knows.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Secrets {
     passwords: Vec<String>,
     accounts: Vec<String>,
+}
+
+// Debug prints only counts: a stray `{:?}` must never print a password.
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Secrets {{ passwords: {}, accounts: {} }}",
+            self.passwords.len(),
+            self.accounts.len()
+        )
+    }
 }
 
 impl Secrets {
@@ -477,7 +491,7 @@ fn kind_of_failure(driver: Driver, error: &str) -> String {
         "Connection profile not found",
     ];
     // Redis does not quote stored values, and no script of the chat runs Lua.
-    if own.contains(&error) || driver == Driver::Redis {
+    if own.contains(&error) {
         return error.to_string();
     }
     let code = match driver {
@@ -509,7 +523,7 @@ fn kind_of_failure(driver: Driver, error: &str) -> String {
         Driver::MongoDb => {
             // The app's own complaints about a script are not the server's.
             if !error.starts_with("Kind: ") {
-                return error.to_string();
+                return "MongoDB error".to_string();
             }
             ["Error code ", "code: "].iter().find_map(|mark| {
                 let rest = &error[error.find(mark)? + mark.len()..];
@@ -517,7 +531,13 @@ fn kind_of_failure(driver: Driver, error: &str) -> String {
                 (!digits.is_empty()).then(|| format!("MongoDB error {digits}"))
             })
         }
-        Driver::Redis => None,
+        // "-WRONGTYPE Operation against a key …": only the code is kept.
+        Driver::Redis => error
+            .trim_start_matches('-')
+            .split_whitespace()
+            .next()
+            .filter(|code| is_code(code))
+            .map(|code| format!("Redis error {code}")),
     };
     let code = code.map(|code| format!(" ({code})")).unwrap_or_default();
     format!(
@@ -604,6 +624,9 @@ pub(crate) fn is_secret_name(name: &str) -> bool {
         "authentication_string",
         "credential",
         "conninfo",
+        "access_key",
+        "accesskey",
+        "dsn",
     ]
     .iter()
     .any(|part| name.contains(part))

@@ -280,13 +280,19 @@ struct Logged {
 }
 
 impl Logged {
-    fn new(path: PathBuf, connection: &str, query: &str, secrets: &Secrets) -> Logged {
+    fn new(
+        path: PathBuf,
+        connection: &str,
+        query: &str,
+        secrets: &Secrets,
+        driver: crate::core::model::driver::Driver,
+    ) -> Logged {
         Logged {
             path,
             entry: Entry {
                 ts: chrono::Utc::now().timestamp_millis(),
                 connection: format!("{connection} · MCP"),
-                statement: activity::sanitize(&secrets.redact(query)),
+                statement: activity::sanitize_for(driver, &secrets.redact(query)),
                 ..Entry::default()
             },
             start: Instant::now(),
@@ -436,7 +442,7 @@ impl Tools {
         let mut secrets = settings.secrets();
         let driver = config.driver;
         let log = mcp_log::path(&self.settings);
-        let mut log = Logged::new(log, &name, query, &secrets);
+        let mut log = Logged::new(log, &name, query, &secrets, config.driver);
 
         let not_run = match refusal(driver, query) {
             Some(why) => Some(why),

@@ -2,6 +2,7 @@
 //! Passwords and tokens are masked before an entry is stored.
 
 use crate::core::export::guard_formula;
+use crate::core::model::driver::Driver;
 use crate::core::security::secrets::{is_password_name, is_secret_name};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -40,7 +41,7 @@ fn is_sensitive(statement: &str) -> bool {
 }
 
 /// Replaces every quoted or `$tag$` literal.
-fn mask_literals(text: &str, quotes: &[char]) -> String {
+fn mask_literals(text: &str, quotes: &[char], backslash: bool) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(at) = rest.find(|c: char| c == '$' || quotes.contains(&c)) {
@@ -75,7 +76,7 @@ fn mask_literals(text: &str, quotes: &[char]) -> String {
             if index < skip {
                 continue;
             }
-            if c == '\\' && open != "$" {
+            if c == '\\' && open != "$" && backslash {
                 skip = index + 2;
             } else if body[index..].starts_with(open) {
                 let after = index + open.len();
@@ -120,16 +121,38 @@ fn mask_json(value: &mut Value) {
 pub fn holds_password(statement: &str) -> bool {
     let named = words(statement).any(|word| {
         is_password_name(&word)
+            || matches!(
+                word.as_str(),
+                "token"
+                    | "secret"
+                    | "api_key"
+                    | "apikey"
+                    | "private_key"
+                    | "access_key"
+                    | "credential"
+            )
             || ["identified", "requirepass", "masterauth"]
                 .iter()
                 .any(|part| word.contains(part))
             || word == "auth"
             || word == "setuser"
     });
-    named && !statement.contains(MASK) && mask(statement.trim()).contains(MASK)
+    // A URL with userinfo in it holds a password too.
+    let url = crate::core::security::redact::redact_credentials(statement) != statement;
+    (named || url) && !statement.contains(MASK) && mask(statement.trim()).contains(MASK)
+}
+
+/// Whether `driver` reads `\` as an escape inside a string literal.
+/// PostgreSQL and DuckDB do not: `'C:\temp\'` ends at its second quote.
+fn backslash_escapes(driver: Driver) -> bool {
+    matches!(driver, Driver::MySql | Driver::ClickHouse)
 }
 
 fn mask(text: &str) -> String {
+    mask_with(text, true)
+}
+
+fn mask_with(text: &str, backslash: bool) -> String {
     match serde_json::from_str::<Value>(text) {
         Ok(mut value) if value.is_object() => {
             mask_json(&mut value);
@@ -137,7 +160,7 @@ fn mask(text: &str) -> String {
         }
         // Redis and `\password` style values stand unquoted, and a Redis
         // script holds one command a line.
-        _ if is_sensitive(text) => mask_literals(text, &['\'', '"'])
+        _ if is_sensitive(text) => mask_literals(text, &['\'', '"'], backslash)
             .split('\n')
             .map(mask_unquoted)
             .collect::<Vec<_>>()
@@ -174,9 +197,9 @@ fn mask_unquoted(line: &str) -> String {
     format!("{} {MASK}", head.join(" "))
 }
 
-/// `statement` as it may be stored.
-pub fn sanitize(statement: &str) -> String {
-    let mut clean = mask(statement.trim());
+/// `statement` as it may be stored, for a database of `driver`.
+pub fn sanitize_for(driver: Driver, statement: &str) -> String {
+    let mut clean = mask_with(statement.trim(), backslash_escapes(driver));
     if let Some((end, _)) = clean.char_indices().nth(MAX_TEXT) {
         clean.truncate(end);
         clean.push('…');
@@ -204,7 +227,11 @@ fn mask_bare_values(text: &str) -> String {
 /// An error of `statement`: servers quote values back.
 pub fn sanitize_error(error: &str, statement: &str) -> String {
     if is_sensitive(statement) || is_sensitive(error) {
-        mask_literals(error.split("DETAIL").next().unwrap_or(""), &['\'', '"'])
+        mask_literals(
+            error.split("DETAIL").next().unwrap_or(""),
+            &['\'', '"'],
+            true,
+        )
     } else {
         error.to_string()
     }
@@ -265,6 +292,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn postgres_backslashes_do_not_escape_a_quote() {
+        let sql = r"UPDATE t SET path = 'C:\temp\', api_key = 'sk-123'";
+        assert!(!sanitize_for(Driver::Postgres, sql).contains("sk-123"));
+        // MySQL does read `\'` as an escaped quote, so the same text is one literal there.
+        let my = r"UPDATE t SET note = 'it\'s', api_key = 'sk-9'";
+        assert!(!sanitize_for(Driver::MySql, my).contains("sk-9"));
+    }
+
+    #[test]
     fn credentials_are_masked_before_storing() {
         for statement in [
             "CREATE ROLE a PASSWORD 'hunter2'",
@@ -277,10 +313,13 @@ mod tests {
             "CONFIG SET requirepass hunter2",
             r#"{"createUser":"a","pwd":"hunter2"}"#,
         ] {
-            let clean = sanitize(statement);
+            let clean = sanitize_for(Driver::Postgres, statement);
             assert!(!clean.contains("hunter2"), "{statement} -> {clean}");
         }
-        assert_eq!(sanitize("SELECT 'x' FROM t"), "SELECT 'x' FROM t");
+        assert_eq!(
+            sanitize_for(Driver::Postgres, "SELECT 'x' FROM t"),
+            "SELECT 'x' FROM t"
+        );
         assert!(!sanitize_error("bad value \"hunter2\"", "SET password = 1").contains("hunter2"));
     }
 
@@ -298,7 +337,10 @@ mod tests {
             "SELECT dblink_connect('host=db pass=hunter2')",
         ] {
             assert!(holds_password(statement), "{statement}");
-            assert!(!sanitize(statement).contains("hunter2"), "{statement}");
+            assert!(
+                !sanitize_for(Driver::Postgres, statement).contains("hunter2"),
+                "{statement}"
+            );
         }
         // Wherever it stands in a script of several commands.
         for script in [
@@ -306,9 +348,12 @@ mod tests {
             "GET a\nHSET user:1 pass hunter2\nGET b",
         ] {
             assert!(holds_password(script), "{script}");
-            assert!(!sanitize(script).contains("hunter2"), "{script}");
+            assert!(
+                !sanitize_for(Driver::Postgres, script).contains("hunter2"),
+                "{script}"
+            );
         }
-        assert!(sanitize("GET a\nAUTH hunter2").starts_with("GET a\n"));
+        assert!(sanitize_for(Driver::Redis, "GET a\nAUTH hunter2").starts_with("GET a\n"));
         assert!(!holds_password("HGET user:1 pass"));
         assert!(!holds_password(
             "SELECT * FROM flights WHERE passenger = 'x'"

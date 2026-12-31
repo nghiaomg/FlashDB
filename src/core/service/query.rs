@@ -294,7 +294,13 @@ pub fn record(
         .find(|profile| profile.config.id == super::connection_of(connection_id))
         .map(|profile| profile.config.name.clone())
         .unwrap_or_default();
-    let statement = activity::sanitize(&secrets.redact(statement));
+    // The statement is masked by its database's own quoting rules.
+    let driver = profiles
+        .iter()
+        .find(|profile| profile.config.id == super::connection_of(connection_id))
+        .map(|profile| profile.config.driver)
+        .unwrap_or(crate::core::model::driver::Driver::Postgres);
+    let statement = activity::sanitize_for(driver, &secrets.redact(statement));
     let error = error.map(|error| activity::sanitize_error(&secrets.redact(error), &statement));
     prefs::push_activity(
         &backend.store,
