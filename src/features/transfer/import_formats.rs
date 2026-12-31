@@ -16,7 +16,14 @@ pub struct CsvData {
 }
 
 /// Parses delimited text, chosen by the file name and the first line.
+/// Largest file the importer reads. A spreadsheet of this size is already
+/// far more rows than a grid can show, and reading more would exhaust memory.
+pub const LARGEST_IMPORT: usize = 100 * 1024 * 1024;
+
 pub fn read_table(file_name: &str, bytes: &[u8]) -> Result<CsvData, String> {
+    if bytes.len() > LARGEST_IMPORT {
+        return Err("the file is larger than 100 MB and cannot be imported".to_string());
+    }
     let extension = file_name
         .rsplit('.')
         .next()
@@ -242,5 +249,16 @@ mod tests {
         let back = parse_delimited(&csv, ',');
         let back: Vec<&str> = back.rows.iter().map(|row| row[0].as_str()).collect();
         assert_eq!(back, cells);
+    }
+}
+
+#[cfg(test)]
+mod size_cap_tests {
+    use super::*;
+
+    #[test]
+    fn an_oversized_import_is_refused_before_it_is_read() {
+        let big = vec![b'a'; LARGEST_IMPORT + 1];
+        assert!(read_table("big.csv", &big).is_err());
     }
 }
