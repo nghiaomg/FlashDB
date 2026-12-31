@@ -122,17 +122,26 @@ async fn fetch(
     }
     let sums = small_file(release, SUMS).await?;
     let listing = String::from_utf8_lossy(&sums);
-    if !key.trim().is_empty() {
-        let signature = small_file(release, SIGNATURE).await?;
-        if !signed_by(key, &sums, &signature) {
-            return Err("the release is not signed with the FlashDB key".to_string());
-        }
-        if !names_version(&listing, &release.version) {
-            return Err(format!(
-                "the signed files are not those of version {}",
-                release.version
-            ));
-        }
+    // An empty key must never turn the signature check off.
+    if key.trim().is_empty() {
+        return Err("this build has no update key, so updates cannot be checked".to_string());
+    }
+    let signature = small_file(release, SIGNATURE).await?;
+    if !signed_by(key, &sums, &signature) {
+        return Err("the release is not signed with the FlashDB key".to_string());
+    }
+    if !names_version(&listing, &release.version) {
+        return Err(format!(
+            "the signed files are not those of version {}",
+            release.version
+        ));
+    }
+    // A signed older release is still a valid signature: refuse it as an update.
+    if release.version < crate::features::update::release::current() {
+        return Err(format!(
+            "release {} is older than the running version, so it is not installed",
+            release.version
+        ));
     }
     let expected =
         checksum_for(&listing, name).ok_or_else(|| format!("{SUMS} does not list {name}"))?;
@@ -358,7 +367,7 @@ mod tests {
         let release = serve(vec![
             ("app", program.clone()),
             (SUMS, sums.clone()),
-            (SIGNATURE, signature),
+            (SIGNATURE, signature.clone()),
         ])
         .await;
         let mut seen = 0;
@@ -375,13 +384,23 @@ mod tests {
         assert!(refused.unwrap_err().contains("not signed"));
 
         // Another program under the same checksums.
-        let release = serve(vec![("app", b"something else!".to_vec()), (SUMS, sums)]).await;
-        let refused = fetch(&release, "app", &directory, "", |_, _| {}).await;
+        let release = serve(vec![
+            ("app", b"something else!".to_vec()),
+            (SUMS, sums.clone()),
+            (SIGNATURE, signature.clone()),
+        ])
+        .await;
+        let refused = fetch(&release, "app", &directory, &key, |_, _| {}).await;
         assert!(refused.unwrap_err().contains("checksum"));
         assert!(!directory.join("app").exists());
 
+        // A build with no update key checks nothing, so it installs nothing.
+        let refused = fetch(&release, "app", &directory, "", |_, _| {}).await;
+        assert!(refused.unwrap_err().contains("no update key"));
+
         // A key is configured and the release carries no signature.
-        let refused = fetch(&release, "app", &directory, &key, |_, _| {}).await;
+        let unsigned = serve(vec![("app", b"something else!".to_vec()), (SUMS, sums)]).await;
+        let refused = fetch(&unsigned, "app", &directory, &key, |_, _| {}).await;
         assert!(refused.unwrap_err().contains(SIGNATURE));
 
         // Signed files of another version, or of none, published as this one.
