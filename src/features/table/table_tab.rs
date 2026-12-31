@@ -23,6 +23,7 @@ use crate::core::sql::sql_builders::{
 };
 use crate::core::storage::prefs;
 use crate::features::table::add_row::columns_from_reply;
+use crate::features::table::redis_keys::{self, KeyDialog};
 use crate::features::table::seed::insert_script;
 use crate::i18n;
 use crate::ui;
@@ -73,6 +74,8 @@ pub struct TableTab {
     pub joined_columns: HashMap<String, Vec<ColumnInfo>>,
     /// The query behind the page on screen, which an export runs without one.
     pub request: Option<PreviewRequest>,
+    /// The type and expiry of the key a Redis table shows, for its header.
+    pub key_info: Option<redis_driver::KeyInfo>,
     _filter_events: Subscription,
 }
 
@@ -142,6 +145,7 @@ impl TableTab {
             joins: Vec::new(),
             joined_columns: HashMap::new(),
             request: None,
+            key_info: None,
             _filter_events: filter_events,
         }
     }
@@ -459,6 +463,11 @@ impl TableTab {
                     ))
             });
 
+        let key_summary = if self.driver == Driver::Redis {
+            self.key_info.as_ref().map(redis_keys::summary)
+        } else {
+            None
+        };
         let header = h_flex()
             .gap_2()
             .items_center()
@@ -479,6 +488,15 @@ impl TableTab {
                             .child(self.table.clone()),
                     ),
             )
+            .when_some(key_summary, |row, summary| {
+                row.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_nowrap()
+                        .child(summary),
+                )
+            })
             .child(div().flex_1())
             .child(
                 Button::new(("page-prev", id))
@@ -605,6 +623,39 @@ impl TableTab {
                 )
             })
             .child(div().flex_1())
+            .when(self.driver == Driver::Redis, |row| {
+                row.child(
+                    Button::new(("redis-ttl", id))
+                        .outline()
+                        .small()
+                        .label(i18n::t("redis.setTtl"))
+                        .disabled(loading)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_key_dialog(id, KeyDialog::Ttl, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new(("redis-rename", id))
+                        .outline()
+                        .small()
+                        .label(i18n::t("common.rename"))
+                        .disabled(loading)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_key_dialog(id, KeyDialog::Rename, window, cx)
+                        })),
+                )
+                .child(
+                    Button::new(("redis-delete", id))
+                        .outline()
+                        .small()
+                        .danger()
+                        .label(i18n::t("redis.deleteKey"))
+                        .disabled(loading)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_key_dialog(id, KeyDialog::Delete, window, cx)
+                        })),
+                )
+            })
             .child(edit_controls)
             .when(can_add_row, |row| {
                 row.child(
@@ -844,6 +895,9 @@ impl AppView {
         let status_table = table.clone();
         let target = connection_id.clone();
         cx.notify();
+        if is_redis {
+            self.load_key_info(tab_id, cx);
+        }
 
         run_backend(
             cx,

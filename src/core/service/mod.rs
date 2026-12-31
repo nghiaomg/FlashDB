@@ -17,6 +17,7 @@ mod perf_tests;
 mod query;
 #[cfg(test)]
 mod read_only_tests;
+mod redis_ops;
 mod schema;
 #[cfg(test)]
 mod session_tests;
@@ -25,6 +26,7 @@ pub use cancel::*;
 pub use documents::*;
 pub use export::*;
 pub use query::*;
+pub use redis_ops::*;
 pub use schema::*;
 
 use crate::core::engine::drivers::Conn;

@@ -273,6 +273,47 @@ pub fn insert_command(
 /// The text the grid runs for `commands`, one per line, against database `db`.
 /// The first line selects the database, so the commands never run in whichever
 /// database the connection happened to use last.
+/// Seconds for `EXPIRE`, as typed: a whole number of at least 1. The value is
+/// parsed here, so the command carries an integer and nothing else.
+pub fn parse_seconds(text: &str) -> Result<i64, String> {
+    match text.trim().parse::<i64>() {
+        Ok(seconds) if seconds >= 1 => Ok(seconds),
+        _ => Err("the expiry must be a whole number of seconds, at least 1".to_string()),
+    }
+}
+
+/// `EXPIRE` gives a key `seconds` more to live.
+pub fn expire_command(key: &str, seconds: i64) -> Result<String, String> {
+    if seconds < 1 {
+        return Err("the expiry must be at least 1 second".to_string());
+    }
+    Ok(format!("EXPIRE {} {seconds}", quote(identity(key, "key")?)))
+}
+
+/// `PERSIST` removes a key's expiry, so it lives until it is deleted.
+pub fn persist_command(key: &str) -> Result<String, String> {
+    Ok(format!("PERSIST {}", quote(identity(key, "key")?)))
+}
+
+/// `RENAMENX` renames a key only when the new name is free, so a rename never
+/// replaces another key. The key keeps its expiry.
+pub fn rename_command(key: &str, new_name: &str) -> Result<String, String> {
+    let key = identity(key, "key")?;
+    let new_name = identity(new_name, "the new key name")?;
+    if new_name.trim().is_empty() {
+        return Err("the new key name is empty".to_string());
+    }
+    if new_name == key {
+        return Err("the new key name is the same as the old one".to_string());
+    }
+    Ok(format!("RENAMENX {} {}", quote(key), quote(new_name)))
+}
+
+/// `UNLINK` deletes a whole key. The server frees its memory in the background.
+pub fn unlink_command(key: &str) -> Result<String, String> {
+    Ok(format!("UNLINK {}", quote(identity(key, "key")?)))
+}
+
 pub fn statement(db: u32, commands: &[String]) -> String {
     let mut text = format!("SELECT {db}");
     for command in commands {
@@ -493,5 +534,50 @@ mod tests {
         assert_eq!(batch.len(), 4);
         assert_eq!(batch[0], ["SELECT", "2"]);
         assert_eq!(batch[1], ["HSET", "h", "a", "x y"]);
+    }
+
+    #[test]
+    fn key_commands_quote_their_names() {
+        assert_eq!(expire_command("a b", 90).unwrap(), "EXPIRE \"a b\" 90");
+        assert_eq!(persist_command("k").unwrap(), "PERSIST \"k\"");
+        assert_eq!(
+            rename_command("old", "new key").unwrap(),
+            "RENAMENX \"old\" \"new key\""
+        );
+        assert_eq!(unlink_command("k").unwrap(), "UNLINK \"k\"");
+    }
+
+    #[test]
+    fn an_expiry_is_a_whole_number_of_seconds() {
+        assert_eq!(parse_seconds(" 30 ").unwrap(), 30);
+        for bad in ["", "0", "-3", "1.5", "ten", "1e3", "+"] {
+            assert!(parse_seconds(bad).is_err(), "{bad}");
+        }
+        assert!(expire_command("k", 0).is_err());
+        assert!(expire_command("k", -1).is_err());
+    }
+
+    #[test]
+    fn a_rename_refuses_a_blank_same_or_unreadable_name() {
+        assert!(rename_command("a", "").is_err());
+        assert!(rename_command("a", "   ").is_err());
+        assert!(rename_command("a", "a").is_err());
+        assert!(rename_command("a", "b\u{FFFD}").is_err());
+        assert!(rename_command("a\u{FFFD}", "b").is_err());
+        assert!(rename_command("a", " b").is_ok());
+    }
+
+    #[test]
+    fn key_commands_pass_the_transaction_check() {
+        let commands = [
+            expire_command("k", 5).unwrap(),
+            persist_command("k").unwrap(),
+            rename_command("k", "j").unwrap(),
+            unlink_command("k").unwrap(),
+        ];
+        let batch = prepare_transaction_commands(&[statement(1, &commands)]).unwrap();
+        assert_eq!(batch.len(), 5);
+        assert_eq!(batch[1], ["EXPIRE", "k", "5"]);
+        assert_eq!(batch[4], ["UNLINK", "k"]);
     }
 }

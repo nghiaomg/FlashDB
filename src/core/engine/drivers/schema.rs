@@ -405,6 +405,19 @@ impl Conn {
         }
     }
 
+    /// The type and expiry of one Redis key. Only Redis has key expiry as a
+    /// property of a table row, so other drivers refuse.
+    pub async fn redis_key_info(
+        &self,
+        schema: &str,
+        key: &str,
+    ) -> Result<crate::core::engine::redis_driver::KeyInfo, String> {
+        match &self.inner {
+            ConnKind::Redis(session) => session.key_info(schema, key).await,
+            _ => Err("this connection is not a Redis server".to_string()),
+        }
+    }
+
     pub async fn primary_keys(
         &self,
         schema: &str,

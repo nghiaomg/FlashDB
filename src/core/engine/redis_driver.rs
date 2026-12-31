@@ -37,6 +37,15 @@ fn driver_error<E: std::fmt::Display>(error: E) -> String {
     crate::core::security::redact::redact_credentials(&error.to_string())
 }
 
+/// The type and time to live of one key, as the table header shows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyInfo {
+    /// `TYPE` of the key (`string`, `hash`, ...), or `none` when it is missing.
+    pub key_type: String,
+    /// Milliseconds left: -1 when the key has no expiry, -2 when it is missing.
+    pub ttl_ms: i64,
+}
+
 pub struct RedisSession {
     conn: AsyncMutex<ConnectionManager>,
     default_db: u32,
@@ -160,6 +169,23 @@ impl RedisSession {
                 row
             })
             .collect())
+    }
+
+    /// The type and expiry of one key in database `schema`.
+    pub async fn key_info(&self, schema: &str, key: &str) -> Result<KeyInfo, String> {
+        let db = parse_schema(schema)?;
+        let mut guard = self.conn.lock().await;
+        select_db(&mut guard, db).await?;
+        let key_type = key_type(&mut guard, key).await?;
+        let ttl: RedisValue = cmd("PTTL")
+            .arg(key)
+            .query_async(&mut *guard)
+            .await
+            .map_err(driver_error)?;
+        Ok(KeyInfo {
+            key_type,
+            ttl_ms: redis_int(&ttl).unwrap_or(-2),
+        })
     }
 
     pub async fn columns(
@@ -515,13 +541,12 @@ impl RedisSession {
 /// it (a nil reply); a read or a SELECT changes nothing.
 fn changed_rows(command: &str, reply: &RedisValue) -> u64 {
     match command.to_ascii_uppercase().as_str() {
-        "DEL" | "UNLINK" | "HDEL" | "SREM" | "ZREM" => redis_int(reply).unwrap_or(0).max(0) as u64,
-        "APPEND" | "DECR" | "DECRBY" | "EXPIRE" | "GETSET" | "HINCRBY" | "HINCRBYFLOAT"
-        | "HMSET" | "HSET" | "HSETNX" | "INCR" | "INCRBY" | "LPOP" | "LPUSH" | "LSET" | "MSET"
-        | "MSETNX" | "PERSIST" | "PEXPIRE" | "PFADD" | "RPOP" | "RPUSH" | "SADD" | "SET"
-        | "SETBIT" | "SETEX" | "SETNX" | "SETRANGE" | "ZADD" | "ZINCRBY" => {
-            u64::from(!matches!(reply, RedisValue::Nil))
-        }
+        "DEL" | "UNLINK" | "HDEL" | "SREM" | "ZREM" | "EXPIRE" | "PEXPIRE" | "PERSIST"
+        | "RENAMENX" => redis_int(reply).unwrap_or(0).max(0) as u64,
+        "APPEND" | "DECR" | "DECRBY" | "GETSET" | "HINCRBY" | "HINCRBYFLOAT" | "HMSET" | "HSET"
+        | "HSETNX" | "INCR" | "INCRBY" | "LPOP" | "LPUSH" | "LSET" | "MSET" | "MSETNX"
+        | "PFADD" | "RPOP" | "RPUSH" | "SADD" | "SET" | "SETBIT" | "SETEX" | "SETNX"
+        | "SETRANGE" | "ZADD" | "ZINCRBY" => u64::from(!matches!(reply, RedisValue::Nil)),
         _ => 0,
     }
 }
@@ -823,6 +848,7 @@ const TRANSACTION_COMMANDS: &[&str] = &[
     "PFADD",
     "PFCOUNT",
     "PTTL",
+    "RENAMENX",
     "RPOP",
     "RPUSH",
     "SADD",
@@ -1576,6 +1602,99 @@ mod tests {
         assert_eq!(changed_rows("zrem", &RedisValue::Int(0)), 0);
         assert_eq!(changed_rows("SELECT", &RedisValue::Okay), 0);
         assert_eq!(changed_rows("GET", &RedisValue::Okay), 0);
+        // EXPIRE, PERSIST and RENAMENX answer 1 or 0 for whether they changed a key.
+        assert_eq!(changed_rows("EXPIRE", &RedisValue::Int(0)), 0);
+        assert_eq!(changed_rows("EXPIRE", &RedisValue::Int(1)), 1);
+        assert_eq!(changed_rows("PERSIST", &RedisValue::Int(0)), 0);
+        assert_eq!(changed_rows("renamenx", &RedisValue::Int(0)), 0);
+        assert_eq!(changed_rows("RENAMENX", &RedisValue::Int(1)), 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn a_key_keeps_its_expiry_through_a_rename_and_a_rename_never_overwrites() {
+        use crate::core::engine::redis_edit::{
+            expire_command, persist_command, rename_command, statement, unlink_command,
+        };
+        let (session, _serial) = live_session().await;
+        let (key, moved, taken) = (
+            "flashdb:test:ttl",
+            "flashdb:test:ttl:moved",
+            "flashdb:test:ttl:taken",
+        );
+        let clean = format!("SELECT 5\nUNLINK \"{key}\"\nUNLINK \"{moved}\"\nUNLINK \"{taken}\"",);
+        session.transaction(&[clean]).await.unwrap();
+        session
+            .transaction(&[statement(
+                5,
+                &[
+                    format!("SET \"{key}\" \"v\""),
+                    format!("SET \"{taken}\" \"other\""),
+                ],
+            )])
+            .await
+            .unwrap();
+
+        let info = session.key_info("5", key).await.unwrap();
+        assert_eq!(info.key_type, "string");
+        assert_eq!(info.ttl_ms, -1, "no expiry at first");
+
+        let counts = session
+            .transaction(&[statement(5, &[expire_command(key, 120).unwrap()])])
+            .await
+            .unwrap();
+        assert_eq!(counts, [0, 1], "the SELECT counts 0");
+        let missing = session
+            .transaction(&[statement(
+                5,
+                &[expire_command("flashdb:test:ttl:absent", 60).unwrap()],
+            )])
+            .await
+            .unwrap();
+        assert_eq!(missing, [0, 0], "EXPIRE on a missing key changes nothing");
+        let timed = session.key_info("5", key).await.unwrap();
+        assert!(timed.ttl_ms > 0 && timed.ttl_ms <= 120_000, "{timed:?}");
+
+        // RENAMENX refuses an existing target: nothing moves and nothing is lost.
+        let refused = session
+            .transaction(&[statement(5, &[rename_command(key, taken).unwrap()])])
+            .await
+            .unwrap();
+        assert_eq!(refused, [0, 0]);
+        assert_eq!(session.key_info("5", key).await.unwrap().key_type, "string");
+
+        let renamed = session
+            .transaction(&[statement(5, &[rename_command(key, moved).unwrap()])])
+            .await
+            .unwrap();
+        assert_eq!(renamed, [0, 1]);
+        let after = session.key_info("5", moved).await.unwrap();
+        assert!(after.ttl_ms > 0, "RENAME keeps the expiry: {after:?}");
+        assert_eq!(session.key_info("5", key).await.unwrap().key_type, "none");
+
+        let persisted = session
+            .transaction(&[statement(5, &[persist_command(moved).unwrap()])])
+            .await
+            .unwrap();
+        assert_eq!(persisted, [0, 1]);
+        assert_eq!(session.key_info("5", moved).await.unwrap().ttl_ms, -1);
+        let again = session
+            .transaction(&[statement(5, &[persist_command(moved).unwrap()])])
+            .await
+            .unwrap();
+        assert_eq!(again, [0, 0], "PERSIST without an expiry changes nothing");
+
+        let removed = session
+            .transaction(&[statement(5, &[unlink_command(moved).unwrap()])])
+            .await
+            .unwrap();
+        assert_eq!(removed, [0, 1]);
+        let gone = session.key_info("5", moved).await.unwrap();
+        assert_eq!((gone.key_type.as_str(), gone.ttl_ms), ("none", -2));
+        session
+            .transaction(&[statement(5, &[unlink_command(taken).unwrap()])])
+            .await
+            .unwrap();
     }
 
     /// The server named by `FLASHDB_TEST_REDIS` (and `FLASHDB_TEST_REDIS_PORT`,

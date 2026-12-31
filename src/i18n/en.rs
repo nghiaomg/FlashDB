@@ -1544,4 +1544,38 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("data.filterPlaceholder", "Filter rows…"),
     ("data.applyFilter", "Apply"),
     ("data.pageInfo", "Page {page} of {pages} · {total} rows"),
+    ("redis.keyMissing", "Key does not exist"),
+    ("redis.noExpiry", "No expiry"),
+    ("redis.ttlLeft", "Expires in {seconds} s"),
+    ("redis.ttlTitle", "Set expiry"),
+    (
+        "redis.ttlPrompt",
+        "Seconds until “{key}” expires (a whole number, at least 1):",
+    ),
+    ("redis.setTtl", "Set TTL"),
+    ("redis.removeExpiry", "Remove expiry"),
+    ("redis.ttlSet", "Expiry set"),
+    ("redis.ttlRemoved", "Expiry removed"),
+    (
+        "redis.noTtlToRemove",
+        "The key has no expiry, so nothing changed",
+    ),
+    (
+        "redis.applyFirst",
+        "Apply or revert the pending edits first",
+    ),
+    ("redis.renameTitle", "Rename key"),
+    ("redis.renamePrompt", "New name for “{key}”:"),
+    (
+        "redis.renameExists",
+        "The new name is already taken, so nothing was renamed",
+    ),
+    ("redis.renamed", "Key renamed"),
+    ("redis.deleteTitle", "Delete key"),
+    (
+        "redis.deletePrompt",
+        "Delete “{key}”? The server removes it with UNLINK, and FlashDB cannot undo that.",
+    ),
+    ("redis.deleteKey", "Delete key"),
+    ("redis.keyDeleted", "Key deleted"),
 ];

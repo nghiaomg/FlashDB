@@ -1559,4 +1559,38 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("data.filterPlaceholder", "Lọc dòng…"),
     ("data.applyFilter", "Áp dụng"),
     ("data.pageInfo", "Trang {page}/{pages} · {total} dòng"),
+    ("redis.keyMissing", "Khóa không tồn tại"),
+    ("redis.noExpiry", "Không hết hạn"),
+    ("redis.ttlLeft", "Hết hạn sau {seconds} giây"),
+    ("redis.ttlTitle", "Đặt thời gian hết hạn"),
+    (
+        "redis.ttlPrompt",
+        "Số giây đến khi “{key}” hết hạn (số nguyên, tối thiểu 1):",
+    ),
+    ("redis.setTtl", "Đặt TTL"),
+    ("redis.removeExpiry", "Bỏ hết hạn"),
+    ("redis.ttlSet", "Đã đặt thời gian hết hạn"),
+    ("redis.ttlRemoved", "Đã bỏ thời gian hết hạn"),
+    (
+        "redis.noTtlToRemove",
+        "Khóa này không có thời gian hết hạn, không có gì thay đổi",
+    ),
+    (
+        "redis.applyFirst",
+        "Hãy áp dụng hoặc hoàn tác các thay đổi đang chờ trước",
+    ),
+    ("redis.renameTitle", "Đổi tên khóa"),
+    ("redis.renamePrompt", "Tên mới cho “{key}”:"),
+    (
+        "redis.renameExists",
+        "Tên mới đã có khóa khác, nên không có gì được đổi tên",
+    ),
+    ("redis.renamed", "Đã đổi tên khóa"),
+    ("redis.deleteTitle", "Xóa khóa"),
+    (
+        "redis.deletePrompt",
+        "Xóa “{key}”? Máy chủ gỡ khóa bằng UNLINK, FlashDB không hoàn tác được.",
+    ),
+    ("redis.deleteKey", "Xóa khóa"),
+    ("redis.keyDeleted", "Đã xóa khóa"),
 ];
