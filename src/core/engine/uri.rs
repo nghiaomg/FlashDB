@@ -43,6 +43,19 @@ pub fn sanitize_uri_options(
         if is_forbidden_uri_option(key) {
             return Err(format!("connection option `{key}` is not allowed"));
         }
+        // These mechanisms fetch a token from the machine's cloud metadata
+        // service, or from a host the connection names, so a shared file could
+        // make the app send that token somewhere. Passwords still work.
+        let lowered = key.to_ascii_lowercase();
+        if lowered == "authmechanismproperties"
+            || (lowered == "authmechanism"
+                && matches!(
+                    value.to_ascii_uppercase().as_str(),
+                    "MONGODB-OIDC" | "MONGODB-AWS"
+                ))
+        {
+            return Err(format!("connection option `{key}` is not allowed"));
+        }
         if force_tls && key.eq_ignore_ascii_case("tls") {
             continue;
         }
@@ -94,5 +107,32 @@ mod tests {
                 .iter()
                 .any(|(key, value)| key == "app%20name" && value == "a%26b")
         );
+    }
+}
+
+#[cfg(test)]
+mod mechanism_tests {
+    use super::*;
+
+    fn with(options: &[(&str, &str)]) -> ConnectionConfig {
+        ConnectionConfig {
+            options: options
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            ..ConnectionConfig::default()
+        }
+    }
+
+    #[test]
+    fn token_fetching_mechanisms_are_refused_but_passwords_are_not() {
+        for options in [
+            vec![("authMechanism", "MONGODB-OIDC")],
+            vec![("authMechanism", "mongodb-aws")],
+            vec![("authMechanismProperties", "ENVIRONMENT:gcp")],
+        ] {
+            assert!(sanitize_uri_options(&with(&options), false).is_err(), "{options:?}");
+        }
+        assert!(sanitize_uri_options(&with(&[("authMechanism", "SCRAM-SHA-256")]), false).is_ok());
     }
 }
