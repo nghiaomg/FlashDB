@@ -149,10 +149,9 @@ pub fn nosql_risks(driver: Driver, script: &str) -> Vec<&'static str> {
             for command in split_redis_commands(script) {
                 let tokens = tokenize(&command);
                 reasons.extend(redis_risks(&tokens));
-                if tokens
-                    .first()
-                    .is_some_and(|name| matches!(name.to_ascii_lowercase().as_str(), "del" | "unlink"))
-                {
+                if tokens.first().is_some_and(|name| {
+                    matches!(name.to_ascii_lowercase().as_str(), "del" | "unlink")
+                }) {
                     deleted += tokens.len().saturating_sub(1);
                 }
             }
@@ -228,7 +227,9 @@ fn mongo_changes(command: &Value) -> bool {
     matches!(
         operation.as_str(),
         "deleteone" | "deletemany" | "remove" | "updateone" | "updatemany" | "bulkwrite"
-    ) || map.keys().any(|key| matches!(key.as_str(), "delete" | "update" | "bulkWrite"))
+    ) || map
+        .keys()
+        .any(|key| matches!(key.as_str(), "delete" | "update" | "bulkWrite"))
 }
 
 /// Whether `key` names a field anywhere in `value`.
@@ -282,9 +283,18 @@ mod tests {
     #[test]
     fn full_access_still_asks_for_overwrites_and_unpinned_deletes() {
         let asks = |driver, script: &str| unasked(AiAccess::Full, driver, script).is_none();
-        assert!(asks(Driver::MongoDb, r#"{"operation":"aggregate","collection":"a","pipeline":[{"$out":"customers"}]}"#));
-        assert!(asks(Driver::MongoDb, r#"{"operation":"deleteMany","collection":"a","filter":{"_id":{"$exists":true}}}"#));
-        assert!(!asks(Driver::MongoDb, r#"{"operation":"deleteOne","collection":"a","filter":{"_id":"x"}}"#));
+        assert!(asks(
+            Driver::MongoDb,
+            r#"{"operation":"aggregate","collection":"a","pipeline":[{"$out":"customers"}]}"#
+        ));
+        assert!(asks(
+            Driver::MongoDb,
+            r#"{"operation":"deleteMany","collection":"a","filter":{"_id":{"$exists":true}}}"#
+        ));
+        assert!(!asks(
+            Driver::MongoDb,
+            r#"{"operation":"deleteOne","collection":"a","filter":{"_id":"x"}}"#
+        ));
         assert!(asks(Driver::Redis, "RENAME a b"));
         assert!(asks(Driver::Redis, "SET k v"));
         assert!(!asks(Driver::Redis, "GET k"));
@@ -374,10 +384,9 @@ mod tests {
             );
         }
         assert_eq!(unasked(AiAccess::Full, Driver::Redis, "DEL a"), Some(true));
-        assert_eq!(
-            unasked(AiAccess::Full, Driver::Redis, "SET a 1"),
-            Some(true)
-        );
+        // SET may replace a key of another type, which is not known without a
+        // round trip, so every SET waits for the user.
+        assert_eq!(unasked(AiAccess::Full, Driver::Redis, "SET a 1"), None);
     }
 
     #[test]

@@ -786,7 +786,11 @@ pub fn build(kind: Kind, values: &Values) -> Result<String, &'static str> {
             // The connection string carries no password: scripts are kept in
             // query history, so credentials come from the server's pgpass file.
             let connection = need(values, "connection")?;
-            if connection.contains("password") {
+            // Any spelling of a password, or a URI with userinfo, is refused: the
+            // script is kept in query history as typed.
+            let lower = connection.to_ascii_lowercase();
+            if lower.contains("password") || connection.contains('@') || connection.contains("://")
+            {
                 return Err("connection");
             }
             let publications = name_list(val(values, "publication"));

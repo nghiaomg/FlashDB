@@ -845,6 +845,18 @@ impl AppView {
             self.backend.clone(),
             move |backend| async move {
                 let mut reply = if approved {
+                    // Row backups and the dry run belong to the query tab. An AI
+                    // write would skip both, so it waits while backups are on.
+                    let writes =
+                        !super::commands::only_reads(driver_of(&backend, &connection_id), &sql);
+                    if writes
+                        && crate::core::storage::prefs::flag(&backend.store, service::backup::FLAG)
+                    {
+                        return serde_json::json!({
+                            "ok": false,
+                            "error": "Backup before run is on, so the AI cannot change rows here. Run the statement from a query tab, or turn the setting off."
+                        });
+                    }
                     service::run_cancellable(&backend, RUN_KEY, &connection_id, &sql, false).await
                 } else {
                     service::read_only_cancellable(&backend, RUN_KEY, &connection_id, &sql).await
@@ -952,6 +964,15 @@ impl AppView {
 }
 
 /// The instructions for a conversation about one database, with the names in it.
+/// The driver of a connection, or PostgreSQL when it is no longer saved.
+fn driver_of(backend: &Backend, connection_id: &str) -> Driver {
+    crate::core::storage::prefs::connections(&backend.store)
+        .iter()
+        .find(|profile| profile.config.id == service::connection_of(connection_id))
+        .map(|profile| profile.config.driver)
+        .unwrap_or(Driver::Postgres)
+}
+
 async fn instructions(
     backend: &Backend,
     connection_id: &str,
