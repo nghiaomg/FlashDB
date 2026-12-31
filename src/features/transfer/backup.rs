@@ -785,10 +785,16 @@ fn cli(
         format!("--host={}", config.host),
         format!("--port={}", config.port),
         format!("--username={}", config.user),
-        format!("--dbname={}", config.database),
     ];
     all.append(&mut args);
     let mut env = BTreeMap::new();
+    // The database goes in PGDATABASE, which is read as a plain name. As a
+    // positional or --dbname argument, a value such as "host=evil" would be
+    // read as a connection string and send the password to another machine.
+    if config.database.contains(['=', '\0', '\n']) || config.database.contains("://") {
+        return Err("the database name cannot be used with the PostgreSQL tools".to_string());
+    }
+    env.insert("PGDATABASE".to_string(), config.database.clone());
     if config.ssl.as_ref().is_some_and(|ssl| ssl.is_enabled()) {
         let mode = if config.ssl_mode.is_empty() {
             "require"
@@ -1263,5 +1269,25 @@ mod tests {
         assert_eq!(value["ok"], true, "{value}");
         assert!(value["rows"].to_string().contains('v'), "{value}");
         run_all(&backend, "re", &["FLUSHDB"]).await;
+    }
+}
+
+#[cfg(test)]
+mod pg_tool_target_tests {
+    use super::*;
+
+    #[test]
+    fn the_database_is_passed_as_a_plain_name_never_as_a_connection_string() {
+        let mut config = ConnectionConfig {
+            driver: Driver::Postgres,
+            host: "db.example".to_string(),
+            database: "shop".to_string(),
+            ..ConnectionConfig::default()
+        };
+        let request = cli(&config, "pg_dump", Vec::new()).expect("plain name");
+        assert_eq!(request.env.get("PGDATABASE").map(String::as_str), Some("shop"));
+        assert!(!request.args.iter().any(|arg| arg.starts_with("--dbname")));
+        config.database = "host=attacker.example".to_string();
+        assert!(cli(&config, "pg_dump", Vec::new()).is_err());
     }
 }
