@@ -67,10 +67,23 @@ pub(super) async fn open_mysql(config: &ConnectionConfig) -> Result<(ConnKind, C
     {
         return Err("TLS requested but this build has no MySQL TLS support".to_string());
     }
-    let conn = tokio::time::timeout(timeout, mysql_async::Conn::new(opts.clone()))
+    let mut conn = tokio::time::timeout(timeout, mysql_async::Conn::new(opts.clone()))
         .await
         .map_err(|_| "connection timed out".to_string())?
         .map_err(driver_error)?;
+    // Under NO_BACKSLASH_ESCAPES a backslash ends nothing, so the statement
+    // splitter and the query guard would read quotes differently from the
+    // server. Refuse the session rather than check statements wrongly.
+    let mode: Option<String> = conn
+        .query_first("SELECT @@SESSION.sql_mode")
+        .await
+        .map_err(driver_error)?;
+    if mode.is_some_and(|mode| mode.to_ascii_uppercase().contains("NO_BACKSLASH_ESCAPES")) {
+        return Err(
+            "this MySQL session uses NO_BACKSLASH_ESCAPES, which FlashDB cannot check safely"
+                .to_string(),
+        );
+    }
     let canceller = Canceller::MySql(opts, conn.id());
     Ok((ConnKind::MySql(Arc::new(AsyncMutex::new(conn))), canceller))
 }
