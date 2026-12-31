@@ -62,6 +62,10 @@ pub struct RedisSession {
     client: redis::Client,
 }
 
+/// Most SCAN calls one listing makes. A pattern that matches little in a big
+/// keyspace would otherwise hold the connection for a very long time.
+const MAX_SCAN_ROUNDS: usize = 20_000;
+
 /// Largest RESTORE payload accepted from a backup file.
 const MAX_RESTORE_PAYLOAD: usize = 512 * 1024 * 1024;
 
@@ -506,7 +510,7 @@ impl RedisSession {
         select_db(&mut guard, self.default_db).await?;
         let mut keys = BTreeSet::new();
         let mut cursor = 0u64;
-        loop {
+        for _ in 0..MAX_SCAN_ROUNDS {
             let (next, batch): (u64, Vec<Vec<u8>>) = cmd("SCAN")
                 .arg(cursor)
                 .arg("COUNT")
@@ -524,6 +528,9 @@ impl RedisSession {
             if cursor == 0 {
                 break;
             }
+        }
+        if cursor != 0 {
+            return Err("the keyspace could not be scanned to its end; use an RDB snapshot".into());
         }
         let mut objects = Vec::new();
         for key in keys {
@@ -811,7 +818,7 @@ async fn scan_keys(
     let mut keys: Vec<String> = Vec::new();
     // SCAN may return an element again while the keyspace rehashes, so a key is kept once.
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    loop {
+    for _ in 0..MAX_SCAN_ROUNDS {
         let mut request = cmd("SCAN");
         request.arg(&cursor);
         if let Some(pattern) = pattern {
@@ -839,11 +846,12 @@ async fn scan_keys(
             }
         }
         if next == "0" || next.is_empty() {
-            break;
+            return Ok(keys);
         }
         cursor = next;
     }
-    Ok(keys)
+    // Stopping early would show a partial list as if it were the whole.
+    Err("the key search ran too long; use a narrower pattern".to_string())
 }
 
 /// The fields of a hash for one page, each with its value.
