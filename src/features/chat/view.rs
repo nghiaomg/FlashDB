@@ -950,6 +950,7 @@ impl AppView {
         });
         let chip = match connection {
             Some((name, driver, env, accent, live)) => h_flex()
+                .min_w_0()
                 .gap_2()
                 .px_2()
                 .py_1()
@@ -960,6 +961,8 @@ impl AppView {
                 .child(driver_logo(driver, px(16.), cx))
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(foreground)
@@ -979,6 +982,8 @@ impl AppView {
                 )
                 .into_any_element(),
             None => div()
+                .min_w_0()
+                .truncate()
                 .text_sm()
                 .text_color(muted)
                 .child(i18n::t("chat.noConnection"))
@@ -1000,16 +1005,15 @@ impl AppView {
                     .child(Textarea::new(&self.chat.input).appearance(false))
                     .child(
                         h_flex()
-                            .flex_wrap()
                             .gap_2()
                             .px_1()
                             .text_xs()
                             .text_color(muted)
                             .child(chip)
-                            .child(self.render_access_picker(cx))
+                            .child(div().flex_none().child(self.render_access_picker(cx)))
                             .child(div().flex_1())
-                            .child(self.render_model_picker(cx))
-                            .child(if busy {
+                            .child(div().flex_none().child(self.render_model_picker(cx)))
+                            .child(div().flex_none().child(if busy {
                                 Button::new("stop")
                                     .outline()
                                     .small()
@@ -1026,7 +1030,7 @@ impl AppView {
                                             this.send_chat(window, cx)
                                         }),
                                     )
-                            }),
+                            })),
                     ),
             )
             .children(self.render_usage(cx))
