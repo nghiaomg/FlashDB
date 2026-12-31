@@ -145,11 +145,13 @@ pub fn install(kind: &InstallKind, file: &Path) -> Result<(), String> {
         // The setup program closes FlashDB, replaces it and starts it again.
         // Forced, as an AI app may be running `flashdb mcp`, which has no
         // window to be asked through; it only reads, so nothing is lost.
-        // Run from its path, so it is checked again just before it runs; a
-        // handle-based run is not possible here.
+        // Run from a private copy made from the verified bytes, so a file swapped
+        // in the download folder after the check is never the one that runs.
+        // The copy stays until the installer is done with it.
         InstallKind::WindowsSetup => {
-            download::unchanged_since_download(file)?;
-            Command::new(file)
+            let copy = private_copy(file);
+            download::verified_copy(file, &copy)?;
+            Command::new(&copy)
                 .args([
                     "/SILENT",
                     "/SUPPRESSMSGBOXES",

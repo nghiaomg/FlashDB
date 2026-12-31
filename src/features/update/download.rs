@@ -181,21 +181,6 @@ fn remember(path: &Path, digest: &[u8]) {
     verified.push((path.to_path_buf(), digest.to_vec()));
 }
 
-/// The SHA-256 of the file at `path`.
-fn digest_of(path: &Path) -> Result<Vec<u8>, String> {
-    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
-    let mut hash = Context::new(&SHA256);
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(|error| error.to_string())?;
-        if read == 0 {
-            break;
-        }
-        hash.update(&buffer[..read]);
-    }
-    Ok(hash.finish().as_ref().to_vec())
-}
-
 /// The checksum `path` was verified with at download. A file this run never
 /// verified is refused.
 fn known_digest(path: &Path) -> Result<Vec<u8>, String> {
@@ -206,16 +191,6 @@ fn known_digest(path: &Path) -> Result<Vec<u8>, String> {
         .find(|(known, _)| known == path)
         .map(|(_, digest)| digest.clone())
         .ok_or_else(|| format!("{} was not downloaded and checked", path.display()))
-}
-
-/// Whether the file at `path` still holds what was verified when it was
-/// downloaded. A file this run never verified is refused.
-pub fn unchanged_since_download(path: &Path) -> Result<(), String> {
-    let known = known_digest(path)?;
-    match digest_of(path)? == known {
-        true => Ok(()),
-        false => Err(format!("{} changed after it was checked", path.display())),
-    }
 }
 
 /// Copies the verified file at `path` to `copy` in one pass over a single open
@@ -273,17 +248,15 @@ mod tests {
             std::env::temp_dir().join(format!("flashdb-checked-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
         let path = directory.join("FlashDB-setup.exe");
+        let digest = |bytes: &[u8]| ring::digest::digest(&SHA256, bytes).as_ref().to_vec();
         std::fs::write(&path, b"release").unwrap();
-        assert!(unchanged_since_download(&path).is_err(), "never checked");
-        remember(&path, &digest_of(&path).unwrap());
-        assert!(unchanged_since_download(&path).is_ok());
-        std::fs::write(&path, b"swapped").unwrap();
-        assert!(unchanged_since_download(&path).is_err());
         let copy = directory.join("FlashDB-setup.exe.install");
+        assert!(verified_copy(&path, &copy).is_err(), "never checked");
+        remember(&path, &digest(b"release"));
+        std::fs::write(&path, b"swapped").unwrap();
         assert!(verified_copy(&path, &copy).is_err(), "swapped file copied");
         assert!(!copy.exists());
         std::fs::write(&path, b"release").unwrap();
-        remember(&path, &digest_of(&path).unwrap());
         verified_copy(&path, &copy).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), b"release");
         let _ = std::fs::remove_dir_all(&directory);
