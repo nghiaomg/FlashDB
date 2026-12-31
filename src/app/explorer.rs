@@ -32,6 +32,8 @@ pub struct SchemaObjects {
     pub tables: Vec<TableNode>,
     pub routines: Vec<RoutineNode>,
     pub triggers: Vec<TriggerNode>,
+    /// Redis only: more keys matched than the listing shows.
+    pub truncated: bool,
 }
 
 pub struct TableNode {
@@ -206,13 +208,30 @@ impl AppView {
             cx.notify();
             return;
         }
+        self.load_schema_objects(connection_id, schema, cx);
+    }
+
+    /// Lists a schema's tables (for Redis, the keys matching the sidebar pattern),
+    /// routines and triggers, then shows them under the schema.
+    pub fn load_schema_objects(
+        &mut self,
+        connection_id: String,
+        schema: String,
+        cx: &mut Context<Self>,
+    ) {
+        let redis = self.table_driver(&connection_id) == Driver::Redis;
+        let pattern = (!self.key_pattern.is_empty()).then(|| self.key_pattern.clone());
         let target = connection_id.clone();
         let target_schema = schema.clone();
         run_backend(
             cx,
             self.backend.clone(),
             move |backend| async move {
-                let tables = service::schema_tables(&backend, &target, &target_schema).await;
+                let tables = if redis {
+                    service::redis_keys(&backend, &target, &target_schema, pattern.as_deref()).await
+                } else {
+                    service::schema_tables(&backend, &target, &target_schema).await
+                };
                 let routines = service::schema_routines(&backend, &target, &target_schema).await;
                 let triggers = service::schema_triggers(&backend, &target, &target_schema).await;
                 json!({ "tables": tables, "routines": routines, "triggers": triggers })
@@ -230,6 +249,7 @@ impl AppView {
                     tables: table_nodes(&reply["tables"]["rows"]),
                     routines: routine_nodes(&reply["routines"]["rows"]),
                     triggers: trigger_nodes(&reply["triggers"]["rows"]),
+                    truncated: reply["tables"]["truncated"].as_bool().unwrap_or(false),
                 };
                 if let Some(node) = this
                     .explorer
@@ -242,6 +262,34 @@ impl AppView {
                 cx.notify();
             },
         );
+    }
+
+    /// Applies the pattern typed in the sidebar box to the Redis keys. Every schema
+    /// forgets the keys it listed; the ones expanded now list them again, and the
+    /// rest list them when they expand.
+    pub fn apply_key_pattern(&mut self, cx: &mut Context<Self>) {
+        let pattern = self.key_filter.read(cx).value().trim().to_string();
+        if pattern == self.key_pattern {
+            return;
+        }
+        self.key_pattern = pattern;
+        let Some(connection_id) = self.explorer.connection.clone() else {
+            return;
+        };
+        let Some(nodes) = self.explorer.schemas.as_mut() else {
+            return;
+        };
+        let expanded: Vec<String> = nodes
+            .iter_mut()
+            .filter_map(|node| {
+                node.objects = None;
+                node.expanded.then(|| node.name.clone())
+            })
+            .collect();
+        for schema in expanded {
+            self.load_schema_objects(connection_id.clone(), schema, cx);
+        }
+        cx.notify();
     }
 
     /// Expands or collapses a table, loading its columns and indexes on the

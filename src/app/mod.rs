@@ -349,6 +349,10 @@ pub struct AppView {
     /// Table and column names per connection, for editor completion.
     pub(crate) schemas: std::collections::HashMap<String, completion::SharedSchema>,
     filter: Entity<InputState>,
+    /// The key pattern typed in the sidebar box; Redis keys are listed by it.
+    key_filter: Entity<InputState>,
+    /// The pattern the sidebar last listed Redis keys with; empty lists every key.
+    key_pattern: String,
     pub(crate) snippet_search: Entity<InputState>,
     /// Snippet folders the user has collapsed.
     pub(crate) closed_folders: std::collections::HashSet<String>,
@@ -423,6 +427,20 @@ impl AppView {
             }
         });
 
+        let key_filter = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(i18n::t("redis.keyPatternPlaceholder"))
+        });
+        let key_filter_events = cx.subscribe(&key_filter, |this, _, event: &InputEvent, cx| {
+            match event {
+                InputEvent::PressEnter { .. } => this.apply_key_pattern(cx),
+                // Clearing the box lists every key again.
+                InputEvent::Change if this.key_filter.read(cx).value().is_empty() => {
+                    this.apply_key_pattern(cx)
+                }
+                _ => {}
+            }
+        });
+
         let (chat, chat_events) = chat::ChatState::new(&backend.store, window, cx);
         let mode = if prefs::classic_mode(&backend.store) {
             Mode::Classic
@@ -473,10 +491,19 @@ impl AppView {
             fix_asked: 0,
             connection_fix: None,
             filter,
+            key_filter,
+            key_pattern: String::new(),
             snippet_search,
             closed_folders: Default::default(),
             focus,
-            _subscriptions: vec![filter_events, search_events, focus_lost, chat_events, quit],
+            _subscriptions: vec![
+                filter_events,
+                key_filter_events,
+                search_events,
+                focus_lost,
+                chat_events,
+                quit,
+            ],
         };
         view.restore_session(window, cx);
         Self::start_keepalive(cx);

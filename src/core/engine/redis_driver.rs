@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 
-const MAX_SCAN_KEYS: usize = 2000;
+pub const MAX_SCAN_KEYS: usize = 2000;
 const MAX_DUMP_KEYS: usize = 100_000;
 const SCAN_BATCH: usize = 500;
 const MAX_PREVIEW_ITEMS: i64 = 1000;
@@ -44,6 +44,13 @@ pub struct KeyInfo {
     pub key_type: String,
     /// Milliseconds left: -1 when the key has no expiry, -2 when it is missing.
     pub ttl_ms: i64,
+}
+
+/// The keys a listing shows, as table rows, and whether the listing stopped at
+/// the cap before it had every match.
+pub struct KeyListing {
+    pub rows: Vec<Map<String, Value>>,
+    pub truncated: bool,
 }
 
 pub struct RedisSession {
@@ -151,12 +158,26 @@ impl RedisSession {
     }
 
     pub async fn tables(&self, schema: &str) -> Result<Vec<Map<String, Value>>, String> {
+        Ok(self.key_listing(schema, None).await?.rows)
+    }
+
+    /// The keys of database `schema` that match `pattern` (every key when None),
+    /// as sorted table rows, up to `MAX_SCAN_KEYS`. `truncated` says that more keys
+    /// matched than the listing shows, so the caller can say so.
+    pub async fn key_listing(
+        &self,
+        schema: &str,
+        pattern: Option<&str>,
+    ) -> Result<KeyListing, String> {
         let db = parse_schema(schema)?;
         let mut guard = self.conn.lock().await;
         select_db(&mut guard, db).await?;
-        let mut keys = scan_keys(&mut guard, None, MAX_SCAN_KEYS).await?;
+        // One key past the cap shows whether the listing was cut short.
+        let mut keys = scan_keys(&mut guard, pattern, MAX_SCAN_KEYS + 1).await?;
+        let truncated = keys.len() > MAX_SCAN_KEYS;
+        keys.truncate(MAX_SCAN_KEYS);
         keys.sort();
-        Ok(keys
+        let rows = keys
             .into_iter()
             .map(|key| {
                 let mut row = Map::new();
@@ -168,7 +189,8 @@ impl RedisSession {
                 row.insert("table_type".to_string(), Value::String("KEY".to_string()));
                 row
             })
-            .collect())
+            .collect();
+        Ok(KeyListing { rows, truncated })
     }
 
     /// The type and expiry of one key in database `schema`.
@@ -579,6 +601,8 @@ async fn scan_keys(
 ) -> Result<Vec<String>, String> {
     let mut cursor = "0".to_string();
     let mut keys: Vec<String> = Vec::new();
+    // SCAN may return an element again while the keyspace rehashes, so a key is kept once.
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         let mut request = cmd("SCAN");
         request.arg(&cursor);
@@ -597,9 +621,12 @@ async fn scan_keys(
             .unwrap_or_else(|| "0".to_string());
         if let Some(batch) = parts.get(1) {
             for item in redis_items(batch) {
-                keys.push(text_of(&item));
-                if keys.len() >= cap {
-                    return Ok(keys);
+                let key = text_of(&item);
+                if seen.insert(key.clone()) {
+                    keys.push(key);
+                    if keys.len() >= cap {
+                        return Ok(keys);
+                    }
                 }
             }
         }
@@ -1695,6 +1722,65 @@ mod tests {
             .transaction(&[statement(5, &[unlink_command(taken).unwrap()])])
             .await
             .unwrap();
+    }
+
+    /// Writes `names` to DB 5 (`write`), or removes them from it.
+    async fn set_or_remove(session: &RedisSession, names: &[String], write: bool) {
+        let mut conn = session.conn.lock().await;
+        let _: RedisValue = cmd("SELECT").arg(5).query_async(&mut *conn).await.unwrap();
+        if write {
+            let mut pipe = redis::pipe();
+            for name in names {
+                pipe.cmd("SET").arg(name.as_str()).arg("x");
+            }
+            let _: RedisValue = pipe.query_async(&mut *conn).await.unwrap();
+        } else {
+            let mut unlink = cmd("UNLINK");
+            for name in names {
+                unlink.arg(name.as_str());
+            }
+            let _: RedisValue = unlink.query_async(&mut *conn).await.unwrap();
+        }
+    }
+
+    /// A pattern lists only the keys it matches, and a listing that the cap cut
+    /// short says so. The keys are written to DB 5 under a name unique to this
+    /// process, and removed again.
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn a_pattern_lists_its_keys_and_says_when_the_cap_cut_the_listing() {
+        let (session, _serial) = live_session().await;
+        let prefix = format!("flashdb:test:scan:{}:", std::process::id());
+        let names: Vec<String> = (0..=MAX_SCAN_KEYS)
+            .map(|index| format!("{prefix}{index}"))
+            .collect();
+        set_or_remove(&session, &names, false).await;
+        set_or_remove(&session, &names, true).await;
+
+        // One key more than the cap matches: the listing keeps the cap and says it stopped.
+        let every = format!("{prefix}*");
+        let all = session
+            .key_listing("5", Some(every.as_str()))
+            .await
+            .unwrap();
+        assert_eq!(all.rows.len(), MAX_SCAN_KEYS);
+        assert!(all.truncated);
+
+        // Keys 1, 10-19, 100-199 and 1000-1999 begin with a 1: 1111 keys, under the cap.
+        let ones = format!("{prefix}1*");
+        let listed = session.key_listing("5", Some(ones.as_str())).await.unwrap();
+        assert_eq!(listed.rows.len(), 1111);
+        assert!(!listed.truncated);
+
+        let absent = format!("{prefix}absent*");
+        let none = session
+            .key_listing("5", Some(absent.as_str()))
+            .await
+            .unwrap();
+        assert!(none.rows.is_empty());
+        assert!(!none.truncated);
+
+        set_or_remove(&session, &names, false).await;
     }
 
     /// The server named by `FLASHDB_TEST_REDIS` (and `FLASHDB_TEST_REDIS_PORT`,

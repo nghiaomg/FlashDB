@@ -886,6 +886,24 @@ impl AppView {
                                     children
                                         .push(self.render_table_node(&name, table, can_rename, cx));
                                 }
+                                if objects.truncated {
+                                    children.push(
+                                        div()
+                                            .pl(px(36.))
+                                            .py_1()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(i18n::tv(
+                                                "redis.keysCapped",
+                                                &[(
+                                                    "count",
+                                                    crate::core::engine::redis_driver::MAX_SCAN_KEYS
+                                                        .to_string(),
+                                                )],
+                                            ))
+                                            .into_any_element(),
+                                    );
+                                }
                                 if !objects.routines.is_empty() {
                                     children.push(self.render_section(
                                         i18n::t("explorer.functions").to_string(),
@@ -968,9 +986,22 @@ impl AppView {
             .border_color(cx.theme().border)
             .child(header);
         if !collapsed {
+            // Redis keys are listed by pattern, so the box that sets it shows for Redis only.
+            let key_box = self
+                .active_connection
+                .as_deref()
+                .filter(|connection| self.table_driver(connection) == Driver::Redis)
+                .map(|_| {
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .flex_shrink_0()
+                        .child(Input::new(&self.key_filter).small().cleanable(true))
+                });
             let body = v_flex()
                 .flex_1()
                 .min_h_0()
+                .children(key_box)
                 .children(
                     self.render_database_switch(cx)
                         .map(|switch| div().px_1().pb_1().child(switch)),

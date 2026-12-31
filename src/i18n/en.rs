@@ -1578,4 +1578,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("redis.deleteKey", "Delete key"),
     ("redis.keyDeleted", "Key deleted"),
+    (
+        "redis.keyPatternPlaceholder",
+        "Key pattern, e.g. user:*  (Enter applies)",
+    ),
+    (
+        "redis.keysCapped",
+        "Only the first {count} keys are listed. Narrow the pattern to see the rest.",
+    ),
 ];

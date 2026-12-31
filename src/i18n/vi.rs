@@ -1593,4 +1593,12 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     ("redis.deleteKey", "Xóa khóa"),
     ("redis.keyDeleted", "Đã xóa khóa"),
+    (
+        "redis.keyPatternPlaceholder",
+        "Mẫu khóa, ví dụ user:*  (Enter để áp dụng)",
+    ),
+    (
+        "redis.keysCapped",
+        "Chỉ liệt kê {count} khóa đầu tiên. Thu hẹp mẫu để xem phần còn lại.",
+    ),
 ];

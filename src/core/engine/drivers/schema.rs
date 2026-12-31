@@ -405,6 +405,18 @@ impl Conn {
         }
     }
 
+    /// The keys of a Redis database that match `pattern`, up to the listing cap.
+    pub async fn redis_keys(
+        &self,
+        schema: &str,
+        pattern: Option<&str>,
+    ) -> Result<crate::core::engine::redis_driver::KeyListing, String> {
+        match &self.inner {
+            ConnKind::Redis(session) => session.key_listing(schema, pattern).await,
+            _ => Err("this connection is not a Redis server".to_string()),
+        }
+    }
+
     /// The type and expiry of one Redis key. Only Redis has key expiry as a
     /// property of a table row, so other drivers refuse.
     pub async fn redis_key_info(
