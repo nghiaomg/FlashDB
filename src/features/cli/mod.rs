@@ -322,8 +322,13 @@ fn confirmed(args: &[String], config: &ConnectionConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether `name` is given as a switch. A word that is the value of an option,
+/// such as `--out --write`, is a value and does not count as the switch.
 fn flag(args: &[String], name: &str) -> bool {
-    args.iter().any(|arg| arg == name)
+    const VALUE_OPTIONS: [&str; 4] = ["--file", "--out", "--dir", "--confirm"];
+    args.iter().enumerate().any(|(at, arg)| {
+        arg == name && !(at > 0 && VALUE_OPTIONS.contains(&args[at - 1].as_str()))
+    })
 }
 
 #[cfg(test)]
@@ -340,6 +345,9 @@ mod tests {
         assert!(confirmed(&argv(&["--write"]), &config).is_err());
         assert!(confirmed(&argv(&["--write", "--confirm", "other"]), &config).is_err());
         assert!(confirmed(&argv(&["--write", "--confirm", "shop"]), &config).is_ok());
+        // A value that looks like the switch is not the switch.
+        assert!(!flag(&argv(&["--out", "--write"]), "--write"));
+        assert!(flag(&argv(&["--file", "a.sql", "--write"]), "--write"));
     }
     use crate::core::model::driver::Driver;
     use serde_json::json;

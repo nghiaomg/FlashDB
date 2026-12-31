@@ -193,7 +193,9 @@ pub fn irreversible(driver: Driver, sql: &str) -> bool {
     })
 }
 
-const REDIS_READS: [&str; 44] = [
+// KEYS walks every key in one blocking call, so it is not a read to run
+// unasked on a shared server; SCAN is the form that yields.
+const REDIS_READS: [&str; 43] = [
     "bitcount",
     "dbsize",
     "exists",
@@ -209,7 +211,6 @@ const REDIS_READS: [&str; 44] = [
     "hscan",
     "hvals",
     "info",
-    "keys",
     "lindex",
     "llen",
     "lrange",
