@@ -106,6 +106,9 @@ pub fn serve(settings: PathBuf) {
     runtime.shutdown_timeout(Duration::from_secs(2));
 }
 
+/// Calls the server runs at once.
+const MAX_IN_FLIGHT: usize = 16;
+
 /// The loop behind [`serve`]. Calls run side by side, so that one that takes
 /// long holds up neither the others nor its own cancellation.
 async fn run(
@@ -136,6 +139,17 @@ async fn run(
                         keep
                     }),
                     Incoming::Call { id, era, name, arguments } => {
+                        // A client that floods the pipe gets refused, not an unbounded
+                        // number of database calls at once.
+                        if calls.len() >= MAX_IN_FLIGHT {
+                            send(protocol::tool_reply(
+                                id,
+                                era,
+                                "Too many calls are running; wait for them to finish.".to_string(),
+                                true,
+                            ));
+                            continue;
+                        }
                         let (tools, send, asked) = (tools.clone(), send.clone(), id.clone());
                         let call = calls.spawn(async move {
                             let (text, failed) = match tools.call(&name, &arguments).await {
