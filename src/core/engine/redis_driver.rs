@@ -1,4 +1,4 @@
-use crate::core::engine::redis_edit::Shape;
+use crate::core::engine::redis_edit::{self, Shape};
 use crate::core::engine::types::TlsSettings;
 use crate::core::model::driver::ConnectionConfig;
 use crate::core::model::query::{Field, QueryOutput};
@@ -234,8 +234,9 @@ impl RedisSession {
         Ok(Vec::new())
     }
 
-    /// A key's rows are named by one column, which depends on the key's type.
-    /// A list or a stream has no such column, so its rows are read-only.
+    /// A key's rows are named by one column, which depends on the key's type: the
+    /// key itself, a hash field, a set or sorted-set member, a list index, or a stream
+    /// entry ID. A key whose type names no row, such as a missing key, has none.
     pub async fn primary_keys(
         &self,
         schema: &str,
@@ -386,7 +387,7 @@ impl RedisSession {
                     row.insert("key".to_string(), Value::String(table.to_string()));
                     if let RedisValue::Array(parts) = &item {
                         let id = parts.first().map(text_of).unwrap_or_default();
-                        let fields = parts.get(1).map(value_to_json).unwrap_or(Value::Null);
+                        let fields = parts.get(1).map(stream_fields_json).unwrap_or(Value::Null);
                         row.insert("id".to_string(), Value::String(id));
                         row.insert("fields".to_string(), fields);
                     } else {
@@ -578,13 +579,12 @@ impl RedisSession {
         Ok(counts)
     }
 
-    /// Runs a batch that holds guarded list writes. The guards are read under WATCH,
-    /// on a connection of the batch's own, and the writes run in one MULTI on that
-    /// connection. If the list changes after the guards are read, EXEC aborts and
-    /// nothing is written. Returns one count per command, as `transaction` does.
-    /// `before_exec` runs after the guards are read and before EXEC: production
-    /// passes a no-op, and a test uses it to change the list at the moment WATCH is
-    /// there to catch.
+    /// Runs a batch that holds guarded writes. The guards are read under WATCH, on a
+    /// connection of the batch's own, and the writes run in one MULTI on that connection.
+    /// If the key changes after the guards are read, EXEC aborts and nothing is written.
+    /// Returns one count per command, as `transaction` does. `before_exec` runs after the
+    /// guards are read and before EXEC: production passes a no-op, and a test uses it to
+    /// change the key at the moment WATCH is there to catch.
     async fn run_guarded<F, Fut>(
         &self,
         commands: &[Vec<String>],
@@ -604,8 +604,8 @@ impl RedisSession {
             .unwrap_or(self.default_db);
         let key = steps
             .iter()
-            .find_map(|step| step.target().map(|(key, _)| key.to_string()))
-            .ok_or_else(|| "a guarded batch names no list".to_string())?;
+            .find_map(|step| step.key().map(str::to_string))
+            .ok_or_else(|| "a guarded batch names no key".to_string())?;
         let mut conn = self
             .client
             .get_multiplexed_async_connection()
@@ -619,23 +619,28 @@ impl RedisSession {
             .await
             .map_err(driver_error)?;
         for step in &steps {
-            if let GuardedStep::SetIf {
-                index, expected, ..
-            }
-            | GuardedStep::RemoveIf {
-                index, expected, ..
-            } = step
-            {
-                let held: RedisValue = cmd("LINDEX")
-                    .arg(key.as_str())
-                    .arg(*index)
-                    .query_async(&mut conn)
-                    .await
-                    .map_err(driver_error)?;
-                let holds = matches!(&held, RedisValue::BulkString(bytes) if bytes.as_slice() == expected.as_bytes());
-                if !holds {
-                    return Err(LIST_CHANGED.to_string());
+            let holds = match step {
+                GuardedStep::SetIf {
+                    index, expected, ..
                 }
+                | GuardedStep::RemoveIf {
+                    index, expected, ..
+                } => {
+                    let held: RedisValue = cmd("LINDEX")
+                        .arg(key.as_str())
+                        .arg(*index)
+                        .query_async(&mut conn)
+                        .await
+                        .map_err(driver_error)?;
+                    matches!(&held, RedisValue::BulkString(bytes) if bytes.as_slice() == expected.as_bytes())
+                }
+                GuardedStep::DeleteEntryIf { id, fields, .. } => {
+                    entry_holds(&mut conn, &key, id, fields).await?
+                }
+                GuardedStep::Select(_) | GuardedStep::AddEntry { .. } => true,
+            };
+            if !holds {
+                return Err(ROW_CHANGED.to_string());
             }
         }
         before_exec(self.client.clone()).await;
@@ -650,8 +655,8 @@ impl RedisSession {
         }
         let replies: Option<Vec<RedisValue>> =
             pipe.query_async(&mut conn).await.map_err(driver_error)?;
-        // EXEC replies nil when WATCH aborted it: the list changed before it ran.
-        let replies = replies.ok_or_else(|| LIST_CHANGED.to_string())?;
+        // EXEC replies nil when WATCH aborted it: the key changed before it ran.
+        let replies = replies.ok_or_else(|| ROW_CHANGED.to_string())?;
         if replies.len() != queued.len() {
             return Err(format!(
                 "Redis transaction returned {} replies for {} commands",
@@ -675,11 +680,11 @@ impl RedisSession {
 fn changed_rows(command: &str, reply: &RedisValue) -> u64 {
     match command.to_ascii_uppercase().as_str() {
         "DEL" | "UNLINK" | "HDEL" | "SREM" | "ZREM" | "EXPIRE" | "PEXPIRE" | "PERSIST"
-        | "RENAMENX" | "LREM" => redis_int(reply).unwrap_or(0).max(0) as u64,
+        | "RENAMENX" | "LREM" | "XDEL" => redis_int(reply).unwrap_or(0).max(0) as u64,
         "APPEND" | "DECR" | "DECRBY" | "GETSET" | "HINCRBY" | "HINCRBYFLOAT" | "HMSET" | "HSET"
         | "HSETNX" | "INCR" | "INCRBY" | "LPOP" | "LPUSH" | "LSET" | "MSET" | "MSETNX"
         | "PFADD" | "RPOP" | "RPUSH" | "SADD" | "SET" | "SETBIT" | "SETEX" | "SETNX"
-        | "SETRANGE" | "ZADD" | "ZINCRBY" => u64::from(!matches!(reply, RedisValue::Nil)),
+        | "SETRANGE" | "ZADD" | "ZINCRBY" | "XADD" => u64::from(!matches!(reply, RedisValue::Nil)),
         _ => 0,
     }
 }
@@ -949,46 +954,61 @@ pub(crate) fn parse_schema(schema: &str) -> Result<u32, String> {
     parse_db(schema).ok_or_else(|| format!("Invalid Redis database: {schema}"))
 }
 
-/// Commands that write one list item, each guarded by the value the grid showed
-/// for it. Only a guarded batch runs them (see `run_guarded`).
-const GUARDED_COMMANDS: &[&str] = &["LSETIF", "LREMIF"];
+/// Commands that write one row, each guarded by the value the grid showed for it: a
+/// list item (`LSETIF`, `LREMIF`) or a stream entry (`XDELIF`). Only a guarded batch
+/// runs them (see `run_guarded`).
+const GUARDED_COMMANDS: &[&str] = &["LSETIF", "LREMIF", "XDELIF"];
 
-/// The error for a guarded write whose list changed after the grid read it.
-const LIST_CHANGED: &str = "the list changed since it was read; reload the table and try again";
+/// The error for a guarded write whose row changed after the grid read it.
+const ROW_CHANGED: &str = "the row changed since it was read; reload the table and try again";
 
-/// One command of a batch that holds guarded list writes, as the batch wrote it.
+/// One command of a batch that holds guarded writes, as the batch wrote it.
 #[derive(Debug, PartialEq, Eq)]
 enum GuardedStep {
     /// `SELECT <db>`.
     Select(u32),
-    /// `LSETIF key index expected value`: sets the item to `value` while it holds `expected`.
+    /// `LSETIF key index expected value`: sets a list item while it holds `expected`.
     SetIf {
         key: String,
         index: u64,
         expected: String,
         value: String,
     },
-    /// `LREMIF key index expected`: removes the item while it holds `expected`.
+    /// `LREMIF key index expected`: removes a list item while it holds `expected`.
     RemoveIf {
         key: String,
         index: u64,
         expected: String,
     },
+    /// `XDELIF key id name value...`: deletes a stream entry while it holds exactly
+    /// these fields.
+    DeleteEntryIf {
+        key: String,
+        id: String,
+        fields: Vec<(String, String)>,
+    },
+    /// `XADD key id name value...`: adds an entry to the stream.
+    AddEntry {
+        key: String,
+        id: String,
+        fields: Vec<(String, String)>,
+    },
 }
 
 impl GuardedStep {
-    /// The list and the item a write step changes; `None` for SELECT.
-    fn target(&self) -> Option<(&str, u64)> {
+    /// The key a write step changes; `None` for SELECT.
+    fn key(&self) -> Option<&str> {
         match self {
             GuardedStep::Select(_) => None,
-            GuardedStep::SetIf { key, index, .. } | GuardedStep::RemoveIf { key, index, .. } => {
-                Some((key.as_str(), *index))
-            }
+            GuardedStep::SetIf { key, .. }
+            | GuardedStep::RemoveIf { key, .. }
+            | GuardedStep::DeleteEntryIf { key, .. }
+            | GuardedStep::AddEntry { key, .. } => Some(key.as_str()),
         }
     }
 }
 
-/// Whether a command is one of the guarded list writes.
+/// Whether a command is one of the guarded writes.
 fn is_guarded(tokens: &[String]) -> bool {
     tokens
         .first()
@@ -1000,9 +1020,31 @@ fn guard_index(text: &str) -> Result<u64, String> {
         .map_err(|_| "a list item is named by its position, a whole number".to_string())
 }
 
-/// Reads a batch that holds guarded list writes. The batch names one database,
-/// edits one list, and names each item once. Any other command is refused: a
-/// command that moves items would shift the positions the guards refer to.
+/// The ID a guarded write names: a whole entry ID, or `*` where `XADD` may choose it.
+fn guard_id(text: &str, allow_auto: bool) -> Result<String, String> {
+    if allow_auto && text == "*" {
+        return Ok(text.to_string());
+    }
+    redis_edit::stream_entry_id(text).map(str::to_string)
+}
+
+/// The `name value` pairs a stream write names, read from the tokens after its ID.
+fn guard_pairs(tokens: &[String]) -> Result<Vec<(String, String)>, String> {
+    if tokens.is_empty() || !tokens.len().is_multiple_of(2) {
+        return Err(
+            "a stream entry is written with its fields as name and value pairs".to_string(),
+        );
+    }
+    Ok(tokens
+        .chunks(2)
+        .map(|pair| (pair[0].clone(), pair[1].clone()))
+        .collect())
+}
+
+/// Reads a batch that holds guarded writes. The batch names one database and one key,
+/// and edits either that key's list items or its stream entries, not both. Each list
+/// item and each deleted entry is named once. Any other command is refused: a command
+/// that moves items would shift the positions the guards refer to.
 fn guarded_steps(commands: &[Vec<String>]) -> Result<Vec<GuardedStep>, String> {
     let mut steps = Vec::with_capacity(commands.len());
     for tokens in commands {
@@ -1024,6 +1066,16 @@ fn guarded_steps(commands: &[Vec<String>]) -> Result<Vec<GuardedStep>, String> {
                 index: guard_index(&tokens[2])?,
                 expected: tokens[3].clone(),
             },
+            ("XDELIF", n) if n >= 5 && n % 2 == 1 => GuardedStep::DeleteEntryIf {
+                key: tokens[1].clone(),
+                id: guard_id(&tokens[2], false)?,
+                fields: guard_pairs(&tokens[3..])?,
+            },
+            ("XADD", n) if n >= 5 && n % 2 == 1 => GuardedStep::AddEntry {
+                key: tokens[1].clone(),
+                id: guard_id(&tokens[2], true)?,
+                fields: guard_pairs(&tokens[3..])?,
+            },
             ("LSETIF", _) => {
                 return Err(
                     "LSETIF takes a key, an item index, the expected value and the new value"
@@ -1033,36 +1085,73 @@ fn guarded_steps(commands: &[Vec<String>]) -> Result<Vec<GuardedStep>, String> {
             ("LREMIF", _) => {
                 return Err("LREMIF takes a key, an item index and the expected value".to_string());
             }
+            ("XDELIF", _) => {
+                return Err(
+                    "XDELIF takes a key, an entry ID and the fields the entry holds".to_string(),
+                );
+            }
+            ("XADD", _) => {
+                return Err("XADD takes a key, an entry ID or *, and the fields to add".to_string());
+            }
             _ => {
                 return Err(format!(
-                    "a batch that edits a list may hold only SELECT and list edits, not `{name}`"
+                    "a batch that edits a list or a stream may hold only SELECT and those edits, not `{name}`"
                 ));
             }
         };
         steps.push(step);
     }
+    let saw_list = steps.iter().any(|step| {
+        matches!(
+            step,
+            GuardedStep::SetIf { .. } | GuardedStep::RemoveIf { .. }
+        )
+    });
+    let saw_stream = steps.iter().any(|step| {
+        matches!(
+            step,
+            GuardedStep::DeleteEntryIf { .. } | GuardedStep::AddEntry { .. }
+        )
+    });
+    if saw_list && saw_stream {
+        return Err("a batch edits either list items or stream entries, not both".to_string());
+    }
     let mut database = None;
-    let mut list: Option<&str> = None;
+    let mut key: Option<&str> = None;
     let mut indexes = BTreeSet::new();
+    let mut entries = BTreeSet::new();
     for step in &steps {
-        if let GuardedStep::Select(db) = step {
-            if database.is_some_and(|known| known != *db) {
-                return Err("a batch works in one database".to_string());
+        match step {
+            GuardedStep::Select(db) => {
+                if database.is_some_and(|known| known != *db) {
+                    return Err("a batch works in one database".to_string());
+                }
+                database = Some(*db);
             }
-            database = Some(*db);
+            GuardedStep::SetIf { index, .. } | GuardedStep::RemoveIf { index, .. } => {
+                if !indexes.insert(*index) {
+                    return Err("an item is named twice in one batch".to_string());
+                }
+            }
+            GuardedStep::DeleteEntryIf { id, .. } => {
+                if !entries.insert(id.as_str()) {
+                    return Err("an entry is deleted twice in one batch".to_string());
+                }
+            }
+            GuardedStep::AddEntry { .. } => {}
         }
-        if let Some((key, index)) = step.target() {
-            if list.is_some_and(|known| known != key) {
-                return Err("a batch edits one list".to_string());
+        if let Some(name) = step.key() {
+            if key.is_some_and(|known| known != name) {
+                return Err("a batch edits one key".to_string());
             }
-            list = Some(key);
-            if !indexes.insert(index) {
-                return Err("an item is named twice in one batch".to_string());
-            }
+            key = Some(name);
         }
     }
     Ok(steps)
 }
+
+/// The EXEC reply that counts a step: its position, and the command it counts as.
+type CountedReply = Option<(usize, &'static str)>;
 
 /// A value no list item holds. Each call returns a new one, so the removals in one
 /// batch never match one another.
@@ -1079,15 +1168,11 @@ fn sentinel() -> String {
     )
 }
 
-/// The commands a guarded batch runs inside its MULTI, and for each step the reply
-/// that counts its rows: its position in the EXEC reply and the command that reply
-/// counts as (`None` for SELECT). Every LSET runs before any LREM, since an LREM
-/// shifts the items after it and the other guards refer to the positions read
-/// before the batch began. A removal first marks its item with a sentinel, then
-/// removes the sentinel, so it removes exactly its own item.
-/// The EXEC reply that counts a step: its position, and the command it counts as.
-type CountedReply = Option<(usize, &'static str)>;
-
+/// The commands a guarded batch runs inside its MULTI, and for each step the reply that
+/// counts it. Every list LSET runs before any LREM, since an LREM shifts the items after
+/// it and the other guards refer to the positions read before the batch began. A
+/// removal first marks its item with a sentinel, then removes the sentinel, so it
+/// removes exactly its own item. Stream steps run in the batch's order.
 fn plan_exec(
     steps: &[GuardedStep],
     mut sentinel: impl FnMut() -> String,
@@ -1122,6 +1207,19 @@ fn plan_exec(
                     vec!["LREM".to_string(), key.clone(), "1".to_string(), mark],
                 ));
             }
+            GuardedStep::DeleteEntryIf { key, id, .. } => {
+                queued.push(vec!["XDEL".to_string(), key.clone(), id.clone()]);
+                counted[step_no] = Some((queued.len() - 1, "XDEL"));
+            }
+            GuardedStep::AddEntry { key, id, fields } => {
+                let mut tokens = vec!["XADD".to_string(), key.clone(), id.clone()];
+                for (name, value) in fields {
+                    tokens.push(name.clone());
+                    tokens.push(value.clone());
+                }
+                queued.push(tokens);
+                counted[step_no] = Some((queued.len() - 1, "XADD"));
+            }
         }
     }
     for (step_no, removal) in removals {
@@ -1129,6 +1227,43 @@ fn plan_exec(
         counted[step_no] = Some((queued.len() - 1, "LREM"));
     }
     (queued, counted)
+}
+
+/// Whether the stream `key` still holds the entry `id` with exactly `fields`, in any
+/// order. An entry never changes in place, so this checks that it is still there.
+async fn entry_holds(
+    conn: &mut redis::aio::MultiplexedConnection,
+    key: &str,
+    id: &str,
+    fields: &[(String, String)],
+) -> Result<bool, String> {
+    let reply: RedisValue = cmd("XRANGE")
+        .arg(key)
+        .arg(id)
+        .arg(id)
+        .query_async(conn)
+        .await
+        .map_err(driver_error)?;
+    let entries = redis_items(&reply);
+    let [entry] = entries.as_slice() else {
+        return Ok(false);
+    };
+    let RedisValue::Array(parts) = entry else {
+        return Ok(false);
+    };
+    let Some(RedisValue::Array(flat)) = parts.get(1) else {
+        return Ok(false);
+    };
+    let mut held: Vec<(String, String)> = flat
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| (text_of(&pair[0]), text_of(&pair[1])))
+        .collect();
+    let mut wanted = fields.to_vec();
+    held.sort();
+    wanted.sort();
+    Ok(held == wanted)
 }
 
 /// Commands permitted inside an atomic Redis transaction. Transaction control
@@ -1174,6 +1309,7 @@ const TRANSACTION_COMMANDS: &[&str] = &[
     "PFCOUNT",
     "PTTL",
     "RENAMENX",
+    "XADD",
     "RPOP",
     "RPUSH",
     "SADD",
@@ -1469,6 +1605,31 @@ fn scalar_json(value: &RedisValue) -> Value {
         RedisValue::VerbatimString { text, .. } => Value::String(text.clone()),
         RedisValue::Okay => Value::String("OK".to_string()),
         other => value_to_json(other),
+    }
+}
+
+/// A stream entry's fields as the grid shows them: a JSON object of name to value, or,
+/// when a name repeats, the flat list of names and values, since an object would drop
+/// one of them.
+fn stream_fields_json(fields: &RedisValue) -> Value {
+    let RedisValue::Array(items) = fields else {
+        return value_to_json(fields);
+    };
+    let names: Vec<String> = items
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| text_of(&pair[0]))
+        .collect();
+    let unique: BTreeSet<&String> = names.iter().collect();
+    if items.len() % 2 == 0 && unique.len() == names.len() {
+        let mut map = Map::new();
+        for pair in items.as_chunks::<2>().0 {
+            map.insert(text_of(&pair[0]), value_to_json(&pair[1]));
+        }
+        Value::Object(map)
+    } else {
+        Value::Array(items.iter().map(value_to_json).collect())
     }
 }
 
@@ -2225,7 +2386,7 @@ mod tests {
                 .transaction(&[redis_edit::statement(5, &[stale])])
                 .await
                 .unwrap_err(),
-            LIST_CHANGED
+            ROW_CHANGED
         );
         // An item past the end holds nothing, so a guard on it is refused too.
         let past_end = redis_edit::list_delete_command(key, "9", "d").unwrap();
@@ -2234,7 +2395,7 @@ mod tests {
                 .transaction(&[redis_edit::statement(5, &[past_end])])
                 .await
                 .unwrap_err(),
-            LIST_CHANGED
+            ROW_CHANGED
         );
         assert_eq!(list_items(&session, key).await, ["a", "b", "", "d"]);
 
@@ -2277,9 +2438,262 @@ mod tests {
                     .unwrap();
             })
             .await;
-        assert_eq!(outcome.unwrap_err(), LIST_CHANGED);
+        assert_eq!(outcome.unwrap_err(), ROW_CHANGED);
         assert_eq!(list_items(&session, key).await, ["z", "b", "c"]);
         write_list(&session, key, &[]).await;
+    }
+
+    /// The `(name, value)` pairs a test expects a stream entry to hold.
+    fn field_pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_stream_batch_guards_each_delete_and_adds_its_entries() {
+        let batch =
+            prepare_transaction_commands(&["SELECT 5\nXDELIF s 1-0 a 1\nXADD s * b 2".to_string()])
+                .unwrap();
+        assert_eq!(
+            guarded_steps(&batch).unwrap(),
+            vec![
+                GuardedStep::Select(5),
+                GuardedStep::DeleteEntryIf {
+                    key: "s".into(),
+                    id: "1-0".into(),
+                    fields: field_pairs(&[("a", "1")]),
+                },
+                GuardedStep::AddEntry {
+                    key: "s".into(),
+                    id: "*".into(),
+                    fields: field_pairs(&[("b", "2")]),
+                },
+            ]
+        );
+        // A stream and a list cannot share a batch, an entry is deleted once, a delete
+        // names its fields and a whole ID, and one batch edits one key.
+        for bad in [
+            "XDELIF s 1-0 a 1\nLSETIF s 0 \"a\" \"b\"",
+            "XDELIF s 1-0 a 1\nXDELIF s 1-0 a 1",
+            "XDELIF s 1-0 a",
+            "XDELIF s soon a 1",
+            "XADD s not-an-id b 2",
+            "XADD s * b",
+            "XDELIF s 1-0 a 1\nXADD other * b 2",
+        ] {
+            let refused = prepare_transaction_commands(&[bad.to_string()])
+                .map_or(true, |batch| guarded_steps(&batch).is_err());
+            assert!(refused, "{bad}");
+        }
+        // A plain delete is not in the grid's allow-list, so only a guarded one removes an entry.
+        assert!(prepare_transaction_commands(&["XDEL s 1-0".to_string()]).is_err());
+    }
+
+    #[test]
+    fn a_stream_entry_shows_an_object_unless_a_field_name_repeats() {
+        let entry = |items: &[&str]| {
+            RedisValue::Array(
+                items
+                    .iter()
+                    .map(|text| RedisValue::BulkString(text.as_bytes().to_vec()))
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            stream_fields_json(&entry(&["a", "1", "b", "2"])),
+            serde_json::json!({"a": "1", "b": "2"})
+        );
+        assert_eq!(
+            stream_fields_json(&entry(&["a", "1", "a", "2"])),
+            serde_json::json!(["a", "1", "a", "2"])
+        );
+        assert_eq!(stream_fields_json(&entry(&["a"])), serde_json::json!(["a"]));
+    }
+
+    #[test]
+    fn a_stream_reply_counts_its_delete_and_its_add() {
+        assert_eq!(changed_rows("XDEL", &RedisValue::Int(1)), 1);
+        assert_eq!(changed_rows("XDEL", &RedisValue::Int(0)), 0);
+        assert_eq!(
+            changed_rows("XADD", &RedisValue::BulkString(b"1-0".to_vec())),
+            1
+        );
+    }
+
+    /// Makes `key` a stream in DB 5 with one entry per item of `entries`, each a flat
+    /// list of names and values. No entries removes the key.
+    async fn write_stream(session: &RedisSession, key: &str, entries: &[&[&str]]) {
+        let mut conn = session.conn.lock().await;
+        let _: RedisValue = cmd("SELECT").arg(5).query_async(&mut *conn).await.unwrap();
+        let _: RedisValue = cmd("DEL").arg(key).query_async(&mut *conn).await.unwrap();
+        for fields in entries {
+            let mut add = cmd("XADD");
+            add.arg(key).arg("*");
+            for part in fields.iter() {
+                add.arg(*part);
+            }
+            let _: RedisValue = add.query_async(&mut *conn).await.unwrap();
+        }
+    }
+
+    /// The entries of the stream `key` in DB 5, in order, each with its ID and fields.
+    async fn stream_entries(
+        session: &RedisSession,
+        key: &str,
+    ) -> Vec<(String, Vec<(String, String)>)> {
+        let mut conn = session.conn.lock().await;
+        let _: RedisValue = cmd("SELECT").arg(5).query_async(&mut *conn).await.unwrap();
+        let value: RedisValue = cmd("XRANGE")
+            .arg(key)
+            .arg("-")
+            .arg("+")
+            .query_async(&mut *conn)
+            .await
+            .unwrap();
+        redis_items(&value)
+            .iter()
+            .map(|entry| {
+                let RedisValue::Array(parts) = entry else {
+                    panic!("an entry is an ID and its fields");
+                };
+                let fields = redis_pairs(&parts[1])
+                    .into_iter()
+                    .map(|(name, value)| (name, text_of(&value)))
+                    .collect();
+                (text_of(&parts[0]), fields)
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn a_stream_entry_is_replaced_only_while_it_holds_the_fields_shown() {
+        let (session, _serial) = live_session().await;
+        let key = "flashdb:test:stream-edit";
+        write_stream(&session, key, &[&["a", "1", "b", "2"], &["c", "3"]]).await;
+        let (first_id, _) = stream_entries(&session, key).await[0].clone();
+
+        // The grid shows the first entry's fields; the edit deletes it and adds the new fields.
+        let edit = redis_edit::stream_update_commands(
+            key,
+            &first_id,
+            &serde_json::json!({"a": "1", "b": "2"}),
+            &serde_json::json!({"a": "9"}),
+        )
+        .unwrap();
+        let counts = session
+            .transaction(&[redis_edit::statement(5, &edit)])
+            .await
+            .unwrap();
+        assert_eq!(counts, vec![0, 1, 1]);
+        let after = stream_entries(&session, key).await;
+        assert_eq!(after.len(), 2);
+        assert_eq!(after[0].1, field_pairs(&[("c", "3")]));
+        assert_eq!(after[1].1, field_pairs(&[("a", "9")]));
+        assert!(after.iter().all(|(id, _)| *id != first_id));
+
+        // An entry that no longer holds the fields the grid showed is refused, and nothing is added.
+        let stale = redis_edit::stream_update_commands(
+            key,
+            &after[0].0,
+            &serde_json::json!({"c": "x"}),
+            &serde_json::json!({"c": "y"}),
+        )
+        .unwrap();
+        assert_eq!(
+            session
+                .transaction(&[redis_edit::statement(5, &stale)])
+                .await
+                .unwrap_err(),
+            ROW_CHANGED
+        );
+        assert_eq!(stream_entries(&session, key).await, after);
+
+        // A new entry takes a new ID from the server, and the console deletes an entry
+        // that holds the fields it names.
+        let add = redis_edit::stream_add_command(key, "", &serde_json::json!({"z": "26"})).unwrap();
+        assert_eq!(
+            session
+                .transaction(&[redis_edit::statement(5, &[add])])
+                .await
+                .unwrap(),
+            vec![0, 1]
+        );
+        let last = stream_entries(&session, key).await.pop().unwrap();
+        assert_eq!(last.1, field_pairs(&[("z", "26")]));
+        let delete =
+            redis_edit::stream_delete_command(key, &last.0, &serde_json::json!({"z": "26"}))
+                .unwrap();
+        let output = session
+            .run_query(&redis_edit::statement(5, &[delete]))
+            .await
+            .unwrap();
+        assert_eq!(output.affected, 1);
+        assert_eq!(stream_entries(&session, key).await.len(), 2);
+        write_stream(&session, key, &[]).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn a_stream_write_is_refused_when_its_entry_goes_before_exec() {
+        let (session, _serial) = live_session().await;
+        let key = "flashdb:test:stream-race";
+        write_stream(&session, key, &[&["c", "3"]]).await;
+        let (id, _) = stream_entries(&session, key).await[0].clone();
+        let edit = redis_edit::stream_update_commands(
+            key,
+            &id,
+            &serde_json::json!({"c": "3"}),
+            &serde_json::json!({"c": "4"}),
+        )
+        .unwrap();
+        let commands = prepare_transaction_commands(&[redis_edit::statement(5, &edit)]).unwrap();
+
+        // Another client deletes the entry after the guard is read and before EXEC.
+        let outcome = session
+            .run_guarded(&commands, |client| async move {
+                let mut other = client.get_multiplexed_async_connection().await.unwrap();
+                select_on(&mut other, 5).await.unwrap();
+                let _: RedisValue = cmd("XDEL")
+                    .arg(key)
+                    .arg(id.as_str())
+                    .query_async(&mut other)
+                    .await
+                    .unwrap();
+            })
+            .await;
+        assert_eq!(outcome.unwrap_err(), ROW_CHANGED);
+        assert!(stream_entries(&session, key).await.is_empty());
+        write_stream(&session, key, &[]).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn the_grid_shows_a_stream_entry_as_an_object_unless_a_name_repeats() {
+        let (session, _serial) = live_session().await;
+        let key = "flashdb:test:stream-shape";
+        write_stream(
+            &session,
+            key,
+            &[&["a", "1", "b", "2"], &["a", "1", "a", "2"]],
+        )
+        .await;
+        let output = session
+            .preview("5", key, 10, 0, None, "ASC", None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(output.rows.len(), 2);
+        assert_eq!(
+            output.rows[0]["fields"],
+            serde_json::json!({"a": "1", "b": "2"})
+        );
+        assert_eq!(
+            output.rows[1]["fields"],
+            serde_json::json!(["a", "1", "a", "2"])
+        );
+        write_stream(&session, key, &[]).await;
     }
 
     /// The server named by `FLASHDB_TEST_REDIS` (and `FLASHDB_TEST_REDIS_PORT`,
@@ -2689,7 +3103,7 @@ mod tests {
         assert_eq!(names("flashdb:test:l").await.as_deref(), Some("index"));
         assert_eq!(names("flashdb:test:set").await.as_deref(), Some("member"));
         assert_eq!(names("flashdb:test:z").await.as_deref(), Some("member"));
-        assert_eq!(names("flashdb:test:x").await, None);
+        assert_eq!(names("flashdb:test:x").await.as_deref(), Some("id"));
         session
             .run_query("DEL flashdb:test:s flashdb:test:h flashdb:test:l flashdb:test:set flashdb:test:z flashdb:test:x")
             .await

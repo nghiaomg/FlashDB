@@ -33,16 +33,17 @@ impl Shape {
     }
 
     /// The column that names a row, when rows can be changed or deleted by it.
-    /// A list item is named by its index. Each write to it is guarded by the
-    /// value the grid showed, so an item that moved is refused, not overwritten
-    /// (see `list_update_command`). Stream entries are read-only in the grid.
+    /// A list item is named by its index, and a stream entry by its ID. Each
+    /// write to either is guarded by the value the grid showed, so a row that
+    /// changed is refused, not overwritten (see `list_update_command` and
+    /// `stream_update_commands`).
     pub fn primary_key(self) -> Option<&'static str> {
         match self {
             Shape::Text => Some("key"),
             Shape::Hash => Some("field"),
             Shape::Set | Shape::SortedSet => Some("member"),
             Shape::List => Some("index"),
-            Shape::Stream => None,
+            Shape::Stream => Some("id"),
         }
     }
 
@@ -50,7 +51,7 @@ impl Shape {
     pub fn takes_rows(self) -> bool {
         matches!(
             self,
-            Shape::Hash | Shape::List | Shape::Set | Shape::SortedSet
+            Shape::Hash | Shape::List | Shape::Set | Shape::SortedSet | Shape::Stream
         )
     }
 }
@@ -83,6 +84,7 @@ fn shape_of_row(primary_key: &str, columns: &[&str]) -> Option<Shape> {
         "key" => Some(Shape::Text),
         "field" => Some(Shape::Hash),
         "index" => Some(Shape::List),
+        "id" => Some(Shape::Stream),
         "member" if columns.contains(&"score") => Some(Shape::SortedSet),
         "member" => Some(Shape::Set),
         _ => None,
@@ -229,7 +231,10 @@ pub fn delete_command(
             "a list item is deleted only with the value it holds, see `list_delete_command`"
                 .to_string(),
         ),
-        Shape::Stream => Err("stream entries cannot be deleted from the grid".to_string()),
+        Shape::Stream => Err(
+            "a stream entry is deleted only with the fields it holds, see `stream_delete_command`"
+                .to_string(),
+        ),
     }
 }
 
@@ -245,7 +250,7 @@ pub fn insert_command(
     let shape = shape_of_columns(columns)
         .filter(|shape| shape.takes_rows())
         .ok_or_else(|| {
-            "rows can be added to hashes, lists, sets and sorted sets only".to_string()
+            "rows can be added to hashes, lists, sets, sorted sets and streams only".to_string()
         })?;
     Ok(match shape {
         Shape::Hash => format!(
@@ -266,9 +271,15 @@ pub fn insert_command(
             quote(key),
             quote(writable(typed(values, "value"))?)
         ),
-        Shape::Text | Shape::Stream => {
+        Shape::Stream => {
+            // The form's fields are JSON text, as the grid shows an entry's fields.
+            let fields = Value::String(typed(values, "fields").to_string());
+            return stream_add_command(key, typed(values, "id"), &fields);
+        }
+        Shape::Text => {
             return Err(
-                "rows can be added to hashes, lists, sets and sorted sets only".to_string(),
+                "rows can be added to hashes, lists, sets, sorted sets and streams only"
+                    .to_string(),
             );
         }
     })
@@ -351,6 +362,124 @@ pub fn list_delete_command(key: &str, index: &str, expected: &str) -> Result<Str
         list_index(index)?,
         quote(writable(expected)?)
     ))
+}
+
+/// The message for fields that are neither a JSON object nor a flat list of names
+/// and values.
+const FIELDS_HINT: &str = "the fields are a JSON object of names and values, such as {\"name\": \"value\"}, or a flat list of names and values";
+
+/// A field's name or value as text. Redis has no NULL, and a field holds text.
+fn field_text(value: &Value) -> Result<String, String> {
+    match value {
+        Value::String(text) => Ok(text.clone()),
+        Value::Number(_) | Value::Bool(_) => Ok(value.to_string()),
+        _ => Err("a field holds text, not null, a list or an object".to_string()),
+    }
+}
+
+/// Whether text is a whole number that fits in 64 bits, as a stream ID needs.
+fn is_number(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && text.parse::<u64>().is_ok()
+}
+
+/// A stream entry's ID as Redis writes it: `milliseconds-sequence`, or only
+/// `milliseconds`.
+pub fn stream_entry_id(text: &str) -> Result<&str, String> {
+    let well_formed = match text.split_once('-') {
+        Some((milliseconds, sequence)) => is_number(milliseconds) && is_number(sequence),
+        None => is_number(text),
+    };
+    if well_formed {
+        Ok(text)
+    } else {
+        Err(format!(
+            "`{text}` is not a stream entry ID, such as 1700000000000-0"
+        ))
+    }
+}
+
+/// The `(name, value)` pairs of a stream entry, in the order the grid shows them.
+/// The grid shows an entry's fields as a JSON object, or as the flat list of names
+/// and values when a name repeats, since an object would drop one. Either form may
+/// also come as the JSON text the grid holds.
+pub fn stream_pairs(fields: &Value) -> Result<Vec<(String, String)>, String> {
+    let from_text;
+    let fields = match fields {
+        Value::String(text) => {
+            from_text = serde_json::from_str::<Value>(text).map_err(|_| FIELDS_HINT.to_string())?;
+            &from_text
+        }
+        other => other,
+    };
+    let pairs = match fields {
+        Value::Object(map) => map
+            .iter()
+            .map(|(name, value)| Ok((name.clone(), field_text(value)?)))
+            .collect::<Result<Vec<_>, String>>()?,
+        Value::Array(items) if items.len() % 2 == 0 => items
+            .chunks(2)
+            .map(|pair| Ok((field_text(&pair[0])?, field_text(&pair[1])?)))
+            .collect::<Result<Vec<_>, String>>()?,
+        _ => return Err(FIELDS_HINT.to_string()),
+    };
+    if pairs.is_empty() {
+        return Err("a stream entry needs at least one field".to_string());
+    }
+    for (name, value) in &pairs {
+        identity(name, "A field name")?;
+        writable(name)?;
+        writable(value)?;
+    }
+    Ok(pairs)
+}
+
+/// `XDELIF` deletes the entry `id` of the stream `key`, but only while the entry
+/// still holds exactly `fields`, the fields the grid showed. The driver checks that
+/// under WATCH, so an entry that changed or went is refused.
+pub fn stream_delete_command(key: &str, id: &str, fields: &Value) -> Result<String, String> {
+    let key = identity(key, "This key")?;
+    let id = stream_entry_id(identity(id, "This row")?)?;
+    let mut tokens = vec!["XDELIF".to_string(), quote(key), quote(id)];
+    for (name, value) in stream_pairs(fields)? {
+        tokens.push(quote(&name));
+        tokens.push(quote(&value));
+    }
+    Ok(tokens.join(" "))
+}
+
+/// `XADD` adds an entry to the end of the stream `key`. A blank ID, or `*`, has the
+/// server choose the ID, which is greater than every ID already in the stream.
+pub fn stream_add_command(key: &str, id: &str, fields: &Value) -> Result<String, String> {
+    let key = identity(key, "This key")?;
+    let id = match id.trim() {
+        "" | "*" => "*",
+        text => stream_entry_id(text)?,
+    };
+    let mut tokens = vec!["XADD".to_string(), quote(key), quote(id)];
+    for (name, value) in stream_pairs(fields)? {
+        tokens.push(quote(&name));
+        tokens.push(quote(&value));
+    }
+    Ok(tokens.join(" "))
+}
+
+/// Replaces the entry `id` of the stream `key` with one that holds `new_fields`. An
+/// entry cannot change in place, and Redis refuses an ID that is not past the stream's
+/// last, so the old ID cannot come back: the new entry takes a new ID from the server.
+/// The delete is guarded by `old_fields`, so when the entry changed since the grid
+/// read it, nothing is written.
+pub fn stream_update_commands(
+    key: &str,
+    id: &str,
+    old_fields: &Value,
+    new_fields: &Value,
+) -> Result<Vec<String>, String> {
+    Ok(vec![
+        stream_delete_command(key, id, old_fields)?,
+        stream_add_command(key, "", new_fields)?,
+    ])
 }
 
 /// The text the grid runs for `commands`, one per line, against database `db`.
@@ -552,6 +681,7 @@ mod tests {
         assert_eq!(Shape::of_type("none"), None);
         assert_eq!(Shape::List.primary_key(), Some("index"));
         assert_eq!(Shape::Set.primary_key(), Some("member"));
+        assert_eq!(Shape::Stream.primary_key(), Some("id"));
     }
 
     #[test]
@@ -652,5 +782,157 @@ mod list_guard_tests {
             ],
         );
         assert!(prepare_transaction_commands(&[batch]).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+    use crate::core::engine::redis_driver::prepare_transaction_commands;
+    use serde_json::json;
+
+    fn pairs(items: &[(&str, &str)]) -> Vec<(String, String)> {
+        items
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_stream_entry_is_named_by_its_id_and_replaced_by_a_new_one() {
+        assert_eq!(Shape::Stream.primary_key(), Some("id"));
+        assert!(Shape::Stream.takes_rows());
+        assert_eq!(
+            shape_of_row("id", &["key", "id", "fields"]),
+            Some(Shape::Stream)
+        );
+        let commands = stream_update_commands(
+            "s",
+            "1700000000000-0",
+            &json!({"a": "1", "b": "2"}),
+            &json!({"c": "3"}),
+        )
+        .unwrap();
+        assert_eq!(
+            commands,
+            [
+                "XDELIF \"s\" \"1700000000000-0\" \"a\" \"1\" \"b\" \"2\"",
+                "XADD \"s\" \"*\" \"c\" \"3\"",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stream_entry_keeps_its_field_order_and_its_repeated_names() {
+        assert_eq!(
+            stream_pairs(&json!({"b": "2", "a": "1"})).unwrap(),
+            pairs(&[("b", "2"), ("a", "1")])
+        );
+        assert_eq!(
+            stream_pairs(&json!(["a", "1", "a", "2"])).unwrap(),
+            pairs(&[("a", "1"), ("a", "2")])
+        );
+        assert_eq!(
+            stream_pairs(&Value::String("{\"a\":\"1\"}".to_string())).unwrap(),
+            pairs(&[("a", "1")])
+        );
+        assert_eq!(
+            stream_pairs(&json!({"n": 7, "ok": true})).unwrap(),
+            pairs(&[("n", "7"), ("ok", "true")])
+        );
+        for bad in [
+            json!(null),
+            json!("text"),
+            json!({}),
+            json!([]),
+            json!(["a"]),
+            json!({"a": ["x"]}),
+            json!({"a": null}),
+            json!({"\u{FFFD}": "1"}),
+            json!({"a": "\\x00ff"}),
+            Value::String("{".to_string()),
+            Value::String("\"x\"".to_string()),
+        ] {
+            assert!(stream_pairs(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_stream_add_takes_a_blank_or_an_explicit_id() {
+        assert_eq!(
+            stream_add_command("s", "", &json!({"a": "1"})).unwrap(),
+            "XADD \"s\" \"*\" \"a\" \"1\""
+        );
+        assert_eq!(
+            stream_add_command("s", " * ", &json!({"a": "1"})).unwrap(),
+            "XADD \"s\" \"*\" \"a\" \"1\""
+        );
+        assert_eq!(
+            stream_add_command("s", "1700000000000-3", &json!({"a": "1"})).unwrap(),
+            "XADD \"s\" \"1700000000000-3\" \"a\" \"1\""
+        );
+        assert!(stream_add_command("s", "soon", &json!({"a": "1"})).is_err());
+        assert!(stream_add_command("s", "", &json!({})).is_err());
+    }
+
+    #[test]
+    fn a_stream_entry_id_is_milliseconds_with_an_optional_sequence() {
+        for good in ["0", "1700000000000", "1700000000000-0", "5-12"] {
+            assert!(stream_entry_id(good).is_ok(), "{good}");
+        }
+        for bad in [
+            "",
+            "-1",
+            "1-",
+            "-",
+            "1-2-3",
+            "a-1",
+            "1.5",
+            "99999999999999999999999",
+        ] {
+            assert!(stream_entry_id(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_stream_form_takes_its_fields_as_json_text() {
+        let columns: Vec<String> = ["key", "id", "fields"]
+            .iter()
+            .map(|column| column.to_string())
+            .collect();
+        let values: HashMap<String, String> = [
+            ("id".to_string(), String::new()),
+            ("fields".to_string(), "{\"a\":\"1\"}".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            insert_command("s", &columns, &values).unwrap(),
+            "XADD \"s\" \"*\" \"a\" \"1\""
+        );
+        let bad: HashMap<String, String> = [("fields".to_string(), "not json".to_string())]
+            .into_iter()
+            .collect();
+        assert!(insert_command("s", &columns, &bad).is_err());
+    }
+
+    #[test]
+    fn a_stream_batch_passes_the_transaction_check() {
+        let mut commands =
+            stream_update_commands("s", "1-0", &json!({"a": "1"}), &json!({"b": "2"})).unwrap();
+        commands.push(stream_delete_command("s", "2-0", &json!({"c": "3"})).unwrap());
+        let batch = prepare_transaction_commands(&[statement(2, &commands)]).unwrap();
+        assert_eq!(batch.len(), 4);
+        assert_eq!(batch[0], ["SELECT", "2"]);
+    }
+
+    #[test]
+    fn a_stream_entry_holding_binary_data_is_not_deleted_or_written() {
+        assert!(stream_delete_command("s", "1-0", &json!({"a": "\\x00ff"})).is_err());
+        assert!(
+            stream_update_commands("s", "1-0", &json!({"a": "1"}), &json!({"b": "\\x00ff"}))
+                .is_err()
+        );
+        assert!(stream_delete_command("s", "not an id", &json!({"a": "1"})).is_err());
     }
 }

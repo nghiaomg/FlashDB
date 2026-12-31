@@ -195,20 +195,41 @@ fn redis_row_updates(
     };
     let commands = edits
         .iter()
-        .map(|edit| {
+        .map(|edit| -> Result<Vec<String>, String> {
             let pk_value = edit
                 .pk_values
                 .get(primary_key)
                 .map(redis_edit::value_text)
                 .unwrap_or_default();
             let new_value = redis_edit::value_text(&edit.new_value);
-            if primary_key == "index" {
-                let expected = redis_edit::value_text(&edit.old_value);
-                return redis_edit::list_update_command(table, &pk_value, &expected, &new_value);
+            match primary_key.as_str() {
+                "index" => {
+                    let expected = redis_edit::value_text(&edit.old_value);
+                    redis_edit::list_update_command(table, &pk_value, &expected, &new_value)
+                        .map(|command| vec![command])
+                }
+                // A stream entry cannot change in place: its old entry is deleted under a
+                // guard, and its new fields are added under a new ID.
+                "id" => redis_edit::stream_update_commands(
+                    table,
+                    &pk_value,
+                    &edit.old_value,
+                    &edit.new_value,
+                ),
+                _ => redis_edit::update_command(
+                    table,
+                    primary_key,
+                    &pk_value,
+                    &edit.column,
+                    &new_value,
+                )
+                .map(|command| vec![command]),
             }
-            redis_edit::update_command(table, primary_key, &pk_value, &edit.column, &new_value)
         })
-        .collect::<Result<Vec<String>, String>>()?;
+        .collect::<Result<Vec<Vec<String>>, String>>()?
+        .into_iter()
+        .flatten()
+        .collect::<Vec<String>>();
     if commands.is_empty() {
         return Ok(Vec::new());
     }
@@ -305,6 +326,11 @@ pub fn build_delete_sql(
             .get(primary_key)
             .map(redis_edit::value_text)
             .unwrap_or_default();
+        if primary_key == "id" {
+            // A stream entry is deleted only while it still holds the fields its row shows.
+            let fields = row.get("fields").cloned().unwrap_or(Value::Null);
+            return redis_edit::stream_delete_command(table, &pk_value, &fields);
+        }
         if primary_key == "index" {
             // A list item is deleted only while it still holds the value its row shows.
             let expected = row
@@ -943,5 +969,43 @@ mod list_guard_tests {
         let delete =
             build_delete_sql(Driver::Redis, "5", "k", &row, &["index".to_string()], &[]).unwrap();
         assert_eq!(delete, "LREMIF \"k\" 2 \"c\"");
+    }
+}
+
+#[cfg(test)]
+mod stream_guard_tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_entry_is_replaced_under_a_guard_and_deleted_only_while_it_holds_its_fields() {
+        let edit = PendingCellEdit {
+            pk_values: [("id".to_string(), serde_json::json!("1-0"))]
+                .into_iter()
+                .collect(),
+            column: "fields".to_string(),
+            new_value: serde_json::json!("{\"b\":\"2\"}"),
+            old_value: serde_json::json!({"a": "1"}),
+            data_type_id: 0,
+        };
+        let statements =
+            build_row_updates(Driver::Redis, "5", "s", &[edit], &["id".to_string()]).unwrap();
+        assert_eq!(
+            statements,
+            vec![
+                "SELECT 5\nXDELIF \"s\" \"1-0\" \"a\" \"1\"\nXADD \"s\" \"*\" \"b\" \"2\""
+                    .to_string()
+            ]
+        );
+
+        let row: Map<String, serde_json::Value> = [
+            ("id".to_string(), serde_json::json!("1-0")),
+            ("fields".to_string(), serde_json::json!({"a": "1"})),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(
+            build_delete_sql(Driver::Redis, "5", "s", &row, &["id".to_string()], &[]).unwrap(),
+            "XDELIF \"s\" \"1-0\" \"a\" \"1\""
+        );
     }
 }
