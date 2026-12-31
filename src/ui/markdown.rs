@@ -9,6 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::*;
 
 pub fn view(id: impl Into<ElementId>, text: impl Into<SharedString>) -> TextView {
+    let text: SharedString = without_images(&text.into()).into();
     TextView::markdown(id, text).on_link_click(|url, event, window, cx| {
         let asked = match event {
             ClickEvent::Mouse(click) => {
@@ -21,6 +22,50 @@ pub fn view(id: impl Into<ElementId>, text: impl Into<SharedString>) -> TextView
             ask(url.clone(), window, cx);
         }
     })
+}
+
+/// Replaces every image with its alt text. A model-written image would load
+/// from whatever address it names, which tells that address the app is open
+/// and can show a picture the user never asked for, so images are not shown.
+fn without_images(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("![") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let parsed = after.find("](").and_then(|close| {
+            let alt = &after[..close];
+            let tail = &after[close + 2..];
+            let end = tail.find(')')?;
+            (!alt.contains('\n')).then(|| (alt.to_string(), &tail[end + 1..]))
+        });
+        match parsed {
+            Some((alt, remaining)) => {
+                out.push_str(&alt);
+                rest = remaining;
+            }
+            None => {
+                out.push_str("![");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::without_images;
+
+    #[test]
+    fn an_image_becomes_its_alt_text() {
+        assert_eq!(
+            without_images("see ![chart](https://x.example/a.png) now"),
+            "see chart now"
+        );
+        assert_eq!(without_images("no image ![ here"), "no image ![ here");
+    }
 }
 
 /// Whether `url` is a web address: not a file, a program or anything another
