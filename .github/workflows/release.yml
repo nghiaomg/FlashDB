@@ -179,7 +179,8 @@ jobs:
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          [ -s packaging/update-key.pub ] || { echo "No update key: releasing unsigned"; exit 0; }
+          # A release without a key would ship files no installed copy can verify.
+          [ -s packaging/update-key.pub ] || { echo "::error::packaging/update-key.pub is empty: a release must be signed"; exit 1; }
           if [ -z "$UPDATE_SIGNING_KEY" ]; then
             echo "::error::packaging/update-key.pub holds a key but the secret UPDATE_SIGNING_KEY is missing"
             exit 1
@@ -204,4 +205,6 @@ jobs:
           body_path: docs/release-notes.md
           draft: true
           prerelease: false
+          # Never replace a file already attached to a release.
+          overwrite_files: false
           files: dist/*
