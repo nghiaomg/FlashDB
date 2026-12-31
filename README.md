@@ -213,7 +213,7 @@ leave its earlier statements applied.
 | ClickHouse        | HTTP interface through `reqwest`         | Port 8123, or 8443 over TLS. No transactions: a script is not one unit. Edits are `ALTER TABLE … UPDATE/DELETE` mutations. |
 | DuckDB            | `duckdb` 1 (bundled)                     | Compiles DuckDB from source, which is slow on the first build. |
 | MongoDB           | `mongodb` 3.x                            | Collections browsed as tables. |
-| Redis             | `redis` 1.x (tokio, connection manager)  | Key browsing via the schema explorer. Strings, hashes, sets and sorted sets are editable in the grid; list items and stream entries are not. Needs Redis 6.0 or newer. |
+| Redis             | `redis` 1.x (tokio, connection manager)  | Key browsing in the schema explorer, with patterns that list past the 2,000-key cap. Strings, hashes, sets, sorted sets and list items are editable in the grid, and a stream entry is replaced, since Redis cannot change one in place; a list item or stream entry is written only while it still holds the value the grid showed. TTL can be set, removed and shown, a key can be renamed (never over an existing key) and deleted with confirmation. A grid delete of a string, hash field, set member or sorted-set member can be put back from the delete history. The monitor's server tab shows INFO, the slow log and pub/sub channels, read-only. Needs Redis 6.0 or newer; putting back a hash, set or sorted-set row that had an expiry needs 7.0. |
 
 Every engine is reached through one `Conn` enum in
 `src/core/engine/drivers/`, so the UI never branches on driver specifics beyond
