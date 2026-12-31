@@ -266,11 +266,14 @@ fn redact(text: String) -> String {
         .and_then(|url| url_to_profile(&url, None).ok())
         .map(|import| import.profile.config.password)
         .unwrap_or_default();
-    if password.is_empty() {
+    // The exact password is removed, and any URL or key=value secret in the
+    // text too: a driver may quote a different spelling of the same password.
+    let text = if password.is_empty() {
         text
     } else {
         text.replace(&password, "***")
-    }
+    };
+    crate::core::security::redact::redact_credentials(&text)
 }
 
 fn block_on<T>(future: impl Future<Output = T>) -> Result<T, String> {

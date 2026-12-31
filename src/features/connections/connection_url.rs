@@ -171,6 +171,14 @@ pub struct ParsedPostgres {
     pub extra_query: BTreeMap<String, String>,
 }
 
+/// Whether `host` names this machine, where plaintext is acceptable.
+fn is_loopback(host: &str) -> bool {
+    let host = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    host == "localhost" || host == "::1" || host.starts_with("127.")
+}
+
 pub fn parse_postgres_url(input: &str) -> Result<ParsedPostgres, UrlParseError> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -533,7 +541,10 @@ pub fn parse_connection_url(input: &str) -> Result<ParsedConnection, UrlParseErr
             Some("verify-ca") => Ssl::VerifyCa,
             Some("verify-full") => Ssl::VerifyFull,
             Some("prefer") | Some("allow") => Ssl::Prefer,
-            _ => Ssl::Off,
+            Some("disable") => Ssl::Off,
+            // No sslmode: a server away from this machine gets TLS, not plaintext.
+            _ if is_loopback(&parsed.host) => Ssl::Off,
+            _ => Ssl::Require,
         };
         let mut result = base_parsed(Driver::Postgres, parsed.port);
         result.host = parsed.host;
@@ -803,5 +814,20 @@ mod tls_mode_tests {
             Ssl::from_setting(Some(&SslSetting::Mode("strict-please".to_string()))),
             Ssl::Require
         );
+    }
+}
+
+#[cfg(test)]
+mod default_tls_tests {
+    use super::*;
+
+    #[test]
+    fn a_remote_url_without_sslmode_asks_for_tls() {
+        let remote = parse_connection_url("postgresql://u:p@db.example/app").unwrap();
+        assert_eq!(remote.ssl, Ssl::Require);
+        let local = parse_connection_url("postgresql://u:p@localhost/app").unwrap();
+        assert_eq!(local.ssl, Ssl::Off);
+        let off = parse_connection_url("postgresql://u:p@db.example/app?sslmode=disable").unwrap();
+        assert_eq!(off.ssl, Ssl::Off);
     }
 }

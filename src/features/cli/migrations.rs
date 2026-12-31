@@ -104,15 +104,24 @@ pub fn read_folder(dir: &Path) -> Result<Vec<Migration>, String> {
     let mut found = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| error.to_string())?;
-        if !entry
-            .file_type()
-            .map_err(|error| error.to_string())?
-            .is_file()
-        {
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        // A link would be followed to a file the folder does not hold, and a
+        // migration named .SQL would be skipped silently: both stop the run.
+        if kind.is_symlink() {
+            return Err(format!(
+                "{file_name}: a migration may not be a symbolic link"
+            ));
+        }
+        if !kind.is_file() {
             continue;
         }
+        if file_name.to_ascii_lowercase().ends_with(".sql") && !file_name.ends_with(".sql") {
+            return Err(format!(
+                "{file_name}: a migration file name ends in lower-case .sql"
+            ));
+        }
         let file = entry.path();
-        let file_name = entry.file_name().to_string_lossy().to_string();
         if !file_name.ends_with(".sql") {
             continue;
         }
