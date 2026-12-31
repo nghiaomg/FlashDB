@@ -252,6 +252,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("settings.shortcutSnippets", "Hiện hoặc ẩn snippet"),
     ("settings.shortcutRefresh", "Làm mới Explorer"),
     (
+        "settings.shortcutSuggest",
+        "Hiện gợi ý SQL; Tab chọn gợi ý đang được tô sáng",
+    ),
+    (
         "settings.aboutText",
         "Ứng dụng quản lý database có chế độ chat, viết bằng Rust và GPUI.",
     ),

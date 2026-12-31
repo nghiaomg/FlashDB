@@ -10,6 +10,7 @@ use crate::core::service;
 use crate::core::storage::prefs;
 use crate::features::connections::connection_fix::copy_button;
 use crate::features::query::chart_view::{ChartChoice, ChartTarget, render_chart};
+use crate::features::query::completion;
 use crate::features::query::fix::{Fix, FixState, fix_button, render_fix};
 use crate::features::query::history::HistoryPanel;
 use crate::features::query::plan_view::render_plan;
@@ -580,7 +581,10 @@ impl QueryTab {
             .size_full()
             .p_3()
             .gap_2()
-            .child(Editor::new(&self.editor).h(px(190.)))
+            .child(completion::accept_on_tab(
+                self.editor.clone(),
+                Editor::new(&self.editor).h(px(190.)),
+            ))
             .child(toolbar)
             .children(transaction)
             .child(status_row)

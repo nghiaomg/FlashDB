@@ -881,6 +881,7 @@ async fn every_shortcut_is_a_keystroke_that_settings_can_show(_cx: &mut TestAppC
     assert_eq!(super::describe_keys("ctrl-shift-tab"), "Ctrl + Shift + Tab");
     assert_eq!(super::describe_keys("cmd-,"), "Cmd + ,");
     assert_eq!(super::describe_keys("f5"), "F5");
+    assert_eq!(super::describe_keys("ctrl-space"), "Ctrl + Space");
 }
 
 #[gpui_kit::test]

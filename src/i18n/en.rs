@@ -261,6 +261,10 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ("settings.shortcutSnippets", "Show or hide snippets"),
     ("settings.shortcutRefresh", "Refresh the explorer"),
     (
+        "settings.shortcutSuggest",
+        "Show SQL suggestions; Tab takes the highlighted one",
+    ),
+    (
         "settings.aboutText",
         "A database client with a chat mode, written in Rust with GPUI.",
     ),

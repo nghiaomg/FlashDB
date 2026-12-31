@@ -39,7 +39,7 @@ use explorer::Explorer;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState, ShowCompletions};
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -165,8 +165,16 @@ pub const REFRESH_EXPLORER: Shortcut = Shortcut {
     other: "f5",
 };
 
-/// Every window shortcut, in the order Settings lists them.
-pub const SHORTCUTS: [Shortcut; 14] = [
+/// Lists the SQL suggestions at the caret. Tab takes the highlighted one; that
+/// key belongs to the editor, so it is not a window shortcut.
+pub const SHOW_SUGGESTIONS: Shortcut = Shortcut {
+    label: "settings.shortcutSuggest",
+    mac: "ctrl-space",
+    other: "ctrl-space",
+};
+
+/// Every shortcut, in the order Settings lists them.
+pub const SHORTCUTS: [Shortcut; 15] = [
     NEW_QUERY,
     RUN_QUERY,
     RUN_ALL,
@@ -181,6 +189,7 @@ pub const SHORTCUTS: [Shortcut; 14] = [
     OPEN_ER_DIAGRAM,
     TOGGLE_SNIPPETS,
     REFRESH_EXPLORER,
+    SHOW_SUGGESTIONS,
 ];
 
 /// Writes a keystroke the way Settings shows it: "ctrl-shift-d" is
@@ -193,6 +202,7 @@ pub fn describe_keys(keys: &str) -> String {
             "shift" => "Shift".to_string(),
             "enter" => "Enter".to_string(),
             "tab" => "Tab".to_string(),
+            "space" => "Space".to_string(),
             "f5" => "F5".to_string(),
             key => key.to_uppercase(),
         })
@@ -219,6 +229,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(OPEN_ER_DIAGRAM.keys(), OpenErDiagram, Some("FlashDB")),
         KeyBinding::new(TOGGLE_SNIPPETS.keys(), ToggleSnippets, Some("FlashDB")),
         KeyBinding::new(REFRESH_EXPLORER.keys(), RefreshExplorer, Some("FlashDB")),
+        KeyBinding::new(
+            SHOW_SUGGESTIONS.keys(),
+            ShowCompletions,
+            Some("Input && mode == editor"),
+        ),
     ]);
 }
 

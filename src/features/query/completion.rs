@@ -4,7 +4,7 @@
 use crate::app::{AppView, run_backend};
 use crate::core::service;
 use crate::features::query::sql_autocomplete::{CompletionKind, Schema, complete, mentions};
-use gpui_kit::component::input::CompletionProvider;
+use gpui_kit::component::input::{CompletionProvider, EditorState, Enter, IndentInline};
 use gpui_kit::component::{Rope, RopeExt as _};
 use gpui_kit::*;
 use lsp_types::{
@@ -69,6 +69,26 @@ impl CompletionProvider for SqlCompletion {
             .next_back()
             .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.')
     }
+}
+
+/// Wraps an editor so that Tab takes the highlighted suggestion while its list
+/// is open. The list answers only Enter, so Tab is passed on to it as Enter.
+/// With no list open, Tab keeps indenting.
+pub fn accept_on_tab(editor: Entity<EditorState>, child: impl IntoElement) -> impl IntoElement {
+    div()
+        .capture_action(move |_: &IndentInline, window, cx| {
+            if editor.read(cx).completion_menu_state().open {
+                window.dispatch_action(
+                    Box::new(Enter {
+                        secondary: false,
+                        shift: false,
+                    }),
+                    cx,
+                );
+                cx.stop_propagation();
+            }
+        })
+        .child(child)
 }
 
 impl AppView {
@@ -176,5 +196,109 @@ impl AppView {
                 },
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Named imports only: a glob import of gpui_kit brings its `test` attribute
+    // into scope, and the attribute then expands into itself.
+    use super::{SharedSchema, SqlCompletion, accept_on_tab};
+    use gpui_kit::component::input::{Editor, EditorState};
+    use gpui_kit::{
+        AppContext as _, Context, Entity, IntoElement, Render, TestAppContext, VisualTestContext,
+        Window, px,
+    };
+    use std::rc::Rc;
+
+    /// Renders one SQL editor the way the query tab does.
+    struct Host(Entity<EditorState>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            accept_on_tab(self.0.clone(), Editor::new(&self.0).h(px(190.)))
+        }
+    }
+
+    /// A focused SQL editor in a window. `users` is its only known table.
+    fn sql_editor(cx: &mut TestAppContext) -> (Entity<Host>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::app::bind_keys(cx);
+        });
+        let schema = SharedSchema::default();
+        schema.borrow_mut().schema.tables = vec!["users".into()];
+        let (host, cx) = cx.add_window_view(move |window, cx| {
+            let editor = cx.new(|cx| EditorState::new(window, cx).language("sql"));
+            editor.update(cx, |state, _| {
+                state.lsp_mut().completion_provider = Some(Rc::new(SqlCompletion(schema)));
+            });
+            Host(editor)
+        });
+        cx.update(|window, cx| {
+            let editor = host.read(cx).0.clone();
+            editor.update(cx, |state, cx| state.focus(window, cx));
+        });
+        (host, cx)
+    }
+
+    fn text(host: &Entity<Host>, cx: &mut VisualTestContext) -> String {
+        cx.update(|_, cx| host.read(cx).0.read(cx).value().to_string())
+    }
+
+    fn list_open(host: &Entity<Host>, cx: &mut VisualTestContext) -> bool {
+        cx.update(|_, cx| host.read(cx).0.read(cx).completion_menu_state().open)
+    }
+
+    #[gpui_kit::test]
+    async fn tab_takes_the_highlighted_suggestion(cx: &mut TestAppContext) {
+        let (host, cx) = sql_editor(cx);
+        cx.simulate_input("sel");
+        cx.run_until_parked();
+        assert!(list_open(&host, cx), "typing a word opens its suggestions");
+
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(text(&host, cx), "select");
+        assert!(
+            !list_open(&host, cx),
+            "the list closes once a suggestion is in"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn tab_indents_when_no_list_is_open(cx: &mut TestAppContext) {
+        let (host, cx) = sql_editor(cx);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        let typed = text(&host, cx);
+        assert!(
+            !typed.is_empty() && typed.trim().is_empty(),
+            "Tab should indent, not insert a suggestion: {typed:?}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn a_space_keeps_enter_for_new_lines_and_ctrl_space_lists_what_follows_from(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, cx) = sql_editor(cx);
+        cx.simulate_input("select * from ");
+        cx.run_until_parked();
+        assert!(
+            !list_open(&host, cx),
+            "a space must not open a list that Enter would take"
+        );
+
+        cx.simulate_keystrokes("ctrl-space");
+        cx.run_until_parked();
+        assert!(
+            list_open(&host, cx),
+            "Ctrl+Space lists the tables after from"
+        );
+
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(text(&host, cx), "select * from users");
     }
 }

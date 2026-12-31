@@ -102,7 +102,7 @@ running.
 
 | | |
 | --- | --- |
-| **Query** | SQL editor with formatting and `EXPLAIN`, a result per statement, transaction controls, visual query builder, filter builder, history, snippets in folders |
+| **Query** | SQL editor with suggestions for tables, columns and keywords (Tab takes the highlighted one), formatting and `EXPLAIN`, a result per statement, transaction controls, visual query builder, filter builder, history, snippets in folders |
 | **Data** | Paged grids, foreign keys you can follow, inline editing with a SQL preview, CSV / JSON / XLSX import and export of whole tables and results, sensitive-data masking |
 | **Insight** | Charts, column profile, ER diagram, schema check, compare two schemas or row sets, server monitor |
 | **PostgreSQL** | Table and index forms, `ALTER TABLE`, grants, roles, `VACUUM` / `REINDEX`, impact analysis before a drop |
