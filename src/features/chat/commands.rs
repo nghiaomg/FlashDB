@@ -116,6 +116,11 @@ pub fn replies_unnamed_secrets(driver: Driver, script: &str) -> bool {
 /// Even with full access, a script that drops, truncates, flushes or changes
 /// every row waits for the user to see it.
 pub fn unasked(access: AiAccess, driver: Driver, script: &str) -> Option<bool> {
+    // A DuckDB statement that names a file, a URL or an extension reads outside
+    // the database. The user decides on those, whatever the access level.
+    if driver == Driver::DuckDb && duckdb_reaches_outside(script) {
+        return None;
+    }
     match access {
         AiAccess::Ask => None,
         AiAccess::Reads => only_reads(driver, script).then_some(false),
@@ -123,6 +128,38 @@ pub fn unasked(access: AiAccess, driver: Driver, script: &str) -> Option<bool> {
             && nosql_risks(driver, script).is_empty())
         .then_some(true),
     }
+}
+
+/// Whether a DuckDB script can read or write outside its own database: file
+/// readers, COPY, ATTACH, extensions, or a quoted path or URL.
+pub fn duckdb_reaches_outside(script: &str) -> bool {
+    let lower = script.to_ascii_lowercase();
+    const WORDS: [&str; 12] = [
+        "read_text",
+        "read_csv",
+        "read_parquet",
+        "read_json",
+        "read_blob",
+        "read_ndjson",
+        "glob(",
+        "copy ",
+        "attach",
+        "install ",
+        "load ",
+        "httpfs",
+    ];
+    if WORDS.iter().any(|word| lower.contains(word)) {
+        return true;
+    }
+    const EXTENSIONS: [&str; 8] = [
+        ".csv", ".parquet", ".json", ".txt", ".xlsx", ".tsv", ".ndjson", ".db",
+    ];
+    lower.split('\'').skip(1).step_by(2).any(|literal| {
+        literal.contains("://")
+            || literal.contains('/')
+            || literal.contains('\\')
+            || EXTENSIONS.iter().any(|ext| literal.ends_with(ext))
+    })
 }
 
 /// Why a MongoDB or Redis script waits for the user even with full access:
@@ -387,6 +424,37 @@ mod tests {
         // SET may replace a key of another type, which is not known without a
         // round trip, so every SET waits for the user.
         assert_eq!(unasked(AiAccess::Full, Driver::Redis, "SET a 1"), None);
+    }
+
+    #[test]
+    fn duckdb_file_access_waits_for_the_user_at_every_level() {
+        for script in [
+            "SELECT read_text('/etc/passwd')",
+            "SELECT * FROM read_csv_auto('secrets.csv')",
+            "SELECT * FROM 'data/users.parquet'",
+            "ATTACH 'other.db' AS o",
+            "COPY users TO 'out.csv'",
+            "INSTALL httpfs",
+        ] {
+            assert_eq!(
+                unasked(AiAccess::Reads, Driver::DuckDb, script),
+                None,
+                "{script}"
+            );
+            assert_eq!(
+                unasked(AiAccess::Full, Driver::DuckDb, script),
+                None,
+                "{script}"
+            );
+        }
+        assert_eq!(
+            unasked(
+                AiAccess::Reads,
+                Driver::DuckDb,
+                "SELECT count(*) FROM users"
+            ),
+            Some(false)
+        );
     }
 
     #[test]
