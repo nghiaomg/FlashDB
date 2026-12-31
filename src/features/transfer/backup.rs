@@ -795,6 +795,11 @@ fn cli(
         return Err("the database name cannot be used with the PostgreSQL tools".to_string());
     }
     env.insert("PGDATABASE".to_string(), config.database.clone());
+    // pg_restore will not read the database from the environment: it needs
+    // -d. The name has passed the check above, so it is a plain name here.
+    if binary == "pg_restore" {
+        all.push(format!("--dbname={}", config.database));
+    }
     if config.ssl.as_ref().is_some_and(|ssl| ssl.is_enabled()) {
         let mode = if config.ssl_mode.is_empty() {
             "require"
@@ -1295,5 +1300,24 @@ mod pg_tool_target_tests {
         assert!(!request.args.iter().any(|arg| arg.starts_with("--dbname")));
         config.database = "host=attacker.example".to_string();
         assert!(cli(&config, "pg_dump", Vec::new()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod pg_restore_target_tests {
+    use super::*;
+
+    #[test]
+    fn pg_restore_gets_the_plain_name_with_dbname() {
+        let config = ConnectionConfig {
+            driver: Driver::Postgres,
+            host: "db.example".to_string(),
+            database: "shop".to_string(),
+            ..ConnectionConfig::default()
+        };
+        let request = cli(&config, "pg_restore", vec!["x.dump".into()]).expect("plain");
+        assert!(request.args.iter().any(|arg| arg == "--dbname=shop"));
+        let dump = cli(&config, "pg_dump", Vec::new()).expect("plain");
+        assert!(!dump.args.iter().any(|arg| arg.starts_with("--dbname")));
     }
 }
