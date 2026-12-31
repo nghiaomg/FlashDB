@@ -117,22 +117,58 @@ pub fn risks(driver: Driver, sql: &str) -> Vec<&'static str> {
     if has("FLUSHALL") || has("FLUSHDB") {
         reasons.push("flush");
     }
-    // Each statement needs its own WHERE, so look no further than the next `;`.
-    for statement in words.split(|word| word == ";") {
-        for (verb, reason) in [("DELETE", "deleteAll"), ("UPDATE", "updateAll")] {
-            if let Some(at) = statement.iter().position(|word| word == verb) {
-                // `ON DELETE`, `FOR UPDATE` and `ON UPDATE` are clauses, not statements.
-                let clause = at > 0 && matches!(statement[at - 1].as_str(), "ON" | "FOR");
-                if !clause
-                    && !statement[at..].iter().any(|word| word == "WHERE")
-                    && !reasons.contains(&reason)
-                {
-                    reasons.push(reason);
-                }
-            }
+    for (verb, reason) in [("DELETE", "deleteAll"), ("UPDATE", "updateAll")] {
+        if !reasons.contains(&reason) && changes_every_row(&words, verb) {
+            reasons.push(reason);
         }
     }
     reasons
+}
+
+/// Whether some `verb` in `words` changes every row. Each one is judged on its
+/// own: it needs a `WHERE` at its own parenthesis depth, before its statement
+/// or its enclosing parenthesis ends, and that `WHERE` must narrow something.
+/// A DELETE inside a CTE counts, so `WITH d AS (DELETE FROM t) SELECT 1 WHERE
+/// true` is refused: the outer `WHERE` does not narrow the inner delete.
+fn changes_every_row(words: &[String], verb: &str) -> bool {
+    let mut depth_at = Vec::with_capacity(words.len());
+    let mut depth = 0i64;
+    for word in words {
+        if word == ")" {
+            depth -= 1;
+        }
+        depth_at.push(depth);
+        if word == "(" {
+            depth += 1;
+        }
+    }
+    for (at, word) in words.iter().enumerate() {
+        if word != verb {
+            continue;
+        }
+        // `ON DELETE`, `FOR UPDATE` and `ON UPDATE` are clauses, not statements.
+        if at > 0 && matches!(words[at - 1].as_str(), "ON" | "FOR") {
+            continue;
+        }
+        let depth = depth_at[at];
+        let mut narrowed = false;
+        for next in at + 1..words.len() {
+            if depth_at[next] < depth || (depth_at[next] == depth && words[next] == ";") {
+                break;
+            }
+            if depth_at[next] == depth && words[next] == "WHERE" {
+                narrowed = !matches!(
+                    words[next + 1..].iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+                    ["1", "=", "1", ..] | ["TRUE", ..]
+                );
+                break;
+            }
+        }
+        if !narrowed {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether a transaction is open after `script` ran, `open` being the state
@@ -201,6 +237,22 @@ pub fn page_query(driver: Driver, statement: &str, limit: usize, offset: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_write_needs_its_own_narrowing_where() {
+        let risky = |sql: &str| risks(Driver::Postgres, sql);
+        assert!(risky("DELETE FROM orders").contains(&"deleteAll"));
+        assert!(risky("DELETE FROM orders WHERE 1=1").contains(&"deleteAll"));
+        assert!(risky("DELETE FROM orders WHERE true").contains(&"deleteAll"));
+        assert!(risky("UPDATE t SET a = 1").contains(&"updateAll"));
+        // The outer WHERE does not narrow the inner delete.
+        assert!(risky("WITH d AS (DELETE FROM orders) SELECT 1 WHERE true").contains(&"deleteAll"));
+        assert!(risky("WITH a AS (DELETE FROM t WHERE id = 1 RETURNING *) DELETE FROM users").contains(&"deleteAll"));
+        assert!(risky("DELETE FROM t WHERE id = 1").is_empty());
+        assert!(risky("WITH a AS (DELETE FROM t WHERE id = 1 RETURNING *) DELETE FROM users WHERE id = 2").is_empty());
+        assert!(risky("SELECT 'DELETE FROM x'; SELECT 1").is_empty());
+        assert!(risky("INSERT INTO t SELECT * FROM s ON CONFLICT DO NOTHING").is_empty());
+    }
 
     #[test]
     fn finds_placeholders_outside_literals_comments_and_casts() {

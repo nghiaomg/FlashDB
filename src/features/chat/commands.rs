@@ -132,15 +132,32 @@ pub fn nosql_risks(driver: Driver, script: &str) -> Vec<&'static str> {
     let mut reasons = Vec::new();
     match driver {
         Driver::MongoDb => {
+            let mut changes = 0usize;
             for statement in split_json_statements(script) {
                 if let Ok(command) = serde_json::from_str::<Value>(&statement) {
                     reasons.extend(mongo_risks(&command));
+                    changes += usize::from(mongo_changes(&command));
                 }
+            }
+            // The limit is for the whole script, not for each statement.
+            if changes > MANY_KEYS {
+                reasons.push("manyKeys");
             }
         }
         Driver::Redis => {
+            let mut deleted = 0usize;
             for command in split_redis_commands(script) {
-                reasons.extend(redis_risks(&tokenize(&command)));
+                let tokens = tokenize(&command);
+                reasons.extend(redis_risks(&tokens));
+                if tokens
+                    .first()
+                    .is_some_and(|name| matches!(name.to_ascii_lowercase().as_str(), "del" | "unlink"))
+                {
+                    deleted += tokens.len().saturating_sub(1);
+                }
+            }
+            if deleted > MANY_KEYS {
+                reasons.push("manyKeys");
             }
         }
         _ => {}
@@ -161,10 +178,12 @@ fn mongo_risks(command: &Value) -> Vec<&'static str> {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    // No filter, or an empty one, matches every document.
+    // Only a filter that pins a field to a value narrows the change. An empty
+    // filter, or one made of operators such as `$ne` or `$exists`, can match
+    // every document.
     let unfiltered = match map.get("filter") {
         None | Some(Value::Null) => true,
-        Some(Value::Object(filter)) => filter.is_empty(),
+        Some(Value::Object(filter)) => !filter.iter().any(|(_, value)| pins(value)),
         Some(_) => false,
     };
     let mut reasons = Vec::new();
@@ -181,7 +200,35 @@ fn mongo_risks(command: &Value) -> Vec<&'static str> {
     if (operation == "bulkwrite" || raw("bulkWrite")) && mentions_key(command, "deletes") {
         reasons.push("deleteAll");
     }
+    // A stage that writes to another collection replaces it.
+    if mentions_key(command, "$out") || mentions_key(command, "$merge") {
+        reasons.push("overwrite");
+    }
     reasons
+}
+
+/// Whether a filter value pins a field to one value: a plain value, or `$eq`.
+fn pins(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => map.contains_key("$eq"),
+        _ => true,
+    }
+}
+
+/// Whether a command writes or deletes documents, counted for the script limit.
+fn mongo_changes(command: &Value) -> bool {
+    let Some(map) = command.as_object() else {
+        return false;
+    };
+    let operation = map
+        .get("operation")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        operation.as_str(),
+        "deleteone" | "deletemany" | "remove" | "updateone" | "updatemany" | "bulkwrite"
+    ) || map.keys().any(|key| matches!(key.as_str(), "delete" | "update" | "bulkWrite"))
 }
 
 /// Whether `key` names a field anywhere in `value`.
@@ -203,6 +250,17 @@ fn redis_risks(tokens: &[String]) -> Vec<&'static str> {
     match name.as_str() {
         "flushdb" | "flushall" => reasons.push("flush"),
         "shutdown" => reasons.push("shutdown"),
+        // These replace a key that may already exist: RENAME over another key,
+        // SET over a key of another type (the type is not known without a
+        // round trip, so every SET waits), RESTORE and COPY with REPLACE.
+        "rename" | "set" => reasons.push("overwrite"),
+        "restore" | "copy"
+            if tokens
+                .iter()
+                .any(|token| token.eq_ignore_ascii_case("replace")) =>
+        {
+            reasons.push("overwrite")
+        }
         "del" | "unlink" if tokens.len() - 1 > MANY_KEYS => reasons.push("manyKeys"),
         "config"
             if tokens
@@ -220,6 +278,19 @@ fn redis_risks(tokens: &[String]) -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_access_still_asks_for_overwrites_and_unpinned_deletes() {
+        let asks = |driver, script: &str| unasked(AiAccess::Full, driver, script).is_none();
+        assert!(asks(Driver::MongoDb, r#"{"operation":"aggregate","collection":"a","pipeline":[{"$out":"customers"}]}"#));
+        assert!(asks(Driver::MongoDb, r#"{"operation":"deleteMany","collection":"a","filter":{"_id":{"$exists":true}}}"#));
+        assert!(!asks(Driver::MongoDb, r#"{"operation":"deleteOne","collection":"a","filter":{"_id":"x"}}"#));
+        assert!(asks(Driver::Redis, "RENAME a b"));
+        assert!(asks(Driver::Redis, "SET k v"));
+        assert!(!asks(Driver::Redis, "GET k"));
+        let many: String = (0..=MANY_KEYS).map(|i| format!("DEL k{i}\n")).collect();
+        assert!(asks(Driver::Redis, &many));
+    }
 
     #[test]
     fn each_access_lets_through_only_what_it_names() {

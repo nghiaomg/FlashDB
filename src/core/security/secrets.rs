@@ -308,7 +308,7 @@ fn forbidden_kind(driver: Driver, statement: &str) -> bool {
             // Code hides what it reads; accounts carry passwords.
             all.iter()
                 .take(6)
-                .any(|word| matches!(*word, "function" | "procedure" | "server" | "subscription"))
+                .any(|word| matches!(*word, "function" | "procedure" | "server" | "subscription" | "secret"))
                 || matches!(second, "user" | "role" | "group")
         }
         _ => false,

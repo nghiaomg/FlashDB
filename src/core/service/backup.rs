@@ -13,6 +13,7 @@ use crate::core::model::activity;
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::now_millis;
 use crate::core::sql::dry_run::{self, Plan};
+use crate::core::sql::lexer::{Kind as Token, tokenize};
 use crate::core::sql::split::split_sql_statements;
 use crate::core::storage::prefs;
 use serde_json::{Map, Value, json};
@@ -115,12 +116,12 @@ pub(super) fn check(driver: Driver, statement: &str) -> Result<Option<Plan>, Str
         // Every statement is checked, including those the planner cannot read.
         let mut writes = false;
         for one in &statements {
-            if changes_unseen(one) {
+            if changes_unseen(driver, one) {
                 return Err(UNSEEN.to_string());
             }
             match dry_run::plan(driver, one) {
                 Some(plan) => writes |= !plan.insert,
-                None if writes_rows(one) => return Err(UNSEEN.to_string()),
+                None if writes_rows(driver, one) => return Err(UNSEEN.to_string()),
                 None => {}
             }
         }
@@ -129,11 +130,11 @@ pub(super) fn check(driver: Driver, statement: &str) -> Result<Option<Plan>, Str
             false => Ok(None),
         };
     }
-    if changes_unseen(statement) {
+    if changes_unseen(driver, statement) {
         return Err(UNSEEN.to_string());
     }
     let Some(plan) = dry_run::plan(driver, statement) else {
-        return match writes_rows(statement) {
+        return match writes_rows(driver, statement) {
             true => Err(UNSEEN.to_string()),
             false => Ok(None),
         };
@@ -149,34 +150,35 @@ pub(super) fn check(driver: Driver, statement: &str) -> Result<Option<Plan>, Str
 }
 
 /// The lower-case words of a statement.
-fn words(statement: &str) -> Vec<String> {
-    statement
-        .to_ascii_lowercase()
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .filter(|word| !word.is_empty())
-        .map(str::to_string)
+/// The code words of a statement, lowercased. Comments and literals are not
+/// words, so `/*x*/ WITH` and `ON/**/CONFLICT` read the same as their plain form.
+fn words(driver: Driver, statement: &str) -> Vec<String> {
+    tokenize(driver, statement)
+        .into_iter()
+        .filter(|(kind, _)| matches!(kind, Token::Word | Token::Punct))
+        .map(|(_, text)| text.to_ascii_lowercase())
         .collect()
 }
 
 /// A statement whose effect on rows the planner does not follow.
-fn changes_unseen(statement: &str) -> bool {
-    let lower = statement.to_ascii_lowercase();
-    let words = words(statement);
+fn changes_unseen(driver: Driver, statement: &str) -> bool {
+    let words = words(driver, statement);
     let first = words.first().map_or("", String::as_str);
     let writes_in_with = first == "with"
         && words
             .iter()
             .any(|word| matches!(word.as_str(), "insert" | "update" | "delete" | "merge"));
+    let pair = |a: &str, b: &str| words.windows(2).any(|w| w[0] == a && w[1] == b);
     matches!(first, "merge" | "replace" | "upsert")
         || writes_in_with
-        || lower.contains("on conflict")
-        || lower.contains("on duplicate key")
+        || pair("on", "conflict")
+        || words.windows(3).any(|w| w[0] == "on" && w[1] == "duplicate" && w[2] == "key")
 }
 
 /// Whether a statement the planner cannot read may still change rows or
 /// tables. Such a statement is refused while backups are on.
-fn writes_rows(statement: &str) -> bool {
-    let words = words(statement);
+fn writes_rows(driver: Driver, statement: &str) -> bool {
+    let words = words(driver, statement);
     let first = words.first().map_or("", String::as_str);
     matches!(
         first,
