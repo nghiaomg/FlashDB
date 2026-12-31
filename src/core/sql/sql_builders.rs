@@ -252,16 +252,20 @@ fn sql_row_updates(
     let mut rows: std::collections::HashMap<String, (Map<String, Value>, Vec<&PendingCellEdit>)> =
         std::collections::HashMap::new();
     for edit in edits {
-        let key = primary_keys
-            .iter()
-            .map(|pk| {
-                format!(
-                    "{pk}={}",
-                    edit.pk_values.get(pk).cloned().unwrap_or(Value::Null)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("|");
+        // A JSON array of the key values: a value that holds "|" or "=" cannot make
+        // two different rows share a key, and so cannot edit the wrong row.
+        let key = serde_json::to_string(
+            &primary_keys
+                .iter()
+                .map(|pk| {
+                    (
+                        pk.clone(),
+                        edit.pk_values.get(pk).cloned().unwrap_or(Value::Null),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_default();
         let entry = rows.entry(key.clone()).or_insert_with(|| {
             order.push(key.clone());
             (edit.pk_values.clone(), Vec::new())
@@ -1007,5 +1011,17 @@ mod stream_guard_tests {
             build_delete_sql(Driver::Redis, "5", "s", &row, &["id".to_string()], &[]).unwrap(),
             "XDELIF \"s\" \"1-0\" \"a\" \"1\""
         );
+    }
+}
+
+#[cfg(test)]
+mod row_key_tests {
+    use serde_json::json;
+
+    #[test]
+    fn a_pipe_in_a_key_value_cannot_merge_two_rows() {
+        let one = serde_json::to_string(&[("a", json!("x|b=y")), ("b", json!("z"))]).unwrap();
+        let two = serde_json::to_string(&[("a", json!("x")), ("b", json!("y|b=z"))]).unwrap();
+        assert_ne!(one, two);
     }
 }
