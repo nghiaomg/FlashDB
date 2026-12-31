@@ -5,6 +5,7 @@
 
 use crate::app::{AppView, TabBody, run_backend};
 use crate::core::backup;
+use crate::core::engine::{redis_driver, redis_edit};
 use crate::core::format::format_relative_time;
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::{
@@ -940,6 +941,16 @@ pub fn rollback_insert_sql(driver: Driver, entry: &DeleteHistoryEntry) -> String
     format!("-- {comment}\nBEGIN;\nINSERT INTO {target} ({columns}) VALUES ({values});\nCOMMIT;")
 }
 
+/// The statement that undoes one recorded delete. A Redis row is put back by its
+/// restore commands, run on its key's database; a SQL row is inserted again.
+pub fn rollback_sql(driver: Driver, entry: &DeleteHistoryEntry) -> Result<String, String> {
+    if entry.restore.is_empty() {
+        return Ok(rollback_insert_sql(driver, entry));
+    }
+    let db = redis_driver::parse_schema(&entry.schema)?;
+    Ok(redis_edit::statement(db, &entry.restore))
+}
+
 /// Rollback for a rename: renames the object back to its old name.
 pub fn rollback_rename_sql(driver: Driver, entry: &RenameHistoryEntry) -> String {
     match entry.kind {
@@ -1201,15 +1212,21 @@ impl AppView {
                 .filter(|connection| self.profile(connection).is_some())
                 .unwrap_or_else(|| tab_connection.clone())
         };
+        let mut failure = None;
         let rollback = match tab {
             HistoryTab::Queries | HistoryTab::Backups => None,
             HistoryTab::Deletions => prefs::delete_history(&self.backend.store)
                 .into_iter()
                 .find(|entry| entry.id == id)
-                .map(|entry| {
+                .and_then(|entry| {
                     let connection = resolve(Some(entry.connection_id.clone()));
-                    let sql = rollback_insert_sql(self.table_driver(&connection), &entry);
-                    (connection, sql)
+                    match rollback_sql(self.table_driver(&connection), &entry) {
+                        Ok(sql) => Some((connection, sql)),
+                        Err(error) => {
+                            failure = Some(error);
+                            None
+                        }
+                    }
                 }),
             HistoryTab::Renames => prefs::rename_history(&self.backend.store)
                 .into_iter()
@@ -1220,6 +1237,11 @@ impl AppView {
                     (connection, sql)
                 }),
         };
+        if let Some(error) = failure {
+            self.set_status(error);
+            cx.notify();
+            return;
+        }
         let Some((connection, sql)) = rollback else {
             return;
         };
@@ -1233,11 +1255,32 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Driver, rollback_insert_sql, rollback_rename_sql};
+    use super::{Driver, rollback_insert_sql, rollback_rename_sql, rollback_sql};
     use crate::core::model::workspace::{DeleteHistoryEntry, RenameHistoryEntry, RenameKind};
     use crate::core::service::{self, Backend};
     use crate::core::storage::store::Store;
     use serde_json::json;
+
+    #[test]
+    fn a_redis_delete_rolls_back_to_its_restore_commands() {
+        let mut entry = deletion();
+        entry.schema = "5".to_string();
+        entry.table = "user".to_string();
+        entry.restore = vec!["HSETNX \"user\" \"city\" \"Hanoi\"".to_string()];
+        assert_eq!(
+            rollback_sql(Driver::Redis, &entry).unwrap(),
+            "SELECT 5\nHSETNX \"user\" \"city\" \"Hanoi\""
+        );
+        // A SQL row has no restore commands, so it still rolls back with an INSERT.
+        assert!(
+            rollback_sql(Driver::Postgres, &deletion())
+                .unwrap()
+                .contains("INSERT INTO")
+        );
+        // A schema that is not a database number cannot be restored.
+        entry.schema = "public".to_string();
+        assert!(rollback_sql(Driver::Redis, &entry).is_err());
+    }
 
     fn deletion() -> DeleteHistoryEntry {
         DeleteHistoryEntry {
@@ -1250,6 +1293,7 @@ mod tests {
             deleted_at: 0,
             connection_id: "c1".to_string(),
             sql_used: String::new(),
+            restore: Vec::new(),
         }
     }
 

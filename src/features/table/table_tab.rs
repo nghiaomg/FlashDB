@@ -1419,6 +1419,7 @@ impl AppView {
         let table = view.table.clone();
         let connection_id = view.connection_id.clone();
         let driver = view.driver;
+        let key_ttl = view.key_info.as_ref().map(|info| info.ttl_ms);
 
         let field_refs: Vec<FieldRef<'_>> = fields
             .iter()
@@ -1462,32 +1463,47 @@ impl AppView {
         };
 
         let deleted_at = now_millis();
+        // A SQL row is always recorded, and rolls back with an INSERT. A Redis row is
+        // recorded only when `restore_commands` can put it back: its rollback runs them.
+        let restores: Vec<Option<Vec<String>>> = if driver == Driver::Redis {
+            let primary = primary_keys.first().map(String::as_str).unwrap_or_default();
+            rows.iter()
+                .map(|row| {
+                    redis_edit::restore_commands(&table, primary, row, key_ttl)
+                        .ok()
+                        .flatten()
+                })
+                .collect()
+        } else {
+            rows.iter().map(|_| Some(Vec::new())).collect()
+        };
         let entries: Vec<DeleteHistoryEntry> = rows
             .into_iter()
+            .zip(restores)
             .enumerate()
-            .map(|(ix, row)| DeleteHistoryEntry {
-                id: format!("del-{deleted_at}-{tab_id}-{ix}"),
-                schema: schema.clone(),
-                table: table.clone(),
-                row,
-                primary_keys: primary_keys.clone(),
-                fields: fields
-                    .iter()
-                    .map(|field| Field {
-                        name: field.name.clone(),
-                        data_type_id: field.oid as i32,
-                    })
-                    .collect(),
-                deleted_at,
-                connection_id: connection_id.clone(),
-                sql_used: sql.clone(),
+            .filter_map(|(ix, (row, restore))| {
+                Some(DeleteHistoryEntry {
+                    id: format!("del-{deleted_at}-{tab_id}-{ix}"),
+                    schema: schema.clone(),
+                    table: table.clone(),
+                    row,
+                    primary_keys: primary_keys.clone(),
+                    fields: fields
+                        .iter()
+                        .map(|field| Field {
+                            name: field.name.clone(),
+                            data_type_id: field.oid as i32,
+                        })
+                        .collect(),
+                    deleted_at,
+                    connection_id: connection_id.clone(),
+                    sql_used: sql.clone(),
+                    restore: restore?,
+                })
             })
             .collect();
-        // A Redis delete is not recorded: its rollback would be SQL, which Redis does not run.
-        if driver != Driver::Redis {
-            for entry in entries {
-                prefs::push_delete_history(&self.backend.store, entry);
-            }
+        for entry in entries {
+            prefs::push_delete_history(&self.backend.store, entry);
         }
         self.new_query_tab_on(connection_id, Some(sql), window, cx);
     }

@@ -52,6 +52,10 @@ pub struct DeleteHistoryEntry {
     pub deleted_at: i64,
     pub connection_id: String,
     pub sql_used: String,
+    /// Redis commands that put the row back, which a rollback runs in the console.
+    /// Empty for a SQL row, which rolls back with an INSERT.
+    #[serde(default)]
+    pub restore: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

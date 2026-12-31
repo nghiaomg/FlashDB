@@ -2569,6 +2569,131 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "needs a Redis server"]
+    async fn a_restore_puts_back_a_hash_field_and_a_set_member_without_overwriting() {
+        let (session, _serial) = live_session().await;
+        let hash = "flashdb:test:restore-hash";
+        let set = "flashdb:test:restore-set";
+        // The grid deletes the field and the member, and each key goes with its last item.
+        session
+            .run_query(&format!(
+                "SELECT 5\nDEL {hash} {set}\nHSET {hash} city Hanoi\nPEXPIRE {hash} 60000\nSADD {set} ann\nHDEL {hash} city\nSREM {set} ann"
+            ))
+            .await
+            .unwrap();
+        let field = serde_json::json!({"field": "city", "value": "Hanoi"});
+        let member = serde_json::json!({"member": "ann"});
+        let hash_restore =
+            redis_edit::restore_commands(hash, "field", field.as_object().unwrap(), Some(60000))
+                .unwrap()
+                .unwrap();
+        let set_restore =
+            redis_edit::restore_commands(set, "member", member.as_object().unwrap(), Some(-1))
+                .unwrap()
+                .unwrap();
+        session
+            .run_query(&redis_edit::statement(5, &hash_restore))
+            .await
+            .unwrap();
+        session
+            .run_query(&redis_edit::statement(5, &set_restore))
+            .await
+            .unwrap();
+        {
+            let mut conn = session.conn.lock().await;
+            let _: RedisValue = cmd("SELECT").arg(5).query_async(&mut *conn).await.unwrap();
+            let city: String = cmd("HGET")
+                .arg(hash)
+                .arg("city")
+                .query_async(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(city, "Hanoi");
+            let ttl: i64 = cmd("PTTL").arg(hash).query_async(&mut *conn).await.unwrap();
+            assert!(
+                ttl > 0 && ttl <= 60000,
+                "the key's expiry comes back: {ttl}"
+            );
+            let is_member: i64 = cmd("SISMEMBER")
+                .arg(set)
+                .arg("ann")
+                .query_async(&mut *conn)
+                .await
+                .unwrap();
+            assert_eq!(is_member, 1);
+        }
+        // Since then the field changed and the expiry grew: a second restore changes neither.
+        session
+            .run_query(&format!(
+                "SELECT 5\nHSET {hash} city Oslo\nPEXPIRE {hash} 120000"
+            ))
+            .await
+            .unwrap();
+        session
+            .run_query(&redis_edit::statement(5, &hash_restore))
+            .await
+            .unwrap();
+        session
+            .run_query(&redis_edit::statement(5, &set_restore))
+            .await
+            .unwrap();
+        let mut conn = session.conn.lock().await;
+        let _: RedisValue = cmd("SELECT").arg(5).query_async(&mut *conn).await.unwrap();
+        let city: String = cmd("HGET")
+            .arg(hash)
+            .arg("city")
+            .query_async(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(city, "Oslo");
+        let ttl: i64 = cmd("PTTL").arg(hash).query_async(&mut *conn).await.unwrap();
+        assert!(ttl > 60000, "an expiry that is already set stays: {ttl}");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn a_restored_string_keeps_its_expiry_and_never_overwrites() {
+        let (session, _serial) = live_session().await;
+        let key = "flashdb:test:restore-string";
+        session
+            .run_query(&format!("SELECT 5\nDEL {key}"))
+            .await
+            .unwrap();
+        let row = serde_json::json!({"key": key, "value": "first"});
+        let restore =
+            redis_edit::restore_commands(key, "key", row.as_object().unwrap(), Some(60000))
+                .unwrap()
+                .unwrap();
+        session
+            .run_query(&redis_edit::statement(5, &restore))
+            .await
+            .unwrap();
+        {
+            let mut conn = session.conn.lock().await;
+            let _: RedisValue = cmd("SELECT").arg(5).query_async(&mut *conn).await.unwrap();
+            let value: String = cmd("GET").arg(key).query_async(&mut *conn).await.unwrap();
+            assert_eq!(value, "first");
+            let ttl: i64 = cmd("PTTL").arg(key).query_async(&mut *conn).await.unwrap();
+            assert!(ttl > 0 && ttl <= 60000, "the expiry comes back: {ttl}");
+        }
+        // A value written since then stays, with no expiry, so the restore adds none.
+        session
+            .run_query(&format!("SELECT 5\nSET {key} second"))
+            .await
+            .unwrap();
+        session
+            .run_query(&redis_edit::statement(5, &restore))
+            .await
+            .unwrap();
+        let mut conn = session.conn.lock().await;
+        let _: RedisValue = cmd("SELECT").arg(5).query_async(&mut *conn).await.unwrap();
+        let value: String = cmd("GET").arg(key).query_async(&mut *conn).await.unwrap();
+        assert_eq!(value, "second");
+        let ttl: i64 = cmd("PTTL").arg(key).query_async(&mut *conn).await.unwrap();
+        assert_eq!(ttl, -1);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
     async fn a_stream_entry_is_replaced_only_while_it_holds_the_fields_shown() {
         let (session, _serial) = live_session().await;
         let key = "flashdb:test:stream-edit";

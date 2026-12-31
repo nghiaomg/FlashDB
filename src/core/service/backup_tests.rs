@@ -415,6 +415,7 @@ fn a_deleted_row_with_a_password_is_not_kept() {
         deleted_at: 1,
         connection_id: "c".into(),
         sql_used: "DELETE FROM users WHERE id = 1".into(),
+        restore: Vec::new(),
     };
     prefs::push_delete_history(&store, deleted);
     assert!(prefs::delete_history(&store).is_empty());

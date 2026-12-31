@@ -4,7 +4,8 @@
 //! the key a table shows is the key itself, and its rows are named by the key's
 //! primary-key column.
 
-use serde_json::Value;
+use crate::core::security::secrets::is_secret_name;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 
 /// The kind of a key, which the grid shows as a table.
@@ -236,6 +237,71 @@ pub fn delete_command(
                 .to_string(),
         ),
     }
+}
+
+/// The commands that put back one row the grid deleted from a Redis key, or
+/// `None` when the grid cannot put it back. `ttl_ms` is the key's expiry as the
+/// grid last read it: -1 when the key has none, and `None` when it is not known.
+/// A list item is positional and a stream entry keeps its ID, so neither comes
+/// back, and nor does binary data or a name that holds a secret. Every command
+/// only adds: a value that exists stays as it is, and so does an expiry that is
+/// already set (`PEXPIRE ... NX` needs Redis 7.0 or later).
+pub fn restore_commands(
+    key: &str,
+    primary_key: &str,
+    row: &Map<String, Value>,
+    ttl_ms: Option<i64>,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(ttl_ms) = ttl_ms.filter(|ttl| *ttl >= -1) else {
+        return Ok(None);
+    };
+    let key = identity(key, "This key")?;
+    let columns: Vec<&str> = row.keys().map(String::as_str).collect();
+    let Some(shape) = shape_of_row(primary_key, &columns) else {
+        return Ok(None);
+    };
+    let name = row.get(primary_key).map(value_text).unwrap_or_default();
+    let name = identity(&name, "This row")?;
+    let value = row.get("value").map(value_text).unwrap_or_default();
+    if is_hex_form(name) || is_hex_form(&value) || is_secret_name(key) || is_secret_name(name) {
+        return Ok(None);
+    }
+    let mut commands = match shape {
+        Shape::List | Shape::Stream => return Ok(None),
+        Shape::Text => {
+            if name != key {
+                return Err("this row does not belong to the key".to_string());
+            }
+            // The key is its own row, so its value and its expiry go back in one command.
+            let mut set = format!("SET {} {} NX", quote(key), quote(&value));
+            if ttl_ms > 0 {
+                set.push_str(&format!(" PX {ttl_ms}"));
+            }
+            return Ok(Some(vec![set]));
+        }
+        Shape::Hash => vec![format!(
+            "HSETNX {} {} {}",
+            quote(key),
+            quote(name),
+            quote(&value)
+        )],
+        Shape::Set => vec![format!("SADD {} {}", quote(key), quote(name))],
+        Shape::SortedSet => {
+            let score = row.get("score").map(value_text).unwrap_or_default();
+            vec![format!(
+                "ZADD {} NX {} {}",
+                quote(key),
+                score_text(&score)?,
+                quote(name)
+            )]
+        }
+    };
+    // Deleting the last item removes the key and its expiry with it, so the expiry
+    // goes back on the recreated key. On a key that still exists, NX leaves it alone.
+    if ttl_ms > 0 {
+        commands.push(format!("PEXPIRE {} {ttl_ms} NX", quote(key)));
+    }
+    Ok(Some(commands))
 }
 
 /// The command that adds one row to the key `key`. `columns` are the form's
@@ -934,5 +1000,104 @@ mod stream_tests {
                 .is_err()
         );
         assert!(stream_delete_command("s", "not an id", &json!({"a": "1"})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn row(value: Value) -> Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_string_comes_back_with_its_expiry_and_never_overwrites() {
+        let text = row(json!({"key": "page", "value": "<h1>"}));
+        assert_eq!(
+            restore_commands("page", "key", &text, Some(-1)).unwrap(),
+            Some(vec!["SET \"page\" \"<h1>\" NX".to_string()])
+        );
+        assert_eq!(
+            restore_commands("page", "key", &text, Some(5000)).unwrap(),
+            Some(vec!["SET \"page\" \"<h1>\" NX PX 5000".to_string()])
+        );
+    }
+
+    #[test]
+    fn hash_set_and_sorted_set_rows_come_back_without_overwriting() {
+        let field = row(json!({"field": "city", "value": "Hanoi"}));
+        assert_eq!(
+            restore_commands("user", "field", &field, Some(-1)).unwrap(),
+            Some(vec!["HSETNX \"user\" \"city\" \"Hanoi\"".to_string()])
+        );
+        let member = row(json!({"member": "ann"}));
+        assert_eq!(
+            restore_commands("tags", "member", &member, Some(-1)).unwrap(),
+            Some(vec!["SADD \"tags\" \"ann\"".to_string()])
+        );
+        let scored = row(json!({"member": "ann", "score": "2.5"}));
+        assert_eq!(
+            restore_commands("board", "member", &scored, Some(-1)).unwrap(),
+            Some(vec!["ZADD \"board\" NX 2.5 \"ann\"".to_string()])
+        );
+    }
+
+    #[test]
+    fn a_key_with_an_expiry_gets_it_back_without_overriding_one() {
+        let field = row(json!({"field": "city", "value": "Hanoi"}));
+        assert_eq!(
+            restore_commands("user", "field", &field, Some(2000)).unwrap(),
+            Some(vec![
+                "HSETNX \"user\" \"city\" \"Hanoi\"".to_string(),
+                "PEXPIRE \"user\" 2000 NX".to_string(),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_row_that_cannot_come_back_gives_no_commands() {
+        let item = row(json!({"index": "3", "value": "job"}));
+        assert_eq!(
+            restore_commands("queue", "index", &item, Some(-1)).unwrap(),
+            None
+        );
+        let entry = row(json!({"id": "1-0", "fields": {"a": "1"}}));
+        assert_eq!(
+            restore_commands("events", "id", &entry, Some(-1)).unwrap(),
+            None
+        );
+        let binary = row(json!({"key": "blob", "value": "\\x00ff"}));
+        assert_eq!(
+            restore_commands("blob", "key", &binary, Some(-1)).unwrap(),
+            None
+        );
+        let secret_field = row(json!({"field": "password", "value": "hunter2"}));
+        assert_eq!(
+            restore_commands("login", "field", &secret_field, Some(-1)).unwrap(),
+            None
+        );
+        let secret_key = row(json!({"field": "city", "value": "Hanoi"}));
+        assert_eq!(
+            restore_commands("api_token", "field", &secret_key, Some(-1)).unwrap(),
+            None
+        );
+        let unknown_ttl = row(json!({"field": "city", "value": "Hanoi"}));
+        assert_eq!(
+            restore_commands("user", "field", &unknown_ttl, None).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_name_comes_back_quoted_and_a_bad_score_is_refused() {
+        let quoted = row(json!({"field": "a\"b", "value": "x y"}));
+        assert_eq!(
+            restore_commands("h", "field", &quoted, Some(-1)).unwrap(),
+            Some(vec!["HSETNX \"h\" \"a\\\"b\" \"x y\"".to_string()])
+        );
+        let bad = row(json!({"member": "ann", "score": "soon"}));
+        assert!(restore_commands("board", "member", &bad, Some(-1)).is_err());
     }
 }
