@@ -930,7 +930,11 @@ impl AppView {
         let (connection, statement) = (query.connection_id.clone(), result.statement.clone());
         // The file holds the rows and columns the grid shows now.
         let shown = query.grid.read(cx).delegate().view();
-        let rows = service::ExportRows::query(statement).with_view(shown);
+        // The file follows the grid's masking, as a copy does.
+        let masked = query.grid.read(cx).delegate().masked;
+        let rows = service::ExportRows::query(statement)
+            .with_view(shown)
+            .with_masking(masked);
         self.export_all(connection, rows, "query-result", format, cx);
         true
     }
@@ -958,11 +962,13 @@ impl AppView {
                 .iter()
                 .map(|field| field.name.clone())
                 .collect();
+            // The rows as the grid shows them, masked when masking is on.
+            let rows = delegate.visible_rows();
             if csv {
-                (rows_to_csv(&delegate.rows, &names), "query-result.csv")
+                (rows_to_csv(&rows, &names), "query-result.csv")
             } else {
                 (
-                    rows_to_json(&shown_only(&delegate.rows, &names)),
+                    rows_to_json(&shown_only(&rows, &names)),
                     "query-result.json",
                 )
             }
@@ -979,7 +985,8 @@ impl AppView {
         };
         let delegate = grid.read(cx).delegate();
         let names: Vec<String> = delegate.fields.iter().map(|f| f.name.clone()).collect();
-        match rows_to_xlsx(&delegate.rows, &names) {
+        let rows = delegate.visible_rows();
+        match rows_to_xlsx(&rows, &names) {
             Ok(bytes) => self.save_file("query-result.xlsx", bytes, cx),
             Err(error) => {
                 self.set_status(error);

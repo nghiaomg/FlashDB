@@ -4,6 +4,7 @@
 use crate::core::backup::seal::Sealer;
 use crate::core::format::{interval_to_iso, is_interval, neutral_row, neutral_value};
 use crate::core::grid_filter::{Compiled, GridView};
+use crate::core::security::masking;
 use rust_xlsxwriter::{Format, Workbook, Worksheet, XlsxError};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -226,6 +227,10 @@ pub struct RowWriter {
     filter: Option<Compiled>,
     /// Every column the rows come with, when `filter` is set.
     source: Vec<String>,
+    /// Whether sensitive columns are masked, as the grid shows them.
+    mask: bool,
+    /// The mask of each column, in column order, when `mask` is set.
+    categories: Vec<Option<masking::Category>>,
 }
 
 fn part_of(path: &Path) -> PathBuf {
@@ -398,6 +403,8 @@ impl RowWriter {
             stopped: Arc::default(),
             done: false,
             view: None,
+            mask: false,
+            categories: Vec::new(),
             filter: None,
             source: Vec::new(),
         })
@@ -437,6 +444,8 @@ impl RowWriter {
             stopped: Arc::default(),
             done: false,
             view: None,
+            mask: false,
+            categories: Vec::new(),
             filter: None,
             source: Vec::new(),
         })
@@ -446,6 +455,13 @@ impl RowWriter {
     /// in the order the rows come with, and the rows that pass its filters.
     pub fn with_view(mut self, view: GridView) -> Self {
         self.view = Some(view);
+        self
+    }
+
+    /// Writes sensitive columns masked, as the grid shows them when masking is
+    /// on, so that a file and a copy show the same values.
+    pub fn with_masking(mut self) -> Self {
+        self.mask = true;
         self
     }
 
@@ -469,6 +485,8 @@ impl RowWriter {
             stopped: Arc::default(),
             done: true,
             view: None,
+            mask: false,
+            categories: Vec::new(),
             filter: None,
             source: Vec::new(),
         }
@@ -510,6 +528,9 @@ impl RowWriter {
             }
         };
         self.keys = object_keys(&columns);
+        if self.mask {
+            self.categories = columns.iter().map(|name| masking::category(name)).collect();
+        }
         self.columns = columns;
         if self.sealed.is_some() {
             let header = serde_json::json!({ "columns": self.columns });
@@ -548,6 +569,22 @@ impl RowWriter {
         }
         self.seen += 1;
         self.written.store(self.seen, Ordering::Relaxed);
+        let masked: Vec<Value>;
+        let cells: &[Value] = if self.categories.iter().any(Option::is_some) {
+            masked = cells
+                .iter()
+                .enumerate()
+                .map(|(column, value)| match self.categories.get(column) {
+                    Some(Some(category)) if !value.is_null() => {
+                        Value::String(masking::mask(value, *category))
+                    }
+                    _ => value.clone(),
+                })
+                .collect();
+            &masked
+        } else {
+            cells
+        };
         let shown: Vec<Value>;
         let cells: &[Value] = match &self.filter {
             None => cells,
@@ -674,6 +711,32 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::remove_file(path).unwrap();
         text
+    }
+
+    /// A sensitive column is written masked when masking is on, and a null
+    /// stays null, so a file matches what the grid shows.
+    #[test]
+    fn a_file_masks_sensitive_columns_as_the_grid_does() {
+        let path = std::env::temp_dir().join(format!("flashdb-mask-{}", std::process::id()));
+        let mut writer = RowWriter::create(&path, FileFormat::Json, Arc::default())
+            .unwrap()
+            .with_masking();
+        writer
+            .columns(["email", "note"].map(String::from).to_vec())
+            .unwrap();
+        writer
+            .cells(&[json!("ann@example.vn"), json!("hi")])
+            .unwrap();
+        writer.cells(&[Value::Null, json!("bye")]).unwrap();
+        writer.finish().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert!(text.contains("a***@example.vn"), "{text}");
+        assert!(!text.contains("ann@example.vn"), "{text}");
+        assert!(
+            text.contains("\"email\":null") || text.contains("null"),
+            "{text}"
+        );
     }
 
     /// A file written row by row reads the same as one written at once.

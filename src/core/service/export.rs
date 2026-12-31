@@ -63,6 +63,8 @@ pub struct ExportRows {
     pub table: Option<PreviewRequest>,
     /// What the grid shows, when the file should hold only that.
     pub view: Option<GridView>,
+    /// Whether sensitive columns are written masked, as the grid shows them.
+    pub mask: bool,
 }
 
 impl ExportRows {
@@ -72,6 +74,7 @@ impl ExportRows {
             statement: statement.into(),
             table: None,
             view: None,
+            mask: false,
         }
     }
 
@@ -82,12 +85,19 @@ impl ExportRows {
             statement: statement.into(),
             table: Some(table),
             view: None,
+            mask: false,
         }
     }
 
     /// Writes only the rows and columns `view` keeps: those the grid shows.
     pub fn with_view(mut self, view: GridView) -> Self {
         self.view = Some(view);
+        self
+    }
+
+    /// Writes sensitive columns masked, as the grid shows them.
+    pub fn with_masking(mut self, mask: bool) -> Self {
+        self.mask = mask;
         self
     }
 }
@@ -146,6 +156,11 @@ pub async fn query_export(
         let writer = match &rows.view {
             Some(view) => writer.with_view(view.clone()),
             None => writer,
+        };
+        let writer = if rows.mask {
+            writer.with_masking()
+        } else {
+            writer
         };
         let _stop = StopOnDrop(writer.stopper());
         match conn.export_rows(&rows.statement, writer).await {

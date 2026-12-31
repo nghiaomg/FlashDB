@@ -2,6 +2,7 @@
 
 mod duckdb_sources;
 pub mod files;
+pub mod masking;
 pub mod nosql;
 pub mod read_only;
 pub mod redact;

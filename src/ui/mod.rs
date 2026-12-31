@@ -6,7 +6,6 @@ pub mod grid;
 pub mod grid_tools;
 pub mod logo;
 pub mod markdown;
-pub mod masking;
 pub mod numbers;
 pub mod pg_types;
 pub mod theme;
