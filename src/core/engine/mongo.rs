@@ -69,14 +69,54 @@ fn mtls_bundle(tls: &TlsSettings) -> Result<Option<Bundle>, String> {
 
 /// The command that makes the collection `name` with the options a backup
 /// holds. The file is not trusted: nothing in it may say what is created.
+/// Options a restored collection may keep. A view's `viewOn` and `pipeline`
+/// are left out: a file could then create a view that runs stages on restore.
+const CREATE_OPTIONS: [&str; 13] = [
+    "capped",
+    "size",
+    "max",
+    "collation",
+    "validator",
+    "validationLevel",
+    "validationAction",
+    "storageEngine",
+    "indexOptionDefaults",
+    "changeStreamPreAndPostImages",
+    "clusteredIndex",
+    "expireAfterSeconds",
+    "timeseries",
+];
+
 fn create_command(name: &str, options: Document) -> Document {
     let mut create = doc! { "create": name };
     create.extend(
         options
             .into_iter()
-            .filter(|(key, _)| key != "create" && !key.starts_with('$')),
+            .filter(|(key, _)| CREATE_OPTIONS.contains(&key.as_str())),
     );
     create
+}
+
+#[cfg(test)]
+mod create_command_tests {
+    use super::*;
+
+    #[test]
+    fn a_restored_view_is_created_without_its_pipeline() {
+        let options = doc! {
+            "viewOn": "users",
+            "pipeline": [{ "$out": "stolen" }],
+            "capped": true,
+            "size": 4096,
+            "create": "other",
+        };
+        let command = create_command("v", options);
+        assert_eq!(command.get_str("create").unwrap(), "v");
+        assert!(command.get("viewOn").is_none());
+        assert!(command.get("pipeline").is_none());
+        assert_eq!(command.get_bool("capped").unwrap(), true);
+        assert_eq!(command.get_i32("size").unwrap(), 4096);
+    }
 }
 
 impl MongoSession {
