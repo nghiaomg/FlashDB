@@ -213,7 +213,7 @@ leave its earlier statements applied.
 | ClickHouse        | HTTP interface through `reqwest`         | Port 8123, or 8443 over TLS. No transactions: a script is not one unit. Edits are `ALTER TABLE … UPDATE/DELETE` mutations. |
 | DuckDB            | `duckdb` 1 (bundled)                     | Compiles DuckDB from source, which is slow on the first build. |
 | MongoDB           | `mongodb` 3.x                            | Collections browsed as tables. |
-| Redis             | `redis` 1.x (tokio, connection manager)  | Key browsing via the schema explorer. |
+| Redis             | `redis` 1.x (tokio, connection manager)  | Key browsing via the schema explorer. Strings, hashes, sets and sorted sets are editable in the grid; list items and stream entries are not. Needs Redis 6.0 or newer. |
 
 Every engine is reached through one `Conn` enum in
 `src/core/engine/drivers/`, so the UI never branches on driver specifics beyond

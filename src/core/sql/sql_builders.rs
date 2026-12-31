@@ -3,6 +3,7 @@
 //! literal, and every identifier through the dialect's quoting. Port of the
 //! former `src/lib/sqlBuilders.ts`.
 
+use crate::core::engine::{redis_driver, redis_edit};
 use crate::core::format::{IntervalParts, interval_parts, interval_to_iso, is_interval};
 use crate::core::model::driver::Driver;
 use crate::core::number::js_number;
@@ -164,8 +165,51 @@ fn holds(driver: Driver, column: &str, value: Option<&Value>, oid: Option<i32>) 
     }
 }
 
-/// Groups edits by row and emits one UPDATE per row.
+/// Groups edits by row and emits one UPDATE per row. Redis has no UPDATE: its
+/// edits become one statement of commands against the key's database.
 pub fn build_row_updates(
+    driver: Driver,
+    schema: &str,
+    table: &str,
+    edits: &[PendingCellEdit],
+    primary_keys: &[String],
+) -> Result<Vec<String>, String> {
+    if driver == Driver::Redis {
+        return redis_row_updates(schema, table, edits, primary_keys);
+    }
+    Ok(sql_row_updates(driver, schema, table, edits, primary_keys))
+}
+
+/// The Redis statement for the staged edits of one key, if there are any.
+fn redis_row_updates(
+    schema: &str,
+    table: &str,
+    edits: &[PendingCellEdit],
+    primary_keys: &[String],
+) -> Result<Vec<String>, String> {
+    let Some(primary_key) = primary_keys.first() else {
+        return Ok(Vec::new());
+    };
+    let commands = edits
+        .iter()
+        .map(|edit| {
+            let pk_value = edit
+                .pk_values
+                .get(primary_key)
+                .map(redis_edit::value_text)
+                .unwrap_or_default();
+            let new_value = redis_edit::value_text(&edit.new_value);
+            redis_edit::update_command(table, primary_key, &pk_value, &edit.column, &new_value)
+        })
+        .collect::<Result<Vec<String>, String>>()?;
+    if commands.is_empty() {
+        return Ok(Vec::new());
+    }
+    let db = redis_driver::parse_schema(schema)?;
+    Ok(vec![redis_edit::statement(db, &commands)])
+}
+
+fn sql_row_updates(
     driver: Driver,
     schema: &str,
     table: &str,
@@ -236,7 +280,38 @@ pub struct FieldRef<'a> {
     pub data_type_id: i32,
 }
 
+/// The statement that deletes one row. For Redis it is one bare command: the
+/// caller puts the database selection before it.
 pub fn build_delete_sql(
+    driver: Driver,
+    schema: &str,
+    table: &str,
+    row: &Map<String, Value>,
+    primary_keys: &[String],
+    fields: &[FieldRef<'_>],
+) -> Result<String, String> {
+    if driver == Driver::Redis {
+        let Some(primary_key) = primary_keys.first() else {
+            return Err("rows of this key cannot be deleted from the grid".to_string());
+        };
+        let pk_value = row
+            .get(primary_key)
+            .map(redis_edit::value_text)
+            .unwrap_or_default();
+        let columns: Vec<&str> = fields.iter().map(|field| field.name).collect();
+        return redis_edit::delete_command(table, primary_key, &pk_value, &columns);
+    }
+    Ok(sql_delete_sql(
+        driver,
+        schema,
+        table,
+        row,
+        primary_keys,
+        fields,
+    ))
+}
+
+fn sql_delete_sql(
     driver: Driver,
     schema: &str,
     table: &str,

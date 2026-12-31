@@ -1,3 +1,4 @@
+use crate::core::engine::redis_edit::Shape;
 use crate::core::engine::types::TlsSettings;
 use crate::core::model::driver::ConnectionConfig;
 use crate::core::model::query::{Field, QueryOutput};
@@ -12,6 +13,10 @@ const MAX_SCAN_KEYS: usize = 2000;
 const MAX_DUMP_KEYS: usize = 100_000;
 const SCAN_BATCH: usize = 500;
 const MAX_PREVIEW_ITEMS: i64 = 1000;
+/// Hashes and sets up to this many items are read whole and sorted by name.
+/// A larger one is walked with `HSCAN` or `SSCAN`, which keeps a page from
+/// loading the whole key, in the order the server keeps its items.
+const SMALL_KEY_ITEMS: i64 = 5_000;
 
 fn to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -177,12 +182,23 @@ impl RedisSession {
         Ok(Vec::new())
     }
 
+    /// A key's rows are named by one column, which depends on the key's type.
+    /// A list or a stream has no such column, so its rows are read-only.
     pub async fn primary_keys(
         &self,
-        _schema: &str,
-        _table: &str,
+        schema: &str,
+        table: &str,
     ) -> Result<Vec<Map<String, Value>>, String> {
-        Ok(Vec::new())
+        let db = parse_schema(schema)?;
+        let mut guard = self.conn.lock().await;
+        select_db(&mut guard, db).await?;
+        let key_type = key_type(&mut guard, table).await?;
+        let Some(column) = Shape::of_type(&key_type).and_then(Shape::primary_key) else {
+            return Ok(Vec::new());
+        };
+        let mut row = Map::new();
+        row.insert("column_name".to_string(), Value::String(column.to_string()));
+        Ok(vec![row])
     }
 
     pub async fn count(
@@ -247,14 +263,7 @@ impl RedisSession {
                 rows.push(row);
             }
             "hash" => {
-                let value: RedisValue = cmd("HGETALL")
-                    .arg(table)
-                    .query_async(&mut *guard)
-                    .await
-                    .map_err(driver_error)?;
-                let mut pairs = redis_pairs(&value);
-                pairs.sort_by(|a, b| a.0.cmp(&b.0));
-                for (field, item) in pairs.into_iter().skip(offset as usize).take(limit as usize) {
+                for (field, item) in hash_page(&mut guard, table, offset, limit).await? {
                     let mut row = Map::new();
                     row.insert("key".to_string(), Value::String(table.to_string()));
                     row.insert("field".to_string(), Value::String(field));
@@ -281,13 +290,7 @@ impl RedisSession {
                 }
             }
             "set" => {
-                let mut members = scan_keys(&mut guard, Some(table), MAX_SCAN_KEYS).await?;
-                members.sort();
-                for member in members
-                    .into_iter()
-                    .skip(offset as usize)
-                    .take(limit as usize)
-                {
+                for member in set_page(&mut guard, table, offset, limit).await? {
                     let mut row = Map::new();
                     row.insert("key".to_string(), Value::String(table.to_string()));
                     row.insert("member".to_string(), Value::String(member));
@@ -350,7 +353,24 @@ impl RedisSession {
             }
         }
 
-        Ok(rows_output(rows, key_type.to_ascii_uppercase()))
+        let mut output = rows_output(rows, key_type.to_ascii_uppercase());
+        if output.rows.is_empty() {
+            // A page past the end still names the key's columns, so the grid
+            // keeps its headers and its add-row action.
+            let wanted = |name: &str| {
+                select_fields.is_none_or(|fields| fields.iter().any(|field| field == name))
+            };
+            output.fields = key_columns(&key_type)
+                .iter()
+                .copied()
+                .filter(|name| wanted(name))
+                .map(|name| Field {
+                    name: name.to_string(),
+                    data_type_id: 0,
+                })
+                .collect();
+        }
+        Ok(output)
     }
 
     /// Every key of the database as the server serialises it (`DUMP`), with
@@ -484,9 +504,25 @@ impl RedisSession {
         }
         let mut counts = Vec::with_capacity(commands.len());
         for (tokens, reply) in commands.iter().zip(replies) {
-            counts.push(command_output(&tokens[0], reply).affected);
+            counts.push(changed_rows(&tokens[0], &reply));
         }
         Ok(counts)
+    }
+}
+
+/// The rows one command of a transaction changed. A removal reports how many it
+/// removed; a write stores one item, or none when a condition such as NX refused
+/// it (a nil reply); a read or a SELECT changes nothing.
+fn changed_rows(command: &str, reply: &RedisValue) -> u64 {
+    match command.to_ascii_uppercase().as_str() {
+        "DEL" | "UNLINK" | "HDEL" | "SREM" | "ZREM" => redis_int(reply).unwrap_or(0).max(0) as u64,
+        "APPEND" | "DECR" | "DECRBY" | "EXPIRE" | "GETSET" | "HINCRBY" | "HINCRBYFLOAT"
+        | "HMSET" | "HSET" | "HSETNX" | "INCR" | "INCRBY" | "LPOP" | "LPUSH" | "LSET" | "MSET"
+        | "MSETNX" | "PERSIST" | "PEXPIRE" | "PFADD" | "RPOP" | "RPUSH" | "SADD" | "SET"
+        | "SETBIT" | "SETEX" | "SETNX" | "SETRANGE" | "ZADD" | "ZINCRBY" => {
+            u64::from(!matches!(reply, RedisValue::Nil))
+        }
+        _ => 0,
     }
 }
 
@@ -548,6 +584,127 @@ async fn scan_keys(
         cursor = next;
     }
     Ok(keys)
+}
+
+/// The fields of a hash for one page, each with its value.
+async fn hash_page(
+    conn: &mut ConnectionManager,
+    key: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<(String, RedisValue)>, String> {
+    let size: RedisValue = cmd("HLEN")
+        .arg(key)
+        .query_async(&mut *conn)
+        .await
+        .map_err(driver_error)?;
+    let pairs: Vec<(String, RedisValue)> = if redis_int(&size).unwrap_or(0) <= SMALL_KEY_ITEMS {
+        let value: RedisValue = cmd("HGETALL")
+            .arg(key)
+            .query_async(&mut *conn)
+            .await
+            .map_err(driver_error)?;
+        let mut pairs = redis_pairs(&value);
+        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        pairs
+    } else {
+        scan_entries(conn, "HSCAN", key, 2, window(offset, limit))
+            .await?
+            .into_iter()
+            .map(|entry| (text_of(&entry[0]), entry[1].clone()))
+            .collect()
+    };
+    Ok(pairs
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .collect())
+}
+
+/// The members of a set for one page: sorted when the set is small, otherwise
+/// in `SSCAN` order, read only as far as the page needs.
+async fn set_page(
+    conn: &mut ConnectionManager,
+    key: &str,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<String>, String> {
+    let size: RedisValue = cmd("SCARD")
+        .arg(key)
+        .query_async(&mut *conn)
+        .await
+        .map_err(driver_error)?;
+    let members: Vec<String> = if redis_int(&size).unwrap_or(0) <= SMALL_KEY_ITEMS {
+        let value: RedisValue = cmd("SMEMBERS")
+            .arg(key)
+            .query_async(&mut *conn)
+            .await
+            .map_err(driver_error)?;
+        let mut members: Vec<String> = redis_items(&value).iter().map(text_of).collect();
+        members.sort();
+        members
+    } else {
+        scan_entries(conn, "SSCAN", key, 1, window(offset, limit))
+            .await?
+            .iter()
+            .map(|entry| text_of(&entry[0]))
+            .collect()
+    };
+    Ok(members
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .collect())
+}
+
+/// Walks `SSCAN` or `HSCAN` over `key` until `needed` entries are read or the
+/// walk ends. An entry holds `width` items: a member, or a field and its value.
+/// The server can return an entry more than once, so repeats are skipped.
+async fn scan_entries(
+    conn: &mut ConnectionManager,
+    command: &str,
+    key: &str,
+    width: usize,
+    needed: usize,
+) -> Result<Vec<Vec<RedisValue>>, String> {
+    let mut cursor = "0".to_string();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut entries: Vec<Vec<RedisValue>> = Vec::new();
+    while entries.len() < needed {
+        let value: RedisValue = cmd(command)
+            .arg(key)
+            .arg(&cursor)
+            .arg("COUNT")
+            .arg(SCAN_BATCH)
+            .query_async(&mut *conn)
+            .await
+            .map_err(driver_error)?;
+        let parts = redis_items(&value);
+        let next = parts
+            .first()
+            .map(text_of)
+            .unwrap_or_else(|| "0".to_string());
+        if let Some(batch) = parts.get(1) {
+            for entry in redis_items(batch).chunks(width) {
+                if entry.len() == width && seen.insert(text_of(&entry[0])) {
+                    entries.push(entry.to_vec());
+                    if entries.len() >= needed {
+                        break;
+                    }
+                }
+            }
+        }
+        if next == "0" || next.is_empty() {
+            break;
+        }
+        cursor = next;
+    }
+    Ok(entries)
+}
+
+/// How many entries a page needs: its offset plus its limit.
+fn window(offset: i64, limit: i64) -> usize {
+    offset.saturating_add(limit).max(0) as usize
 }
 
 fn redis_url(config: &ConnectionConfig) -> Result<String, String> {
@@ -620,7 +777,7 @@ fn parse_db(value: &str) -> Option<u32> {
     body.parse::<u32>().ok()
 }
 
-fn parse_schema(schema: &str) -> Result<u32, String> {
+pub(crate) fn parse_schema(schema: &str) -> Result<u32, String> {
     parse_db(schema).ok_or_else(|| format!("Invalid Redis database: {schema}"))
 }
 
@@ -703,7 +860,8 @@ pub(crate) fn prepare_transaction_commands(
                 continue;
             }
             let name = tokens[0].to_ascii_uppercase();
-            if !TRANSACTION_COMMANDS.contains(&name.as_str()) {
+            if !TRANSACTION_COMMANDS.contains(&name.as_str()) && !is_database_select(&name, &tokens)
+            {
                 return Err(format!(
                     "Redis command `{name}` is not allowed in a transaction"
                 ));
@@ -715,6 +873,15 @@ pub(crate) fn prepare_transaction_commands(
         return Err("empty Redis transaction: no valid commands".to_string());
     }
     Ok(commands)
+}
+
+/// `SELECT <index>` is allowed in a batch, so a batch can name the database its
+/// writes go to. Every other form of SELECT is refused.
+fn is_database_select(name: &str, tokens: &[String]) -> bool {
+    name == "SELECT"
+        && tokens.len() == 2
+        && !tokens[1].is_empty()
+        && tokens[1].bytes().all(|byte| byte.is_ascii_digit())
 }
 
 pub fn split_redis_commands(text: &str) -> Vec<String> {
@@ -812,7 +979,13 @@ fn columns_for_type(key_type: &str) -> Vec<Map<String, Value>> {
                 Value::String((*data_type).to_string()),
             );
             row.insert("is_nullable".to_string(), Value::String("YES".to_string()));
-            row.insert("column_default".to_string(), Value::Null);
+            // A list item is always appended, so its index is never typed in.
+            let default = if key_type == "list" && *name == "index" {
+                Value::String("append".to_string())
+            } else {
+                Value::Null
+            };
+            row.insert("column_default".to_string(), default);
             row.insert("character_maximum_length".to_string(), Value::Null);
             row.insert(
                 "ordinal_position".to_string(),
@@ -988,6 +1161,19 @@ fn hex_bytes(bytes: &[u8]) -> String {
         out.push_str(&format!("{byte:02x}"));
     }
     out
+}
+
+/// The columns a key of this type shows, in order.
+fn key_columns(key_type: &str) -> &'static [&'static str] {
+    match key_type {
+        "string" => &["key", "value"],
+        "hash" => &["key", "field", "value"],
+        "list" => &["key", "index", "value"],
+        "set" => &["key", "member"],
+        "zset" => &["key", "member", "score"],
+        "stream" => &["key", "id", "fields"],
+        _ => &[],
+    }
 }
 
 fn rows_output(rows: Vec<Map<String, Value>>, command: String) -> QueryOutput {
@@ -1178,6 +1364,7 @@ fn info_rows(text: String, command: String) -> QueryOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::engine::redis_edit;
 
     #[test]
     fn command_splitting_skips_comments_and_blanks() {
@@ -1361,5 +1548,446 @@ mod tests {
         assert_eq!(out.rows.len(), 2);
         assert_eq!(out.rows[0]["key"], Value::String("user:1".to_string()));
         assert_eq!(out.rows[0]["cursor"], Value::String("17".to_string()));
+    }
+
+    #[test]
+    fn a_batch_may_select_a_database_by_index_only() {
+        assert!(prepare_transaction_commands(&["SELECT 3\nSET a 1".to_string()]).is_ok());
+        for refused in [
+            "SELECT",
+            "SELECT 3 4",
+            "SELECT x",
+            "SELECT -1",
+            "SELECT 3 AS",
+        ] {
+            assert!(
+                prepare_transaction_commands(&[refused.to_string()]).is_err(),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_transaction_counts_the_rows_each_command_changed() {
+        assert_eq!(changed_rows("HSET", &RedisValue::Int(0)), 1);
+        assert_eq!(changed_rows("SET", &RedisValue::Okay), 1);
+        assert_eq!(changed_rows("SET", &RedisValue::Nil), 0);
+        assert_eq!(changed_rows("UNLINK", &RedisValue::Int(1)), 1);
+        assert_eq!(changed_rows("zrem", &RedisValue::Int(0)), 0);
+        assert_eq!(changed_rows("SELECT", &RedisValue::Okay), 0);
+        assert_eq!(changed_rows("GET", &RedisValue::Okay), 0);
+    }
+
+    /// The server named by `FLASHDB_TEST_REDIS` (and `FLASHDB_TEST_REDIS_PORT`,
+    /// when it is not 6379), without a password. The tests write only keys named
+    /// `flashdb:test:*`, in databases 5 and 6, and remove them. The live tests
+    /// share one server and some of its keys, so each holds this lock for its
+    /// whole run and they run one at a time.
+    async fn live_session() -> (RedisSession, tokio::sync::MutexGuard<'static, ()>) {
+        static SERIAL: std::sync::OnceLock<AsyncMutex<()>> = std::sync::OnceLock::new();
+        let serial = SERIAL.get_or_init(|| AsyncMutex::new(())).lock().await;
+        let config = ConnectionConfig {
+            driver: crate::core::model::driver::Driver::Redis,
+            host: std::env::var("FLASHDB_TEST_REDIS").expect("FLASHDB_TEST_REDIS"),
+            port: std::env::var("FLASHDB_TEST_REDIS_PORT")
+                .ok()
+                .and_then(|port| port.parse().ok())
+                .unwrap_or(6379),
+            database: "5".to_string(),
+            ..ConnectionConfig::default()
+        };
+        (RedisSession::open(&config).await.expect("connects"), serial)
+    }
+
+    /// Pages through `key` 1000 at a time and returns the column values read,
+    /// failing if a page repeats one.
+    async fn every_page(session: &RedisSession, key: &str, column: &str) -> Vec<String> {
+        let mut seen = BTreeSet::new();
+        let mut offset = 0;
+        loop {
+            let page = session
+                .preview("db5", key, 1000, offset, None, "asc", None, None, None)
+                .await
+                .expect("preview");
+            if page.rows.is_empty() {
+                break;
+            }
+            for row in &page.rows {
+                let text = row[column].as_str().expect("text").to_string();
+                assert!(seen.insert(text.clone()), "{text} came back twice");
+            }
+            offset += 1000;
+        }
+        seen.into_iter().collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn a_big_set_and_hash_page_through_every_entry_once() {
+        let (session, _serial) = live_session().await;
+        let members: Vec<String> = (0..6000).map(|n| format!("m{n:05}")).collect();
+        let pairs: Vec<String> = (0..6000).map(|n| format!("f{n:05} v{n:05}")).collect();
+        session
+            .run_query(&format!(
+                "DEL flashdb:test:set flashdb:test:hash\nSADD flashdb:test:set {}\nHSET flashdb:test:hash {}",
+                members.join(" "),
+                pairs.join(" ")
+            ))
+            .await
+            .expect("seeded");
+
+        let set = every_page(&session, "flashdb:test:set", "member").await;
+        assert_eq!(set.len(), 6000);
+        let fields = every_page(&session, "flashdb:test:hash", "field").await;
+        assert_eq!(fields.len(), 6000);
+
+        let page = session
+            .preview(
+                "db5",
+                "flashdb:test:hash",
+                3,
+                5998,
+                None,
+                "asc",
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("preview");
+        for row in &page.rows {
+            let field = row["field"].as_str().expect("field");
+            assert_eq!(
+                row["value"].as_str(),
+                Some(format!("v{}", &field[1..]).as_str())
+            );
+        }
+        session
+            .run_query("DEL flashdb:test:set flashdb:test:hash")
+            .await
+            .expect("cleaned");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn a_small_set_is_listed_in_name_order() {
+        let (session, _serial) = live_session().await;
+        session
+            .run_query("DEL flashdb:test:small\nSADD flashdb:test:small c a b")
+            .await
+            .expect("seeded");
+        let members = every_page(&session, "flashdb:test:small", "member").await;
+        assert_eq!(members, ["a", "b", "c"]);
+        session
+            .run_query("DEL flashdb:test:small")
+            .await
+            .expect("cleaned");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn a_grid_write_lands_in_the_database_its_table_names() {
+        let (session, _serial) = live_session().await;
+        session
+            .run_query("SELECT 6\nDEL flashdb:test:edit\nHSET flashdb:test:edit field old")
+            .await
+            .expect("seeded in database 6");
+
+        // The session's own database is 5, so the write must select 6 itself.
+        let set = redis_edit::update_command("flashdb:test:edit", "field", "field", "value", "new")
+            .expect("update");
+        let counts = session
+            .transaction(&[redis_edit::statement(6, &[set])])
+            .await
+            .expect("applied");
+        assert_eq!(
+            counts,
+            vec![0, 1],
+            "SELECT changes nothing; the HSET changes one field"
+        );
+        let six = session
+            .preview(
+                "db6",
+                "flashdb:test:edit",
+                10,
+                0,
+                None,
+                "asc",
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("preview");
+        assert_eq!(six.rows[0]["value"], Value::String("new".to_string()));
+        let five = session
+            .preview(
+                "db5",
+                "flashdb:test:edit",
+                10,
+                0,
+                None,
+                "asc",
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("preview");
+        assert!(five.rows.is_empty(), "the write reached database 5");
+
+        let remove = redis_edit::delete_command(
+            "flashdb:test:edit",
+            "field",
+            "field",
+            &["key", "field", "value"],
+        )
+        .expect("delete");
+        let counts = session
+            .transaction(&[redis_edit::statement(6, &[remove])])
+            .await
+            .expect("deleted");
+        assert_eq!(counts, vec![0, 1], "HDEL removes the one field");
+        let gone = session
+            .preview(
+                "db6",
+                "flashdb:test:edit",
+                10,
+                0,
+                None,
+                "asc",
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("preview");
+        assert!(gone.rows.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn each_grid_write_is_accepted_by_the_server() {
+        let (session, _serial) = live_session().await;
+        session
+            .run_query(
+                "DEL flashdb:test:ttl flashdb:test:zset flashdb:test:set flashdb:test:list flashdb:test:hash\n\
+                 SET flashdb:test:ttl old EX 1000\nZADD flashdb:test:zset 1 a\nSADD flashdb:test:set x y",
+            )
+            .await
+            .expect("seeded");
+
+        // A string edit keeps the key's expiry.
+        let edit = redis_edit::update_command(
+            "flashdb:test:ttl",
+            "key",
+            "flashdb:test:ttl",
+            "value",
+            "new",
+        )
+        .expect("string edit");
+        session
+            .transaction(&[redis_edit::statement(5, &[edit])])
+            .await
+            .expect("string edit applied");
+        let ttl = session
+            .run_query("TTL flashdb:test:ttl")
+            .await
+            .expect("ttl");
+        assert!(
+            ttl.rows[0]["result"]
+                .as_i64()
+                .is_some_and(|seconds| seconds > 0),
+            "the edit dropped the expiry"
+        );
+
+        // A score edit moves the member to its new score.
+        let score = redis_edit::update_command("flashdb:test:zset", "member", "a", "score", "2.5")
+            .expect("score edit");
+        session
+            .transaction(&[redis_edit::statement(5, &[score])])
+            .await
+            .expect("score edit applied");
+        let zset = session
+            .preview(
+                "db5",
+                "flashdb:test:zset",
+                10,
+                0,
+                None,
+                "asc",
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("preview");
+        assert_eq!(zset.rows[0]["score"].as_f64(), Some(2.5));
+
+        // Rows added to each kind of key, built the way the add-row form builds them.
+        let columns = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<String>>()
+        };
+        let values = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(name, text)| (name.to_string(), text.to_string()))
+                .collect::<std::collections::HashMap<String, String>>()
+        };
+        let added = [
+            redis_edit::insert_command(
+                "flashdb:test:hash",
+                &columns(&["field", "value"]),
+                &values(&[("field", "f1"), ("value", "v1")]),
+            )
+            .expect("hash row"),
+            redis_edit::insert_command(
+                "flashdb:test:list",
+                &columns(&["index", "value"]),
+                &values(&[("value", "item")]),
+            )
+            .expect("list row"),
+            redis_edit::insert_command(
+                "flashdb:test:set",
+                &columns(&["member"]),
+                &values(&[("member", "z")]),
+            )
+            .expect("set row"),
+            redis_edit::insert_command(
+                "flashdb:test:zset",
+                &columns(&["member", "score"]),
+                &values(&[("member", "b"), ("score", "3")]),
+            )
+            .expect("sorted set row"),
+        ];
+        let counts = session
+            .transaction(&[redis_edit::statement(5, &added)])
+            .await
+            .expect("rows added");
+        assert_eq!(counts, vec![0, 1, 1, 1, 1]);
+
+        // Rows removed from a set and from a sorted set.
+        let removed = [
+            redis_edit::delete_command("flashdb:test:set", "member", "x", &["key", "member"])
+                .expect("set row removed"),
+            redis_edit::delete_command(
+                "flashdb:test:zset",
+                "member",
+                "a",
+                &["key", "member", "score"],
+            )
+            .expect("sorted set row removed"),
+        ];
+        let counts = session
+            .transaction(&[redis_edit::statement(5, &removed)])
+            .await
+            .expect("rows removed");
+        assert_eq!(counts, vec![0, 1, 1]);
+
+        assert_eq!(
+            every_page(&session, "flashdb:test:set", "member").await,
+            ["y", "z"]
+        );
+        assert_eq!(
+            every_page(&session, "flashdb:test:zset", "member").await,
+            ["b"]
+        );
+        let hash = session
+            .preview(
+                "db5",
+                "flashdb:test:hash",
+                10,
+                0,
+                None,
+                "asc",
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("preview");
+        assert_eq!(hash.rows[0]["value"], Value::String("v1".to_string()));
+        let list = session
+            .preview(
+                "db5",
+                "flashdb:test:list",
+                10,
+                0,
+                None,
+                "asc",
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("preview");
+        assert_eq!(list.rows[0]["value"], Value::String("item".to_string()));
+
+        // A page past the end is empty but still names the columns.
+        let past = session
+            .preview(
+                "db5",
+                "flashdb:test:hash",
+                10,
+                50,
+                None,
+                "asc",
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("preview past the end");
+        assert!(past.rows.is_empty());
+        let names: Vec<&str> = past
+            .fields
+            .iter()
+            .map(|field| field.name.as_str())
+            .collect();
+        assert_eq!(names, ["key", "field", "value"]);
+
+        session
+            .run_query("DEL flashdb:test:ttl flashdb:test:zset flashdb:test:set flashdb:test:list flashdb:test:hash")
+            .await
+            .expect("cleaned");
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn each_key_type_names_its_rows_by_one_column() {
+        let (session, _serial) = live_session().await;
+        session
+            .run_query(
+                "DEL flashdb:test:s flashdb:test:h flashdb:test:l flashdb:test:set flashdb:test:z flashdb:test:x\n\
+                 SET flashdb:test:s value\nHSET flashdb:test:h f v\nRPUSH flashdb:test:l item\n\
+                 SADD flashdb:test:set m\nZADD flashdb:test:z 1 m\nXADD flashdb:test:x * a 1",
+            )
+            .await
+            .expect("seeded");
+        let names = |key: &str| {
+            let key = key.to_string();
+            let session = &session;
+            async move {
+                session
+                    .primary_keys("db5", &key)
+                    .await
+                    .expect("primary keys")
+                    .first()
+                    .map(|row| row["column_name"].as_str().unwrap_or_default().to_string())
+            }
+        };
+        assert_eq!(names("flashdb:test:s").await.as_deref(), Some("key"));
+        assert_eq!(names("flashdb:test:h").await.as_deref(), Some("field"));
+        assert_eq!(names("flashdb:test:l").await, None);
+        assert_eq!(names("flashdb:test:set").await.as_deref(), Some("member"));
+        assert_eq!(names("flashdb:test:z").await.as_deref(), Some("member"));
+        assert_eq!(names("flashdb:test:x").await, None);
+        session
+            .run_query("DEL flashdb:test:s flashdb:test:h flashdb:test:l flashdb:test:set flashdb:test:z flashdb:test:x")
+            .await
+            .expect("cleaned");
     }
 }

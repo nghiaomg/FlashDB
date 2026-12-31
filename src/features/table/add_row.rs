@@ -2,6 +2,7 @@
 //! runs it and reloads the table. Port of `AddRowDialog.svelte`.
 
 use crate::app::{AppView, run_backend};
+use crate::core::engine::{redis_driver, redis_edit};
 use crate::core::model::driver::Driver;
 use crate::core::service::{self, Backend};
 use crate::core::sql::sql_builders::{ColumnInfo, build_insert_sql, is_bool_type, is_number_type};
@@ -276,27 +277,13 @@ impl AddRowForm {
                     data.insert(name.clone(), value);
                     enabled.insert(name, self.enabled[ix]);
                 }
-                build_insert_sql(
-                    self.driver,
-                    &self.schema,
-                    &self.table,
-                    &self.columns,
-                    &data,
-                    &enabled,
-                )
+                self.insert_statement(&data, &enabled)?
             }
             Mode::Json => {
                 let text = self.json.read(cx).value().to_string();
                 let (data, enabled) = json_values(&text, &self.columns)
                     .map_err(|_| i18n::t("addRow.cannotInsertInvalidJson"))?;
-                build_insert_sql(
-                    self.driver,
-                    &self.schema,
-                    &self.table,
-                    &self.columns,
-                    &data,
-                    &enabled,
-                )
+                self.insert_statement(&data, &enabled)?
             }
             Mode::Sql => self.sql.read(cx).value().to_string(),
         };
@@ -305,6 +292,38 @@ impl AddRowForm {
             return Err(i18n::t("addRow.cannotInsertEmpty"));
         }
         Ok(sql)
+    }
+
+    /// The INSERT for the form's values. For Redis it is the commands that add
+    /// the row, and only the enabled columns take part.
+    fn insert_statement(
+        &self,
+        data: &HashMap<String, String>,
+        enabled: &HashMap<String, bool>,
+    ) -> Result<String, String> {
+        if self.driver != Driver::Redis {
+            return Ok(build_insert_sql(
+                self.driver,
+                &self.schema,
+                &self.table,
+                &self.columns,
+                data,
+                enabled,
+            ));
+        }
+        let values: HashMap<String, String> = data
+            .iter()
+            .filter(|(name, _)| enabled.get(*name).copied().unwrap_or(true))
+            .map(|(name, text)| (name.clone(), text.clone()))
+            .collect();
+        let names: Vec<String> = self
+            .columns
+            .iter()
+            .map(|column| column.column_name.clone())
+            .collect();
+        let db = redis_driver::parse_schema(&self.schema)?;
+        let command = redis_edit::insert_command(&self.table, &names, &values)?;
+        Ok(redis_edit::statement(db, &[command]))
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {

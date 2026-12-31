@@ -1,0 +1,497 @@
+//! Redis writes made from the grid. Each edit, deleted row and added row
+//! becomes Redis commands, quoted so that `redis_driver::tokenize` reads back
+//! exactly the text the grid shows. Redis has no NULL and no table of its own:
+//! the key a table shows is the key itself, and its rows are named by the key's
+//! primary-key column.
+
+use serde_json::Value;
+use std::collections::HashMap;
+
+/// The kind of a key, which the grid shows as a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    Text,
+    Hash,
+    List,
+    Set,
+    SortedSet,
+    Stream,
+}
+
+impl Shape {
+    /// The kind of a key of the type `TYPE` reports.
+    pub fn of_type(key_type: &str) -> Option<Shape> {
+        match key_type {
+            "string" => Some(Shape::Text),
+            "hash" => Some(Shape::Hash),
+            "list" => Some(Shape::List),
+            "set" => Some(Shape::Set),
+            "zset" => Some(Shape::SortedSet),
+            "stream" => Some(Shape::Stream),
+            _ => None,
+        }
+    }
+
+    /// The column that names a row, when rows can be changed or deleted by it.
+    /// A list item has no name: its index moves when another client pushes or
+    /// pops, so a write by index could reach a different item. Stream entries
+    /// are read-only in the grid.
+    pub fn primary_key(self) -> Option<&'static str> {
+        match self {
+            Shape::Text => Some("key"),
+            Shape::Hash => Some("field"),
+            Shape::Set | Shape::SortedSet => Some("member"),
+            Shape::List | Shape::Stream => None,
+        }
+    }
+
+    /// Whether the grid can add a row to a key of this kind.
+    pub fn takes_rows(self) -> bool {
+        matches!(
+            self,
+            Shape::Hash | Shape::List | Shape::Set | Shape::SortedSet
+        )
+    }
+}
+
+/// The kind of a key from the column names the grid shows.
+pub fn shape_of_columns<S: AsRef<str>>(columns: &[S]) -> Option<Shape> {
+    let has = |name: &str| columns.iter().any(|column| column.as_ref() == name);
+    if has("field") {
+        Some(Shape::Hash)
+    } else if has("index") {
+        Some(Shape::List)
+    } else if has("member") && has("score") {
+        Some(Shape::SortedSet)
+    } else if has("member") {
+        Some(Shape::Set)
+    } else if has("id") {
+        Some(Shape::Stream)
+    } else if has("value") {
+        Some(Shape::Text)
+    } else {
+        None
+    }
+}
+
+/// The kind of a row's key from its primary-key column and the grid's columns.
+/// A set and a sorted set both name their rows by member; the score column
+/// tells them apart.
+fn shape_of_row(primary_key: &str, columns: &[&str]) -> Option<Shape> {
+    match primary_key {
+        "key" => Some(Shape::Text),
+        "field" => Some(Shape::Hash),
+        "member" if columns.contains(&"score") => Some(Shape::SortedSet),
+        "member" => Some(Shape::Set),
+        _ => None,
+    }
+}
+
+/// The text the grid shows for a value. Redis has no NULL, so NULL is empty.
+pub fn value_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Whether text is the `\x` hex form the grid shows for binary data.
+pub fn is_hex_form(text: &str) -> bool {
+    text.strip_prefix("\\x").is_some_and(|hex| {
+        !hex.is_empty()
+            && hex.len().is_multiple_of(2)
+            && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+/// A key or row name. Names are read as text, so a name that is not valid
+/// UTF-8 shows replacement characters, and the grid cannot address it.
+fn identity<'a>(text: &'a str, what: &str) -> Result<&'a str, String> {
+    if text.contains('\u{FFFD}') {
+        return Err(format!(
+            "{what} is not valid text, so the grid cannot address it"
+        ));
+    }
+    Ok(text)
+}
+
+/// A value to write. The grid shows binary data as `\x` hex, and writing that
+/// text back would store the hex characters in place of the bytes.
+fn writable(text: &str) -> Result<&str, String> {
+    if is_hex_form(text) {
+        return Err(
+            "this value is binary data, which the grid cannot write back; change it in the console"
+                .to_string(),
+        );
+    }
+    Ok(text)
+}
+
+/// The text typed into a form column, or empty when there is none.
+fn typed<'a>(values: &'a HashMap<String, String>, column: &str) -> &'a str {
+    values.get(column).map(String::as_str).unwrap_or_default()
+}
+
+/// The text typed into a form column that must name the row.
+fn required<'a>(values: &'a HashMap<String, String>, column: &str) -> Result<&'a str, String> {
+    let text = typed(values, column);
+    if text.is_empty() {
+        return Err(format!("`{column}` is required"));
+    }
+    identity(text, "This name")
+}
+
+/// Wraps `text` in double quotes, escaping what `tokenize` reads as escapes, so
+/// that the value reads back unchanged and never ends a command line early.
+pub fn quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A score as `ZADD` takes it: a number, `inf` or `-inf`.
+pub fn score_text(text: &str) -> Result<String, String> {
+    let trimmed = writable(text.trim())?;
+    match trimmed.parse::<f64>() {
+        Ok(number) if !number.is_nan() => Ok(trimmed.to_string()),
+        _ => Err(format!("`{text}` is not a score")),
+    }
+}
+
+/// The command that writes one cell of a row. `key` is the table's key,
+/// `primary_key` and `pk_value` name the row, and `column` is the edited column.
+pub fn update_command(
+    key: &str,
+    primary_key: &str,
+    pk_value: &str,
+    column: &str,
+    new_value: &str,
+) -> Result<String, String> {
+    let key = identity(key, "This key")?;
+    let row = identity(pk_value, "This row")?;
+    match (primary_key, column) {
+        ("key", "value") if row != key => Err("this row does not belong to the key".to_string()),
+        // KEEPTTL keeps the expiry the key already has.
+        ("key", "value") => Ok(format!(
+            "SET {} {} KEEPTTL",
+            quote(key),
+            quote(writable(new_value)?)
+        )),
+        ("field", "value") => Ok(format!(
+            "HSET {} {} {}",
+            quote(key),
+            quote(row),
+            quote(writable(new_value)?)
+        )),
+        ("member", "score") => Ok(format!(
+            "ZADD {} {} {}",
+            quote(key),
+            quote(&score_text(new_value)?),
+            quote(row)
+        )),
+        _ => Err(format!("column `{column}` cannot be edited in place")),
+    }
+}
+
+/// The command that deletes the row named `pk_value` from the key `key`.
+/// `columns` are the grid's columns, which tell a sorted set from a set.
+pub fn delete_command(
+    key: &str,
+    primary_key: &str,
+    pk_value: &str,
+    columns: &[&str],
+) -> Result<String, String> {
+    let key = identity(key, "This key")?;
+    let row = identity(pk_value, "This row")?;
+    let shape = shape_of_row(primary_key, columns)
+        .ok_or_else(|| "rows of this key cannot be deleted from the grid".to_string())?;
+    match shape {
+        Shape::Text if row == key => Ok(format!("UNLINK {}", quote(key))),
+        Shape::Text => Err("this row does not belong to the key".to_string()),
+        Shape::Hash => Ok(format!("HDEL {} {}", quote(key), quote(row))),
+        Shape::Set => Ok(format!("SREM {} {}", quote(key), quote(row))),
+        Shape::SortedSet => Ok(format!("ZREM {} {}", quote(key), quote(row))),
+        Shape::List | Shape::Stream => {
+            Err("list items and stream entries cannot be deleted from the grid".to_string())
+        }
+    }
+}
+
+/// The command that adds one row to the key `key`. `columns` are the form's
+/// columns and `values` the text typed into each, by name. A hash field that
+/// already exists is overwritten, and a list item is appended to the end.
+pub fn insert_command(
+    key: &str,
+    columns: &[String],
+    values: &HashMap<String, String>,
+) -> Result<String, String> {
+    let key = identity(key, "This key")?;
+    let shape = shape_of_columns(columns)
+        .filter(|shape| shape.takes_rows())
+        .ok_or_else(|| {
+            "rows can be added to hashes, lists, sets and sorted sets only".to_string()
+        })?;
+    Ok(match shape {
+        Shape::Hash => format!(
+            "HSET {} {} {}",
+            quote(key),
+            quote(required(values, "field")?),
+            quote(writable(typed(values, "value"))?)
+        ),
+        Shape::Set => format!("SADD {} {}", quote(key), quote(required(values, "member")?)),
+        Shape::SortedSet => format!(
+            "ZADD {} {} {}",
+            quote(key),
+            quote(&score_text(required(values, "score")?)?),
+            quote(required(values, "member")?)
+        ),
+        Shape::List => format!(
+            "RPUSH {} {}",
+            quote(key),
+            quote(writable(typed(values, "value"))?)
+        ),
+        Shape::Text | Shape::Stream => {
+            return Err(
+                "rows can be added to hashes, lists, sets and sorted sets only".to_string(),
+            );
+        }
+    })
+}
+
+/// The text the grid runs for `commands`, one per line, against database `db`.
+/// The first line selects the database, so the commands never run in whichever
+/// database the connection happened to use last.
+pub fn statement(db: u32, commands: &[String]) -> String {
+    let mut text = format!("SELECT {db}");
+    for command in commands {
+        text.push('\n');
+        text.push_str(command);
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::engine::redis_driver::{
+        prepare_transaction_commands, split_redis_commands, tokenize,
+    };
+
+    fn args(command: &str) -> Vec<String> {
+        tokenize(command)
+    }
+
+    fn form(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.to_string()))
+            .collect()
+    }
+
+    fn names(columns: &[&str]) -> Vec<String> {
+        columns.iter().map(|column| column.to_string()).collect()
+    }
+
+    #[test]
+    fn quoting_reads_back_the_same_text() {
+        for text in [
+            "plain",
+            "with spaces",
+            "quote \" and 'single'",
+            "back\\slash",
+            "line\nbreak\r\nand\ttab",
+            "ends with backslash\\",
+            "# not a comment",
+            "semi; colon;",
+            "unicode: đà nẵng 🙂",
+            "",
+        ] {
+            assert_eq!(args(&format!("SET k {}", quote(text)))[2], text, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_quoted_value_never_splits_a_command_line() {
+        let command = format!("SET k {}", quote("one\ntwo"));
+        assert_eq!(split_redis_commands(&command).len(), 1);
+    }
+
+    #[test]
+    fn string_values_are_set_and_keep_their_ttl() {
+        let command = update_command("user:1", "key", "user:1", "value", "Anna").unwrap();
+        assert_eq!(args(&command), ["SET", "user:1", "Anna", "KEEPTTL"]);
+    }
+
+    #[test]
+    fn hash_and_sorted_set_edits_name_the_row() {
+        let hash = update_command("h", "field", "name", "value", "Bo b").unwrap();
+        assert_eq!(args(&hash), ["HSET", "h", "name", "Bo b"]);
+        let zset = update_command("z", "member", "m", "score", "1.5").unwrap();
+        assert_eq!(args(&zset), ["ZADD", "z", "1.5", "m"]);
+    }
+
+    #[test]
+    fn names_and_set_members_are_never_edited_in_place() {
+        assert!(update_command("h", "field", "f", "key", "x").is_err());
+        assert!(update_command("s", "member", "m", "member", "x").is_err());
+        assert!(update_command("k", "key", "other", "value", "x").is_err());
+    }
+
+    #[test]
+    fn scores_are_checked_before_they_are_sent() {
+        assert!(score_text("inf").is_ok());
+        assert!(score_text("-1e3").is_ok());
+        assert!(score_text("nan").is_err());
+        assert!(score_text("high").is_err());
+    }
+
+    #[test]
+    fn binary_values_and_names_are_refused_rather_than_written_as_text() {
+        assert!(is_hex_form("\\x00ff"));
+        assert!(!is_hex_form("\\x0"));
+        assert!(!is_hex_form("\\xzz"));
+        assert!(!is_hex_form("\\x"));
+        assert!(update_command("k", "key", "k", "value", "\\x00ff").is_err());
+        let hash = names(&["field", "value"]);
+        assert!(
+            insert_command("h", &hash, &form(&[("field", "f"), ("value", "\\x00ff")])).is_err()
+        );
+        assert!(update_command("k", "key", "k\u{FFFD}", "value", "x").is_err());
+        assert!(delete_command("h", "field", "\u{FFFD}", &["key", "field", "value"]).is_err());
+    }
+
+    #[test]
+    fn each_kind_of_row_is_deleted_by_its_own_command() {
+        assert_eq!(
+            args(&delete_command("k", "key", "k", &["key", "value"]).unwrap()),
+            ["UNLINK", "k"]
+        );
+        assert_eq!(
+            args(&delete_command("h", "field", "f", &["key", "field", "value"]).unwrap()),
+            ["HDEL", "h", "f"]
+        );
+        assert_eq!(
+            args(&delete_command("s", "member", "m", &["key", "member"]).unwrap()),
+            ["SREM", "s", "m"]
+        );
+        assert_eq!(
+            args(&delete_command("z", "member", "m", &["key", "member", "score"]).unwrap()),
+            ["ZREM", "z", "m"]
+        );
+    }
+
+    #[test]
+    fn list_items_and_stream_entries_are_not_deleted_by_position() {
+        assert!(delete_command("l", "index", "3", &["key", "index", "value"]).is_err());
+        assert!(delete_command("x", "id", "1-0", &["key", "id", "fields"]).is_err());
+    }
+
+    #[test]
+    fn added_rows_match_their_kind() {
+        assert_eq!(
+            args(
+                &insert_command(
+                    "h",
+                    &names(&["field", "value"]),
+                    &form(&[("field", "a"), ("value", "1")])
+                )
+                .unwrap()
+            ),
+            ["HSET", "h", "a", "1"]
+        );
+        assert_eq!(
+            args(
+                &insert_command(
+                    "z",
+                    &names(&["member", "score"]),
+                    &form(&[("member", "m"), ("score", "2")])
+                )
+                .unwrap()
+            ),
+            ["ZADD", "z", "2", "m"]
+        );
+        assert_eq!(
+            args(&insert_command("s", &names(&["member"]), &form(&[("member", "m")])).unwrap()),
+            ["SADD", "s", "m"]
+        );
+        assert_eq!(
+            args(
+                &insert_command("l", &names(&["index", "value"]), &form(&[("value", "x")]))
+                    .unwrap()
+            ),
+            ["RPUSH", "l", "x"]
+        );
+    }
+
+    #[test]
+    fn added_rows_need_their_name_and_a_kind_that_takes_rows() {
+        let hash = names(&["field", "value"]);
+        assert!(insert_command("h", &hash, &HashMap::new()).is_err());
+        assert!(insert_command("k", &names(&["value"]), &HashMap::new()).is_err());
+        assert!(insert_command("x", &names(&["id", "fields"]), &HashMap::new()).is_err());
+        let zset = names(&["member", "score"]);
+        assert!(insert_command("z", &zset, &form(&[("member", "m"), ("score", "x")])).is_err());
+    }
+
+    #[test]
+    fn a_kind_follows_its_columns() {
+        assert_eq!(shape_of_columns(&["key", "value"]), Some(Shape::Text));
+        assert_eq!(
+            shape_of_columns(&["key", "field", "value"]),
+            Some(Shape::Hash)
+        );
+        assert_eq!(
+            shape_of_columns(&["key", "index", "value"]),
+            Some(Shape::List)
+        );
+        assert_eq!(shape_of_columns(&["key", "member"]), Some(Shape::Set));
+        assert_eq!(
+            shape_of_columns(&["key", "member", "score"]),
+            Some(Shape::SortedSet)
+        );
+        assert_eq!(
+            shape_of_columns(&["key", "id", "fields"]),
+            Some(Shape::Stream)
+        );
+        assert_eq!(Shape::of_type("zset"), Some(Shape::SortedSet));
+        assert_eq!(Shape::of_type("none"), None);
+        assert_eq!(Shape::List.primary_key(), None);
+        assert_eq!(Shape::Set.primary_key(), Some("member"));
+    }
+
+    #[test]
+    fn a_statement_selects_its_database_before_the_commands() {
+        let text = statement(3, &["HSET h a 1".to_string(), "HDEL h b".to_string()]);
+        assert_eq!(text, "SELECT 3\nHSET h a 1\nHDEL h b");
+    }
+
+    #[test]
+    fn generated_statements_pass_the_transaction_check() {
+        let commands = [
+            update_command("h", "field", "a", "value", "x y").unwrap(),
+            delete_command("s", "member", "m", &["key", "member"]).unwrap(),
+            insert_command(
+                "l",
+                &names(&["index", "value"]),
+                &form(&[("value", "tail")]),
+            )
+            .unwrap(),
+        ];
+        let batch = prepare_transaction_commands(&[statement(2, &commands)]).unwrap();
+        assert_eq!(batch.len(), 4);
+        assert_eq!(batch[0], ["SELECT", "2"]);
+        assert_eq!(batch[1], ["HSET", "h", "a", "x y"]);
+    }
+}

@@ -593,7 +593,7 @@ mod tests {
 
         // With no primary key, every column has to match, and only the one row.
         for (ix, row) in before.rows.iter().enumerate() {
-            let sql = build_delete_sql(Driver::DuckDb, "main", "t", row, &[], &fields);
+            let sql = build_delete_sql(Driver::DuckDb, "main", "t", row, &[], &fields).unwrap();
             let done = conn.run_query(&sql).await.expect(&sql);
             assert_eq!(done.affected, 1, "{sql}");
             let left = conn.run_query(read).await.unwrap();
@@ -615,7 +615,9 @@ mod tests {
                     data_type_id: 0,
                 })
                 .collect();
-            for sql in build_row_updates(Driver::DuckDb, "main", "t", &edits, &["n".to_string()]) {
+            for sql in
+                build_row_updates(Driver::DuckDb, "main", "t", &edits, &["n".to_string()]).unwrap()
+            {
                 conn.run_query(&sql).await.expect(&sql);
             }
         }

@@ -5,6 +5,7 @@
 //! change. Staged changes are written only when the user applies them.
 
 use crate::core::copy::{self, Format};
+use crate::core::engine::redis_edit;
 use crate::core::format::display_text;
 use crate::core::grid_filter::{ColumnFilter, GridView};
 use crate::core::model::driver::Driver;
@@ -109,6 +110,10 @@ pub struct RowsDelegate {
     pub rows: Vec<Map<String, Value>>,
     /// Primary-key columns. Inline editing is enabled only when this is non-empty.
     pub primary_keys: Vec<String>,
+    /// Set for a Redis key. Its values are text: nothing is read as a number or
+    /// as NULL. The `key` column is read-only, and a binary value shown as `\x`
+    /// hex is locked, since writing that text back would change the bytes.
+    pub redis: bool,
     /// Staged cell changes, at most one per cell.
     pub edits: Vec<PendingCellEdit>,
     /// Each change to a staged cell, with the change the cell had before it,
@@ -363,6 +368,21 @@ impl RowsDelegate {
             .is_some_and(|field| self.primary_keys.contains(&field.name))
     }
 
+    /// Whether a cell cannot take an edit: a primary-key column, and for a Redis
+    /// key also its `key` column and any binary value.
+    pub fn cell_locked(&self, row: usize, col: usize) -> bool {
+        if self.is_primary_key(col) {
+            return true;
+        }
+        if !self.redis {
+            return false;
+        }
+        let Some(field) = self.fields.get(col) else {
+            return true;
+        };
+        field.name == "key" || redis_edit::is_hex_form(&edit_text(&self.current_value(row, col)))
+    }
+
     /// Whether any column is one that masking would hide.
     pub fn has_sensitive(&self) -> bool {
         self.fields
@@ -489,13 +509,22 @@ impl RowsDelegate {
         else {
             return;
         };
+        // A pasted value reaches here without passing through `begin_edit`, so
+        // the Redis locks are checked again.
+        if self.redis && self.cell_locked(row, col) {
+            return;
+        }
         let stored = self.stored_value(row, col);
         // Compare on the displayed text: a stored number or object is shown,
         // and typed back, in its display form.
         let change = (text != edit_text(&stored)).then(|| PendingCellEdit {
             pk_values: pk_values.clone(),
             column: field.name.clone(),
-            new_value: parse_edit_value(text, field.oid),
+            new_value: if self.redis {
+                Value::String(text.to_string())
+            } else {
+                parse_edit_value(text, field.oid)
+            },
             data_type_id: field.oid as i32,
         });
         self.replace_edit(&field.name, &pk_values, change);
@@ -631,7 +660,7 @@ fn begin_edit(
     cx: &mut Context<TableState<RowsDelegate>>,
 ) {
     let delegate = table.delegate();
-    if !delegate.editable() || delegate.is_primary_key(col) || delegate.rows.get(row).is_none() {
+    if !delegate.editable() || delegate.rows.get(row).is_none() || delegate.cell_locked(row, col) {
         return;
     }
     let initial = edit_text(&table.delegate().current_value(row, col));

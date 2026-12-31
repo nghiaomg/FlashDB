@@ -4,6 +4,7 @@
 
 use crate::app::explorer::SourceRequest;
 use crate::app::{AppView, TabBody, run_backend};
+use crate::core::engine::{redis_driver, redis_edit};
 use crate::core::export::{FileFormat, rows_to_csv, rows_to_json, rows_to_xlsx};
 use crate::core::format::display_text;
 use crate::core::grid_filter::shown_only;
@@ -164,12 +165,19 @@ impl TableTab {
             None => String::new(),
         };
 
-        let (pending, editable, has_fields) = {
+        let (pending, editable, has_fields, redis_addable) = {
             let delegate = self.grid.read(cx).delegate();
+            let names: Vec<&str> = delegate
+                .fields
+                .iter()
+                .map(|field| field.name.as_str())
+                .collect();
             (
                 delegate.edits.len(),
                 delegate.editable(),
                 !delegate.fields.is_empty(),
+                self.driver == Driver::Redis
+                    && redis_edit::shape_of_columns(&names).is_some_and(|shape| shape.takes_rows()),
             )
         };
         let picked_rows = {
@@ -184,7 +192,7 @@ impl TableTab {
                 })
                 .unwrap_or(0)
         };
-        let can_add_row = self.driver.is_sql() && has_fields;
+        let can_add_row = (self.driver.is_sql() && has_fields) || redis_addable;
         let active_rules: usize = self
             .filter_groups
             .iter()
@@ -826,6 +834,7 @@ impl AppView {
         };
         let driver = self.table_driver(&connection_id);
         let is_sql = driver.is_sql();
+        let is_redis = driver == Driver::Redis;
         let joins: Vec<JoinConfig> = joins
             .into_iter()
             .filter(|join| !join.table.is_empty() && !join.target_column.is_empty())
@@ -840,13 +849,15 @@ impl AppView {
             cx,
             self.backend.clone(),
             move |backend| async move {
-                let (keys, main_columns) = if is_sql {
-                    (
-                        service::schema_primary_keys(&backend, &target, &schema, &table).await,
-                        service::schema_columns(&backend, &target, &schema, &table).await,
-                    )
+                let keys = if is_sql || is_redis {
+                    service::schema_primary_keys(&backend, &target, &schema, &table).await
                 } else {
-                    (Value::Null, Value::Null)
+                    Value::Null
+                };
+                let main_columns = if is_sql {
+                    service::schema_columns(&backend, &target, &schema, &table).await
+                } else {
+                    Value::Null
                 };
                 let main_info = columns_from_reply(&main_columns);
                 let mut joined: Vec<(String, Vec<ColumnInfo>)> = Vec::new();
@@ -1015,6 +1026,7 @@ impl AppView {
                                 .into_iter()
                                 .map(|key| (key.column.clone(), key))
                                 .collect();
+                            delegate.redis = is_redis;
                             delegate.primary_keys = if joins_active {
                                 Vec::new()
                             } else {
@@ -1361,20 +1373,39 @@ impl AppView {
                 data_type_id: field.oid as i32,
             })
             .collect();
-        let deletes: String = rows
+        let commands = rows
             .iter()
-            .map(|row| {
-                format!(
-                    "{};\n",
-                    build_delete_sql(driver, &schema, &table, row, &primary_keys, &field_refs)
-                )
-            })
-            .collect();
-        let comment = i18n::tv(
-            "sqlComments.deleteRow",
-            &[("table", format!("{schema}.{table}"))],
-        );
-        let sql = format!("-- {comment}\nBEGIN;\n{deletes}COMMIT;");
+            .map(|row| build_delete_sql(driver, &schema, &table, row, &primary_keys, &field_refs))
+            .collect::<Result<Vec<String>, String>>();
+        let commands = match commands {
+            Ok(commands) => commands,
+            Err(error) => {
+                self.set_status(error);
+                cx.notify();
+                return;
+            }
+        };
+        let sql = if driver == Driver::Redis {
+            // The console runs these commands; the first line selects the key's database.
+            match redis_driver::parse_schema(&schema) {
+                Ok(db) => redis_edit::statement(db, &commands),
+                Err(error) => {
+                    self.set_status(error);
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            let deletes: String = commands
+                .iter()
+                .map(|command| format!("{command};\n"))
+                .collect();
+            let comment = i18n::tv(
+                "sqlComments.deleteRow",
+                &[("table", format!("{schema}.{table}"))],
+            );
+            format!("-- {comment}\nBEGIN;\n{deletes}COMMIT;")
+        };
 
         let deleted_at = now_millis();
         let entries: Vec<DeleteHistoryEntry> = rows
@@ -1398,8 +1429,11 @@ impl AppView {
                 sql_used: sql.clone(),
             })
             .collect();
-        for entry in entries {
-            prefs::push_delete_history(&self.backend.store, entry);
+        // A Redis delete is not recorded: its rollback would be SQL, which Redis does not run.
+        if driver != Driver::Redis {
+            for entry in entries {
+                prefs::push_delete_history(&self.backend.store, entry);
+            }
         }
         self.new_query_tab_on(connection_id, Some(sql), window, cx);
     }
@@ -1519,7 +1553,15 @@ impl AppView {
                     &delegate.primary_keys,
                 )
             }
-            _ => Vec::new(),
+            _ => Ok(Vec::new()),
+        };
+        let statements = match statements {
+            Ok(statements) => statements,
+            Err(error) => {
+                self.set_status(error);
+                cx.notify();
+                return;
+            }
         };
         if statements.is_empty() {
             self.set_status(i18n::t("data.editDisabled"));
