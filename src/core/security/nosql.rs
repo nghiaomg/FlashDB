@@ -117,9 +117,13 @@ const REDIS_WRITES: [&str; 57] = [
 ];
 
 pub fn private_database(name: &str) -> bool {
-    PRIVATE_DATABASES
-        .iter()
-        .any(|private| name.eq_ignore_ascii_case(private))
+    // A blank or padded name is refused too: the server may read it as admin.
+    let name = name.trim();
+    name.is_empty()
+        || name.contains(['\0', '$', '/', '\\', '.', ' '])
+        || PRIVATE_DATABASES
+            .iter()
+            .any(|private| name.eq_ignore_ascii_case(private))
 }
 
 /// Whether a collection name is one an application made.
@@ -320,5 +324,18 @@ mod tests {
                 "{command}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod private_database_tests {
+    use super::*;
+
+    #[test]
+    fn blank_and_padded_names_count_as_private() {
+        for name in ["", "  ", " admin", "Admin ", "adm\0in", "a.b", "a$b"] {
+            assert!(private_database(name), "{name:?}");
+        }
+        assert!(!private_database("shop"));
     }
 }
