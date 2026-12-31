@@ -6,7 +6,7 @@
 use crate::app::{AppView, TabBody, run_backend};
 use crate::core::backup;
 use crate::core::engine::{redis_driver, redis_edit};
-use crate::core::format::format_relative_time;
+use crate::core::format::{format_relative_time, size_text};
 use crate::core::model::driver::Driver;
 use crate::core::model::workspace::{
     DeleteHistoryEntry, QueryHistoryEntry, RenameHistoryEntry, RenameKind,
@@ -481,18 +481,6 @@ fn query_row(id: u64, entry: &QueryHistoryEntry, asking: bool, cx: &mut Context<
 
 /// One deleted row: shows its key, and offers a rollback INSERT and delete.
 /// The size of a backup in the units people read.
-fn size_text(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    let size = bytes as f64;
-    if size < KIB {
-        format!("{bytes} B")
-    } else if size < KIB * KIB {
-        format!("{:.1} KB", size / KIB)
-    } else {
-        format!("{:.1} MB", size / (KIB * KIB))
-    }
-}
-
 /// The day a backup was taken, in this computer's time zone.
 fn day_of(ms: i64) -> Option<chrono::NaiveDate> {
     use chrono::TimeZone as _;

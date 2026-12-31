@@ -5,6 +5,7 @@ pub mod duckdb;
 pub mod mongo;
 pub mod redis_driver;
 pub mod redis_edit;
+pub mod redis_server;
 pub mod sample;
 pub mod ssh_config;
 pub mod ssh_tunnel;

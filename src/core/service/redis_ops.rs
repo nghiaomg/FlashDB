@@ -2,6 +2,8 @@
 //! and the key listing. Writes go through `query_transaction`, which records them.
 
 use super::{Backend, active_connection, fail, ok_rows};
+use crate::core::security::secrets::Secrets;
+use crate::core::storage::prefs;
 use serde_json::{Value, json};
 
 /// The type and expiry of one key. `ttlMs` is -1 when the key has no expiry and
@@ -18,6 +20,26 @@ pub async fn redis_key_info(
     };
     match conn.redis_key_info(schema, key).await {
         Ok(info) => json!({ "ok": true, "type": info.key_type, "ttlMs": info.ttl_ms }),
+        Err(error) => fail(error),
+    }
+}
+
+/// The server figures the monitor shows. Passwords the app knows are masked in
+/// the slow log, as they are in the activity log.
+pub async fn redis_overview(backend: &Backend, connection_id: &str) -> Value {
+    let conn = match active_connection(backend, connection_id).await {
+        Ok(conn) => conn,
+        Err(error) => return error,
+    };
+    match conn.redis_server_overview().await {
+        Ok(mut overview) => {
+            let profiles = prefs::connections(&backend.store);
+            let secrets = Secrets::collect(profiles.iter().map(|profile| &profile.config), "");
+            for entry in &mut overview.slowlog {
+                entry.command = secrets.redact(&entry.command);
+            }
+            json!({ "ok": true, "overview": overview })
+        }
         Err(error) => fail(error),
     }
 }

@@ -430,6 +430,15 @@ impl Conn {
         }
     }
 
+    pub async fn redis_server_overview(
+        &self,
+    ) -> Result<crate::core::engine::redis_server::ServerOverview, String> {
+        match &self.inner {
+            ConnKind::Redis(session) => session.server_overview().await,
+            _ => Err("this connection is not a Redis server".to_string()),
+        }
+    }
+
     pub async fn primary_keys(
         &self,
         schema: &str,

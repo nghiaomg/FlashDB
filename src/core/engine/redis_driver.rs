@@ -1,4 +1,5 @@
 use crate::core::engine::redis_edit::{self, Shape};
+use crate::core::engine::redis_server;
 use crate::core::engine::types::TlsSettings;
 use crate::core::model::driver::ConnectionConfig;
 use crate::core::model::query::{Field, QueryOutput};
@@ -212,6 +213,75 @@ impl RedisSession {
             key_type,
             ttl_ms: redis_int(&ttl).unwrap_or(-2),
         })
+    }
+
+    /// The server figures the monitor shows. It reads INFO, SLOWLOG GET and
+    /// PUBSUB, and nothing that changes the server.
+    pub async fn server_overview(&self) -> Result<redis_server::ServerOverview, String> {
+        const SLOWLOG_ROWS: i64 = 20;
+        const CHANNEL_ROWS: usize = 20;
+        let mut conn = self.conn.lock().await;
+        let info: RedisValue = cmd("INFO")
+            .query_async(&mut *conn)
+            .await
+            .map_err(driver_error)?;
+        let slowlog: RedisValue = cmd("SLOWLOG")
+            .arg("GET")
+            .arg(SLOWLOG_ROWS)
+            .query_async(&mut *conn)
+            .await
+            .map_err(driver_error)?;
+        let active: RedisValue = cmd("PUBSUB")
+            .arg("CHANNELS")
+            .query_async(&mut *conn)
+            .await
+            .map_err(driver_error)?;
+        let mut names: Vec<String> = reply_items(&active).iter().map(text_of).collect();
+        names.sort();
+        let channel_total = names.len() as u64;
+        names.truncate(CHANNEL_ROWS);
+        let channels: Vec<redis_server::Channel> = if names.is_empty() {
+            Vec::new()
+        } else {
+            let counts: RedisValue = cmd("PUBSUB")
+                .arg("NUMSUB")
+                .arg(&names)
+                .query_async(&mut *conn)
+                .await
+                .map_err(driver_error)?;
+            // NUMSUB answers each channel's name and its listener count in turn.
+            reply_items(&counts)
+                .chunks(2)
+                .filter_map(|pair| match pair {
+                    [name, listeners] => Some(redis_server::Channel {
+                        name: text_of(name),
+                        subscribers: redis_int(listeners).unwrap_or(0).max(0) as u64,
+                    }),
+                    _ => None,
+                })
+                .collect()
+        };
+        let entries: Vec<redis_server::SlowEntry> = reply_items(&slowlog)
+            .iter()
+            .filter_map(|entry| {
+                let [id, time, duration, args, ..] = reply_items(entry) else {
+                    return None;
+                };
+                let args: Vec<String> = reply_items(args).iter().map(text_of).collect();
+                Some(redis_server::SlowEntry {
+                    id: redis_int(id)?,
+                    time_secs: redis_int(time)?,
+                    duration_us: redis_int(duration)?.max(0) as u64,
+                    command: redis_server::command_text(&args),
+                })
+            })
+            .collect();
+        Ok(redis_server::overview(
+            &redis_server::parse_info(&info_text(&info)),
+            entries,
+            channels,
+            channel_total,
+        ))
     }
 
     pub async fn columns(
@@ -1577,6 +1647,14 @@ fn redis_double(value: &RedisValue) -> f64 {
     }
 }
 
+/// The items of an array reply. Any other reply has none.
+fn reply_items(value: &RedisValue) -> &[RedisValue] {
+    match value {
+        RedisValue::Array(items) => items,
+        _ => &[],
+    }
+}
+
 fn text_of(value: &RedisValue) -> String {
     match value {
         RedisValue::BulkString(bytes) => String::from_utf8_lossy(bytes).to_string(),
@@ -2690,6 +2768,29 @@ mod tests {
         assert_eq!(value, "second");
         let ttl: i64 = cmd("PTTL").arg(key).query_async(&mut *conn).await.unwrap();
         assert_eq!(ttl, -1);
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a Redis server"]
+    async fn the_server_overview_reads_the_server_and_its_databases() {
+        let (session, _serial) = live_session().await;
+        session
+            .run_query("SELECT 5\nSET flashdb:test:overview 1 EX 600")
+            .await
+            .unwrap();
+        let overview = session.server_overview().await.unwrap();
+        assert!(!overview.version.is_empty());
+        assert_eq!(overview.mode, "standalone");
+        assert!(
+            overview
+                .databases
+                .iter()
+                .any(|db| db.name == "db5" && db.keys >= 1 && db.expires >= 1),
+            "db5 shows its key: {:?}",
+            overview.databases
+        );
+        assert!(overview.channels.len() as u64 <= overview.channel_total);
+        assert!(overview.slowlog.len() <= 20);
     }
 
     #[tokio::test]

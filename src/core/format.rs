@@ -212,3 +212,73 @@ pub fn format_date(ts_millis: i64) -> String {
         i18n::Language::English => format!("{}/{}/{}", local.month(), local.day(), local.year()),
     }
 }
+
+/// A byte count in B, KB or MB, as the lists and the monitor show it.
+pub fn size_text(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    let size = bytes as f64;
+    if size < KIB {
+        format!("{bytes} B")
+    } else if size < KIB * KIB {
+        format!("{:.1} KB", size / KIB)
+    } else {
+        format!("{:.1} MB", size / (KIB * KIB))
+    }
+}
+
+/// A span of seconds in its two largest units: `3d 4h`, `2h 5m`, `7m 3s`, `42s`.
+pub fn span_text(seconds: u64) -> String {
+    let (days, hours, minutes, secs) = (
+        seconds / 86_400,
+        seconds / 3_600 % 24,
+        seconds / 60 % 60,
+        seconds % 60,
+    );
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {secs}s")
+    } else {
+        format!("{secs}s")
+    }
+}
+
+/// A duration given in microseconds: `512 µs`, `12.3 ms` or `1.25 s`.
+pub fn duration_text(micros: u64) -> String {
+    if micros < 1_000 {
+        format!("{micros} µs")
+    } else if micros < 1_000_000 {
+        format!("{:.1} ms", micros as f64 / 1_000.0)
+    } else {
+        format!("{:.2} s", micros as f64 / 1_000_000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_read_in_the_largest_unit_that_fits() {
+        assert_eq!(size_text(512), "512 B");
+        assert_eq!(size_text(1536), "1.5 KB");
+        assert_eq!(size_text(3 * 1024 * 1024), "3.0 MB");
+    }
+
+    #[test]
+    fn spans_keep_two_units() {
+        assert_eq!(span_text(42), "42s");
+        assert_eq!(span_text(425), "7m 5s");
+        assert_eq!(span_text(7_500), "2h 5m");
+        assert_eq!(span_text(3 * 86_400 + 4 * 3_600 + 59), "3d 4h");
+    }
+
+    #[test]
+    fn durations_pick_micro_milli_or_seconds() {
+        assert_eq!(duration_text(512), "512 µs");
+        assert_eq!(duration_text(12_345), "12.3 ms");
+        assert_eq!(duration_text(1_250_000), "1.25 s");
+    }
+}
