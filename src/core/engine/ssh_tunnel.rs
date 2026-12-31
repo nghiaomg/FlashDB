@@ -653,7 +653,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_password_is_not_sent_to_a_jump_host() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let dir = std::env::temp_dir().join(format!("flashdb-ssh-jump-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let known = || KnownHosts {

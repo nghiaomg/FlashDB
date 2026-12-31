@@ -158,7 +158,11 @@ fn changes_every_row(words: &[String], verb: &str) -> bool {
             }
             if depth_at[next] == depth && words[next] == "WHERE" {
                 narrowed = !matches!(
-                    words[next + 1..].iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+                    words[next + 1..]
+                        .iter()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .as_slice(),
                     ["1", "=", "1", ..] | ["TRUE", ..]
                 );
                 break;
@@ -247,9 +251,17 @@ mod tests {
         assert!(risky("UPDATE t SET a = 1").contains(&"updateAll"));
         // The outer WHERE does not narrow the inner delete.
         assert!(risky("WITH d AS (DELETE FROM orders) SELECT 1 WHERE true").contains(&"deleteAll"));
-        assert!(risky("WITH a AS (DELETE FROM t WHERE id = 1 RETURNING *) DELETE FROM users").contains(&"deleteAll"));
+        assert!(
+            risky("WITH a AS (DELETE FROM t WHERE id = 1 RETURNING *) DELETE FROM users")
+                .contains(&"deleteAll")
+        );
         assert!(risky("DELETE FROM t WHERE id = 1").is_empty());
-        assert!(risky("WITH a AS (DELETE FROM t WHERE id = 1 RETURNING *) DELETE FROM users WHERE id = 2").is_empty());
+        assert!(
+            risky(
+                "WITH a AS (DELETE FROM t WHERE id = 1 RETURNING *) DELETE FROM users WHERE id = 2"
+            )
+            .is_empty()
+        );
         assert!(risky("SELECT 'DELETE FROM x'; SELECT 1").is_empty());
         assert!(risky("INSERT INTO t SELECT * FROM s ON CONFLICT DO NOTHING").is_empty());
     }
