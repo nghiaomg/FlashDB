@@ -557,7 +557,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "backup.verified",
-        "Checksum khớp: tệp còn nguyên như lúc ghi.",
+        "Kiểm tra toàn vẹn đạt: tệp không bị hỏng. Kiểm tra này không chứng minh rằng không ai đã sửa tệp.",
     ),
     (
         "backup.contents",
@@ -573,7 +573,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
         "Đã ghi {written}; đã có sẵn {skipped}.",
     ),
     ("backup.unreadable", "Đây không phải tệp sao lưu đọc được."),
-    ("backup.badChecksum", "Tệp đã bị sửa hoặc hỏng sau khi ghi."),
+    ("backup.badChecksum", "Tệp bị hỏng hoặc đã được sửa sau khi ghi."),
     (
         "backup.wrongEngine",
         "Bản sao lưu này được tạo từ loại cơ sở dữ liệu khác.",

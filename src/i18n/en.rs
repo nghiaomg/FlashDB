@@ -554,7 +554,7 @@ pub const ENTRIES: &[(&str, &str)] = &[
     ),
     (
         "backup.verified",
-        "Checksum matches: the file is as it was written.",
+        "Integrity check passed: the file is not damaged. This check does not prove that nobody edited it.",
     ),
     (
         "backup.contents",
