@@ -114,7 +114,7 @@ mod create_command_tests {
         assert_eq!(command.get_str("create").unwrap(), "v");
         assert!(command.get("viewOn").is_none());
         assert!(command.get("pipeline").is_none());
-        assert_eq!(command.get_bool("capped").unwrap(), true);
+        assert!(command.get_bool("capped").unwrap());
         assert_eq!(command.get_i32("size").unwrap(), 4096);
     }
 }

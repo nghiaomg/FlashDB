@@ -826,7 +826,8 @@ pub async fn pg_dump(config: &ConnectionConfig, path: &str) -> Result<(), String
     let args = vec!["--format=custom".to_string(), format!("--file={path}")];
     run(cli(config, "pg_dump", args)?).await?;
     // pg_dump creates the file with the usual permissions; a dump holds the data.
-    crate::core::security::files::restrict(std::path::Path::new(path)).map_err(|error| error.to_string())
+    crate::core::security::files::restrict(std::path::Path::new(path))
+        .map_err(|error| error.to_string())
 }
 
 /// Restores a `pg_dump` file in one transaction. `drop_first` removes the
