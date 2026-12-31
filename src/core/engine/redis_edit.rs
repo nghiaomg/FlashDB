@@ -33,15 +33,16 @@ impl Shape {
     }
 
     /// The column that names a row, when rows can be changed or deleted by it.
-    /// A list item has no name: its index moves when another client pushes or
-    /// pops, so a write by index could reach a different item. Stream entries
-    /// are read-only in the grid.
+    /// A list item is named by its index. Each write to it is guarded by the
+    /// value the grid showed, so an item that moved is refused, not overwritten
+    /// (see `list_update_command`). Stream entries are read-only in the grid.
     pub fn primary_key(self) -> Option<&'static str> {
         match self {
             Shape::Text => Some("key"),
             Shape::Hash => Some("field"),
             Shape::Set | Shape::SortedSet => Some("member"),
-            Shape::List | Shape::Stream => None,
+            Shape::List => Some("index"),
+            Shape::Stream => None,
         }
     }
 
@@ -81,6 +82,7 @@ fn shape_of_row(primary_key: &str, columns: &[&str]) -> Option<Shape> {
     match primary_key {
         "key" => Some(Shape::Text),
         "field" => Some(Shape::Hash),
+        "index" => Some(Shape::List),
         "member" if columns.contains(&"score") => Some(Shape::SortedSet),
         "member" => Some(Shape::Set),
         _ => None,
@@ -223,9 +225,11 @@ pub fn delete_command(
         Shape::Hash => Ok(format!("HDEL {} {}", quote(key), quote(row))),
         Shape::Set => Ok(format!("SREM {} {}", quote(key), quote(row))),
         Shape::SortedSet => Ok(format!("ZREM {} {}", quote(key), quote(row))),
-        Shape::List | Shape::Stream => {
-            Err("list items and stream entries cannot be deleted from the grid".to_string())
-        }
+        Shape::List => Err(
+            "a list item is deleted only with the value it holds, see `list_delete_command`"
+                .to_string(),
+        ),
+        Shape::Stream => Err("stream entries cannot be deleted from the grid".to_string()),
     }
 }
 
@@ -270,9 +274,6 @@ pub fn insert_command(
     })
 }
 
-/// The text the grid runs for `commands`, one per line, against database `db`.
-/// The first line selects the database, so the commands never run in whichever
-/// database the connection happened to use last.
 /// Seconds for `EXPIRE`, as typed: a whole number of at least 1. The value is
 /// parsed here, so the command carries an integer and nothing else.
 pub fn parse_seconds(text: &str) -> Result<i64, String> {
@@ -314,6 +315,47 @@ pub fn unlink_command(key: &str) -> Result<String, String> {
     Ok(format!("UNLINK {}", quote(identity(key, "key")?)))
 }
 
+/// The position of a list item, as the grid numbers it.
+fn list_index(text: &str) -> Result<String, String> {
+    text.parse::<u64>()
+        .map(|index| index.to_string())
+        .map_err(|_| "this item has no position in the list".to_string())
+}
+
+/// `LSETIF` sets the item at `index` to `new_value`, but only while the item still
+/// holds `expected`, the value the grid showed. The driver checks that under WATCH,
+/// so an item another client moved or changed is refused, not overwritten.
+pub fn list_update_command(
+    key: &str,
+    index: &str,
+    expected: &str,
+    new_value: &str,
+) -> Result<String, String> {
+    let key = identity(key, "This key")?;
+    Ok(format!(
+        "LSETIF {} {} {} {}",
+        quote(key),
+        list_index(index)?,
+        quote(writable(expected)?),
+        quote(writable(new_value)?)
+    ))
+}
+
+/// `LREMIF` removes the item at `index`, but only while it still holds `expected`.
+/// It is guarded the same way as `list_update_command`.
+pub fn list_delete_command(key: &str, index: &str, expected: &str) -> Result<String, String> {
+    let key = identity(key, "This key")?;
+    Ok(format!(
+        "LREMIF {} {} {}",
+        quote(key),
+        list_index(index)?,
+        quote(writable(expected)?)
+    ))
+}
+
+/// The text the grid runs for `commands`, one per line, against database `db`.
+/// The first line selects the database, so the commands never run in whichever
+/// database the connection happened to use last.
 pub fn statement(db: u32, commands: &[String]) -> String {
     let mut text = format!("SELECT {db}");
     for command in commands {
@@ -508,7 +550,7 @@ mod tests {
         );
         assert_eq!(Shape::of_type("zset"), Some(Shape::SortedSet));
         assert_eq!(Shape::of_type("none"), None);
-        assert_eq!(Shape::List.primary_key(), None);
+        assert_eq!(Shape::List.primary_key(), Some("index"));
         assert_eq!(Shape::Set.primary_key(), Some("member"));
     }
 
@@ -579,5 +621,36 @@ mod tests {
         assert_eq!(batch.len(), 5);
         assert_eq!(batch[1], ["EXPIRE", "k", "5"]);
         assert_eq!(batch[4], ["UNLINK", "k"]);
+    }
+}
+
+#[cfg(test)]
+mod list_guard_tests {
+    use super::*;
+    use crate::core::engine::redis_driver::prepare_transaction_commands;
+
+    #[test]
+    fn a_list_item_is_named_by_its_index_and_guarded_by_its_value() {
+        assert_eq!(Shape::List.primary_key(), Some("index"));
+        assert_eq!(
+            list_update_command("k", "3", "old", "new").unwrap(),
+            "LSETIF \"k\" 3 \"old\" \"new\""
+        );
+        assert_eq!(
+            list_delete_command("k", "3", "").unwrap(),
+            "LREMIF \"k\" 3 \"\""
+        );
+        assert!(list_update_command("k", "-1", "a", "b").is_err());
+        assert!(list_delete_command("k", "1x", "a").is_err());
+        // Binary data is refused, as the grid refuses to write it back.
+        assert!(list_delete_command("k", "0", "\\x0a1f").is_err());
+        let batch = statement(
+            5,
+            &[
+                list_update_command("k", "1", "b", "B").unwrap(),
+                list_delete_command("k", "2", "c").unwrap(),
+            ],
+        );
+        assert!(prepare_transaction_commands(&[batch]).is_ok());
     }
 }

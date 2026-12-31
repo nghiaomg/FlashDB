@@ -525,6 +525,7 @@ impl RowsDelegate {
             } else {
                 parse_edit_value(text, field.oid)
             },
+            old_value: stored.clone(),
             data_type_id: field.oid as i32,
         });
         self.replace_edit(&field.name, &pk_values, change);

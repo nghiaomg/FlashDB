@@ -143,6 +143,9 @@ pub struct PendingCellEdit {
     pub pk_values: Map<String, Value>,
     pub column: String,
     pub new_value: Value,
+    /// The value the grid showed before the edit. A list item is written only
+    /// while it still holds this value.
+    pub old_value: Value,
     pub data_type_id: i32,
 }
 
@@ -199,6 +202,10 @@ fn redis_row_updates(
                 .map(redis_edit::value_text)
                 .unwrap_or_default();
             let new_value = redis_edit::value_text(&edit.new_value);
+            if primary_key == "index" {
+                let expected = redis_edit::value_text(&edit.old_value);
+                return redis_edit::list_update_command(table, &pk_value, &expected, &new_value);
+            }
             redis_edit::update_command(table, primary_key, &pk_value, &edit.column, &new_value)
         })
         .collect::<Result<Vec<String>, String>>()?;
@@ -298,6 +305,14 @@ pub fn build_delete_sql(
             .get(primary_key)
             .map(redis_edit::value_text)
             .unwrap_or_default();
+        if primary_key == "index" {
+            // A list item is deleted only while it still holds the value its row shows.
+            let expected = row
+                .get("value")
+                .map(redis_edit::value_text)
+                .unwrap_or_default();
+            return redis_edit::list_delete_command(table, &pk_value, &expected);
+        }
         let columns: Vec<&str> = fields.iter().map(|field| field.name).collect();
         return redis_edit::delete_command(table, primary_key, &pk_value, &columns);
     }
@@ -894,5 +909,39 @@ mod tests {
         }
         assert_eq!(typed(Driver::Postgres, "", "integer"), "NULL");
         assert_eq!(typed(Driver::Postgres, "null", "interval"), "NULL");
+    }
+}
+
+#[cfg(test)]
+mod list_guard_tests {
+    use super::*;
+
+    #[test]
+    fn a_list_item_is_edited_and_deleted_only_while_it_holds_the_value_shown() {
+        let edit = PendingCellEdit {
+            pk_values: [("index".to_string(), serde_json::json!("1"))]
+                .into_iter()
+                .collect(),
+            column: "value".to_string(),
+            new_value: serde_json::json!("B"),
+            old_value: serde_json::json!("b"),
+            data_type_id: 0,
+        };
+        let statements =
+            build_row_updates(Driver::Redis, "5", "k", &[edit], &["index".to_string()]).unwrap();
+        assert_eq!(
+            statements,
+            vec!["SELECT 5\nLSETIF \"k\" 1 \"b\" \"B\"".to_string()]
+        );
+
+        let row: Map<String, serde_json::Value> = [
+            ("index".to_string(), serde_json::json!("2")),
+            ("value".to_string(), serde_json::json!("c")),
+        ]
+        .into_iter()
+        .collect();
+        let delete =
+            build_delete_sql(Driver::Redis, "5", "k", &row, &["index".to_string()], &[]).unwrap();
+        assert_eq!(delete, "LREMIF \"k\" 2 \"c\"");
     }
 }

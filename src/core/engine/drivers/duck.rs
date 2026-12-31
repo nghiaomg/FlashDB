@@ -612,6 +612,7 @@ mod tests {
                     pk_values: [("n".to_string(), row["n"].clone())].into_iter().collect(),
                     column: column.clone(),
                     new_value: row[column].clone(),
+                    old_value: row[column].clone(),
                     data_type_id: 0,
                 })
                 .collect();
