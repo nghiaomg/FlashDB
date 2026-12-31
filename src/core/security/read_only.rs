@@ -278,7 +278,10 @@ pub fn redis_allowed(tokens: &[String]) -> bool {
         "client" => sub.as_deref() == Some("list"),
         "config" | "slowlog" => sub.as_deref() == Some("get"),
         "memory" => sub.as_deref() == Some("usage"),
-        "object" => sub.as_deref() != Some("freq-reset"),
+        "object" => matches!(
+            sub.as_deref(),
+            Some("encoding" | "freq" | "idletime" | "refcount" | "help")
+        ),
         _ => REDIS_READS.contains(&name.as_str()),
     }
 }
@@ -429,5 +432,22 @@ mod tests {
         ] {
             assert!(!is_read_only(Driver::Postgres, sql), "{sql}");
         }
+    }
+}
+
+#[cfg(test)]
+mod redis_object_tests {
+    use super::redis_allowed;
+
+    fn tokens(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn only_reading_object_subcommands_pass() {
+        assert!(redis_allowed(&tokens(&["OBJECT", "ENCODING", "k"])));
+        assert!(!redis_allowed(&tokens(&["OBJECT", "FREQ-RESET"])));
+        assert!(!redis_allowed(&tokens(&["OBJECT", "anything"])));
+        assert!(!redis_allowed(&tokens(&["OBJECT"])));
     }
 }
