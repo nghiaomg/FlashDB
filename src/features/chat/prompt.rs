@@ -53,15 +53,19 @@ pub fn report(
     if columns.is_empty() {
         return format!("Succeeded. {row_count} rows affected.");
     }
+    if !share_rows {
+        // A row count is data too: asked about a password hash one row at a
+        // time, it answers yes or no. The model gets the shape only.
+        return format!(
+            "Succeeded. The result has columns: {}. The user sees the rows; their values and count are not shared with you.",
+            columns.join(", ")
+        );
+    }
     let mut text = format!(
         "Succeeded. {} rows with columns: {}.",
         rows.len(),
         columns.join(", ")
     );
-    if !share_rows {
-        text.push_str(" The user sees the rows; their values are not shared with you.");
-        return text;
-    }
     for row in rows.iter().take(SHARED_ROWS) {
         let values: Vec<String> = columns
             .iter()
@@ -208,5 +212,18 @@ mod notes_tests {
         let text = with_notes("SYS", " Orders are kept seven years. ");
         assert!(text.starts_with("SYS\n\n"));
         assert!(text.ends_with("Orders are kept seven years."));
+    }
+}
+
+#[cfg(test)]
+mod hidden_count_tests {
+    use super::*;
+
+    #[test]
+    fn a_result_whose_values_are_hidden_does_not_reveal_its_count() {
+        let rows = vec![Map::new(); 3];
+        let text = report(&["hash".to_string()], &rows, 3, false);
+        assert!(!text.contains('3'), "{text}");
+        assert!(text.contains("hash"));
     }
 }
