@@ -359,6 +359,13 @@ async fn authenticate(
             .await;
         return finish(result, label);
     }
+    // The password belongs to the bastion. Sending it to a jump host would hand
+    // a machine on the way the credential for the target.
+    if label != "SSH bastion" {
+        return Err(format!(
+            "{label} needs an SSH agent or a private key; the password is sent only to the bastion"
+        ));
+    }
     let result = handle.authenticate_password(user, &settings.password).await;
     finish(result, label)
 }
@@ -645,7 +652,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tunnel_passes_through_a_jump_host_to_the_bastion() {
+    async fn a_password_is_not_sent_to_a_jump_host() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let dir = std::env::temp_dir().join(format!("flashdb-ssh-jump-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -669,18 +676,14 @@ mod tests {
             jump: format!("127.0.0.1:{jump_port}"),
             ..Default::default()
         };
-        let tunnel = start_tunnel_with(&settings, "127.0.0.1", target, known())
-            .await
-            .unwrap();
-        let mut stream = TcpStream::connect(tunnel.local_addr).await.unwrap();
-        stream.write_all(b"ping").await.unwrap();
-        let mut echoed = [0u8; 4];
-        stream.read_exact(&mut echoed).await.unwrap();
-        assert_eq!(&echoed, b"ping");
-        // The jump carried the session to the bastion, and the bastion to the target.
-        assert_eq!(jump_relays.load(Ordering::SeqCst), 1);
-        assert_eq!(bastion_relays.load(Ordering::SeqCst), 1);
-        drop(tunnel);
+        let error = match start_tunnel_with(&settings, "127.0.0.1", target, known()).await {
+            Ok(_) => panic!("a password must not reach a jump host"),
+            Err(error) => error,
+        };
+        assert!(error.contains("sent only to the bastion"), "{error}");
+        assert!(!error.contains("secret"));
+        assert_eq!(jump_relays.load(Ordering::SeqCst), 0);
+        assert_eq!(bastion_relays.load(Ordering::SeqCst), 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
