@@ -379,7 +379,7 @@ impl RowWriter {
         written: Arc<AtomicU64>,
     ) -> Result<RowWriter, String> {
         let part = part_of(path);
-        let file = BufWriter::new(File::create(&part).map_err(io_failed)?);
+        let file = BufWriter::new(crate::core::security::files::create_private(&part).map_err(io_failed)?);
         Ok(RowWriter {
             format: FileFormat::Json,
             path: path.to_path_buf(),
@@ -410,7 +410,7 @@ impl RowWriter {
         let part = part_of(path);
         let text = match format {
             FileFormat::Xlsx => None,
-            _ => Some(BufWriter::new(File::create(&part).map_err(io_failed)?)),
+            _ => Some(BufWriter::new(crate::core::security::files::create_private(&part).map_err(io_failed)?)),
         };
         let book = (format == FileFormat::Xlsx).then(|| {
             let mut book = Workbook::new();

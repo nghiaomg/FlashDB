@@ -3,6 +3,8 @@
 # The public half goes into the repository and into every build from then on;
 # the private half becomes the repository secret UPDATE_SIGNING_KEY.
 set -euo pipefail
+# The private key is readable by its owner only, from the moment it is written.
+umask 077
 cd "$(dirname "$0")/.."
 [ -s packaging/update-key.pub ] && { echo "packaging/update-key.pub already holds a key" >&2; exit 1; }
 openssl genpkey -algorithm ed25519 -out update-key.pem

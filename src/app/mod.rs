@@ -1115,7 +1115,7 @@ impl AppView {
         let picked = cx.prompt_for_new_path(&directory, Some(suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = picked.await {
-                let result = std::fs::write(&path, &content);
+                let result = crate::core::security::files::write_private(&path, &content);
                 let _ = this.update(cx, |this, cx| {
                     let message = match result {
                         Ok(()) => format!("{} {}", i18n::t("result.copied"), path.display()),
