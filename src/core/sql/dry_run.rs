@@ -63,10 +63,11 @@ pub fn plan(driver: Driver, sql: &str) -> Option<Plan> {
         }
     }
     let text = |range: Range<usize>| -> String {
+        // A comment becomes a space, not nothing: removing it can join two words
+        // (SELECT/*x*/1 would read as SELECT1) and change what the statement does.
         let joined: String = tokens[range]
             .iter()
-            .filter(|(kind, _)| *kind != Kind::Comment)
-            .map(|(_, text)| *text)
+            .map(|(kind, text)| if *kind == Kind::Comment { " " } else { *text })
             .collect();
         joined.trim().trim_end_matches(';').trim().to_string()
     };
@@ -335,5 +336,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tuple.assigned, None);
+    }
+}
+
+#[cfg(test)]
+mod comment_join_tests {
+    use super::*;
+
+    #[test]
+    fn a_comment_between_words_keeps_them_apart() {
+        let plan = plan(Driver::Postgres, "UPDATE t SET a=1/*x*/WHERE id=2").expect("a plan");
+        assert!(!plan.statement.contains("1WHERE"), "{}", plan.statement);
     }
 }
