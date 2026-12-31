@@ -1,4 +1,51 @@
-# FlashDB 0.2.5
+# FlashDB 0.2.7
+
+Redis you can edit and recover, exports that match the screen, a safer chat,
+and a screen that is easier to read.
+
+## Safety
+
+- **Exports follow the grid's masking.** A file, like a copy, shows sensitive
+  columns masked while masking is on. The chat keeps showing its rows as they
+  are, and the AI still gets only the masked copy.
+- **Chat full access asks first** before a user-defined SQL function runs,
+  since such a function can write rows the guard cannot see.
+- **Images in AI answers show as their alt text**, so an answer cannot load a
+  picture from an address it chose.
+- **Backups and restores check before they change anything.** A damaged
+  MongoDB backup no longer drops a collection before it is found; a Redis
+  backup with a bad TTL or an oversized payload is refused.
+- **MySQL sessions in NO_BACKSLASH_ESCAPES mode are refused**, since FlashDB
+  cannot check their statements reliably.
+- **Redis read-only mode** allows only the reading OBJECT subcommands.
+- **At most 16 MCP calls run at once.**
+- **Row edits are keyed safely.** Two rows whose key values contain `|` or `=`
+  no longer share an edit.
+
+## Databases
+
+- **Redis keys:** the table tab sets or removes expiry, renames and deletes
+  keys; the server tab shows INFO, the slow log and pub/sub; deleted rows can
+  be put back from the delete history.
+- **Redis streams and lists** can be edited, added to and deleted from under a
+  guard that refuses a change when the item no longer holds the value shown.
+- **Redis SCAN** stops after a bounded number of calls and says so, rather
+  than holding the connection.
+- **PostgreSQL:** pg_dump output is owner-only; pg_restore names its database
+  with `-d`.
+- **Remote PostgreSQL URLs without sslmode** ask for TLS.
+
+## Fixes
+
+- Exported and copied values use the same masking.
+- Migration folders with a symbolic link, or a `.SQL` name, stop the run
+  instead of skipping the file silently.
+- The dry-run preview keeps words apart where a comment was removed.
+- The CLI removes URL secrets from its error text as well as the exact
+  password.
+
+## Earlier release: 0.2.5
+
 
 Safer writes, a faster way around the database, and a calmer screen.
 
