@@ -32,13 +32,13 @@ pub fn block_text(
 }
 
 /// RFC 4180 quoting, with `\n` between lines: what spreadsheets and editors
-/// paste back as cells. Unlike a file export this adds no guard against
-/// formulas, because the text is the user's own data.
+/// paste back as cells. Text that starts like a formula gets the same guard as
+/// a file export, since a spreadsheet would run it when the cells are pasted.
 fn csv(columns: &[String], rows: &[Vec<Value>]) -> String {
     let cell = |value: &Value| -> String {
         let text = match value {
             Value::Null => return String::new(),
-            Value::String(text) => text.clone(),
+            Value::String(text) => crate::core::export::guard_formula(text).into_owned(),
             other => other.to_string(),
         };
         if text.contains(['"', ',', '\r', '\n']) {
@@ -136,15 +136,16 @@ mod tests {
     }
 
     #[test]
-    fn csv_keeps_formulas_as_the_user_wrote_them() {
+    fn csv_guards_formulas_as_a_file_export_does() {
         let text = block_text(
             Format::Csv,
             Driver::Postgres,
             "",
-            &names(&["v"]),
-            &[vec![json!("=1+1")]],
+            &names(&["v", "n"]),
+            &[vec![json!("=1+1"), json!("=2")]],
         );
-        assert_eq!(text, "v\n=1+1");
+        // Every text cell is guarded, and a number is left alone.
+        assert_eq!(text, "v,n\n'=1+1,'=2");
     }
 
     #[test]
