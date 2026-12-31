@@ -62,6 +62,9 @@ pub struct RedisSession {
     client: redis::Client,
 }
 
+/// Largest RESTORE payload accepted from a backup file.
+const MAX_RESTORE_PAYLOAD: usize = 512 * 1024 * 1024;
+
 impl RedisSession {
     pub async fn open(config: &ConnectionConfig) -> Result<RedisSession, String> {
         let tls = TlsSettings::from_config(config);
@@ -559,11 +562,25 @@ impl RedisSession {
                 from_hex(object[field].as_str().unwrap_or_default())
                     .ok_or_else(|| "The backup holds a damaged key".to_string())
             };
+            // A backup file is data from outside: its TTL must be a number and
+            // its payload a sane size, so a damaged or forged file cannot
+            // send an odd TTL or a huge blob.
+            let key = bytes("key")?;
+            if key.is_empty() {
+                return Err("The backup holds a key with no name".to_string());
+            }
+            let ttl = match &object["ttl"] {
+                Value::Null => 0,
+                value => value
+                    .as_u64()
+                    .ok_or_else(|| "The backup holds a damaged TTL".to_string())?,
+            };
+            let dump = bytes("dump")?;
+            if dump.len() > MAX_RESTORE_PAYLOAD {
+                return Err("The backup holds a key too large to restore".to_string());
+            }
             let mut request = cmd("RESTORE");
-            request
-                .arg(bytes("key")?)
-                .arg(object["ttl"].as_u64().unwrap_or(0))
-                .arg(bytes("dump")?);
+            request.arg(key).arg(ttl).arg(dump);
             if replace {
                 request.arg("REPLACE");
             }
