@@ -498,6 +498,15 @@ impl MongoSession {
             if name.is_empty() || name.starts_with("system.") {
                 return Err(format!("invalid collection name: {name}"));
             }
+            // Everything from the file is read before anything is dropped, so a
+            // damaged document cannot leave the collection gone and half-written.
+            let options = create_command(name, document(&object["options"])?);
+            let documents = object["documents"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(document)
+                .collect::<Result<Vec<_>, _>>()?;
             let collection = db.collection::<Document>(name);
             if drop_first {
                 collection.drop().await.map_err(driver_error)?;
@@ -509,15 +518,8 @@ impl MongoSession {
                 .iter()
                 .any(|existing| existing == name);
             if !exists {
-                let create = create_command(name, document(&object["options"])?);
-                db.run_command(create).await.map_err(driver_error)?;
+                db.run_command(options).await.map_err(driver_error)?;
             }
-            let documents = object["documents"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(document)
-                .collect::<Result<Vec<_>, _>>()?;
             for batch in documents.chunks(500) {
                 match collection.insert_many(batch).ordered(false).await {
                     Ok(result) => inserted += result.inserted_ids.len() as u64,
