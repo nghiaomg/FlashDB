@@ -199,17 +199,26 @@ pub fn format_relative_time(ts_millis: i64) -> String {
     format_date(ts_millis)
 }
 
-/// Local calendar date in the active locale's order (`12/26/2026` or `26/12/2026`).
+/// Local calendar date in the active language's order: `12/26/2026` in
+/// English, `26/12/2026` in Vietnamese, `2026-12-26` in Swedish and so on.
 pub fn format_date(ts_millis: i64) -> String {
     use chrono::{Datelike, Local, TimeZone};
+    use i18n::Language::*;
     let Some(local) = Local.timestamp_millis_opt(ts_millis).single() else {
         return String::new();
     };
+    let (year, month, day) = (local.year(), local.month(), local.day());
     match i18n::current() {
-        i18n::Language::Vietnamese => {
-            format!("{:02}/{:02}/{}", local.day(), local.month(), local.year())
+        English => format!("{month}/{day}/{year}"),
+        ChineseSimplified | ChineseTraditional | Japanese => format!("{year}/{month}/{day}"),
+        Korean => format!("{year}. {month}. {day}."),
+        Swedish => format!("{year}-{month:02}-{day:02}"),
+        German | Russian | Ukrainian | Polish | Czech | Turkish => {
+            format!("{day:02}.{month:02}.{year}")
         }
-        i18n::Language::English => format!("{}/{}/{}", local.month(), local.day(), local.year()),
+        Dutch => format!("{day:02}-{month:02}-{year}"),
+        Vietnamese | Spanish | PortugueseBrazil | French | Italian | Hindi | Thai | Indonesian
+        | Malay => format!("{day:02}/{month:02}/{year}"),
     }
 }
 

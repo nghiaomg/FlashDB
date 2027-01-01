@@ -860,13 +860,20 @@ impl AppView {
         cx.notify();
     }
 
+    /// The command palette's switch: moves to the next language in the list.
     pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
-        self.language = match self.language {
-            Language::English => Language::Vietnamese,
-            Language::Vietnamese => Language::English,
-        };
-        i18n::set_language(self.language);
-        prefs::set_language(&self.backend.store, self.language);
+        let all = Language::ALL;
+        let position = all
+            .iter()
+            .position(|language| *language == self.language)
+            .unwrap_or(0);
+        self.set_language_choice(all[(position + 1) % all.len()], cx);
+    }
+
+    pub fn set_language_choice(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language = language;
+        i18n::set_language(language);
+        prefs::set_language(&self.backend.store, language);
         prefs::set_flag(&self.backend.store, LANGUAGE_PICKED, true);
         cx.notify();
     }

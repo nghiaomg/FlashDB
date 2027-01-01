@@ -462,19 +462,22 @@ impl AppView {
     }
 
     fn render_general(&self, page: &SettingsPage, cx: &mut Context<Self>) -> Div {
-        let language = |id, label: &str, value: Language| {
-            choice(id, label.to_string(), self.language == value).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    if this.language != value {
-                        this.toggle_language(cx);
-                    }
-                },
-            ))
-        };
+        // Each language is named in its own script, so it can be found at a glance.
         let languages = h_flex()
+            .flex_wrap()
             .gap_2()
-            .child(language("language-vi", "Tiếng Việt", Language::Vietnamese))
-            .child(language("language-en", "English", Language::English));
+            .children(Language::ALL.into_iter().map(|value| {
+                choice(
+                    value.code(),
+                    value.native_name().to_string(),
+                    self.language == value,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.language != value {
+                        this.set_language_choice(value, cx);
+                    }
+                }))
+            }));
         // Each choice is drawn as it looks, so it is picked by sight.
         let current = self.theme.clone();
         let themes = palettes::choices().map(|id| {

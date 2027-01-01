@@ -6,11 +6,30 @@ use crate::i18n::{self, Language};
 /// A count with its digits grouped: `1,500,000` in English and `1.500.000`
 /// in Vietnamese.
 pub fn count_text(count: i64) -> String {
-    let separator = match i18n::current() {
-        Language::English => ',',
-        Language::Vietnamese => '.',
-    };
-    group_digits(count, separator)
+    group_digits(count, separator(i18n::current()))
+}
+
+/// The character that groups digits in a language: a comma in English and
+/// Chinese, a full stop in Vietnamese and German, a thin space in French and
+/// a no-break space in the Slavic and Nordic languages.
+pub fn separator(language: Language) -> char {
+    match language {
+        Language::Vietnamese
+        | Language::German
+        | Language::Spanish
+        | Language::PortugueseBrazil
+        | Language::Italian
+        | Language::Dutch
+        | Language::Turkish
+        | Language::Indonesian => '.',
+        Language::French => '\u{202f}',
+        Language::Russian
+        | Language::Ukrainian
+        | Language::Polish
+        | Language::Czech
+        | Language::Swedish => '\u{a0}',
+        _ => ',',
+    }
 }
 
 fn group_digits(count: i64, separator: char) -> String {
