@@ -1,4 +1,17 @@
-# FlashDB 0.2.7
+# FlashDB 0.2.8
+
+A cleaner window: the bar above the screen is gone.
+
+## Layout
+
+- **The bar with Settings is removed.** Settings stays in the sidebar: the
+  gear at the foot of the Classic sidebar, and the Settings item in the chat
+  sidebar.
+- **The Chat / Classic switch** moves to the top of the Classic tab bar and to
+  the top of the chat sidebar.
+- **Activity** moves to the foot of the chat sidebar.
+
+## Earlier release: 0.2.7
 
 Redis you can edit and recover, exports that match the screen, a safer chat,
 and a screen that is easier to read.
