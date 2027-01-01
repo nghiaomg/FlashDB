@@ -242,6 +242,7 @@ impl AppView {
                     .overflow_y_scroll()
                     .children(connections),
             )
+            .child(div().py_1().child(self.render_mode_switch(cx)))
             .child(
                 action_row("chat-add-connection", IconName::Plus, "chat.addConnection").on_click(
                     cx.listener(|this, _, window, cx| {
@@ -255,6 +256,10 @@ impl AppView {
                         this.open_settings(Section::Agent, window, cx)
                     }),
                 ),
+            )
+            .child(
+                action_row("chat-activity", IconName::Activity, "activity.title")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx))),
             )
     }
 

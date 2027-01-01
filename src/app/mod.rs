@@ -1159,51 +1159,7 @@ impl AppView {
         self.request_run(id, sql, false, window, cx);
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let accent = cx.theme().primary;
-        h_flex()
-            .h(px(32.))
-            .flex_shrink_0()
-            .px_2()
-            .gap_1()
-            .items_center()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().title_bar)
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(accent)
-                    .child("FlashDB"),
-            )
-            .child(div().flex_1())
-            .children((!self.is_first_run()).then(|| self.render_mode_switch(cx)))
-            .child(div().flex_1())
-            // Classic mode keeps Activity and Snippets at the foot of the sidebar.
-            .children((self.mode == Mode::Chat && !self.is_first_run()).then(|| {
-                Button::new("toolbar-activity")
-                    .ghost()
-                    .small()
-                    .label(i18n::t("activity.title"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_activity(window, cx)))
-            }))
-            // Classic mode puts Settings at the foot of the left sidebar; chat and
-            // the first-run screen have no sidebar, so they keep it here.
-            .children((self.mode == Mode::Chat || self.is_first_run()).then(|| {
-                Button::new("toolbar-settings")
-                    .ghost()
-                    .small()
-                    .selected(self.settings.is_some())
-                    .label(i18n::t("settings.title"))
-                    .on_click(cx.listener(|this, _, window, cx| match this.settings {
-                        Some(_) => this.close_settings(window, cx),
-                        None => this.open_settings(Section::General, window, cx),
-                    }))
-            }))
-    }
-
-    fn render_mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_mode_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let option = |id: &'static str, label: &str, mode: Mode| {
             Button::new(id)
                 .ghost()
@@ -1304,6 +1260,12 @@ impl AppView {
                             cx.listener(|this, _, window, cx| this.new_query_tab(None, window, cx)),
                         ),
                 ),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .flex_shrink_0()
+                    .child(self.render_mode_switch(cx)),
             )
     }
 
@@ -1457,7 +1419,6 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &RefreshExplorer, _, cx| {
                 this.refresh_explorer(cx);
             }))
-            .child(self.render_toolbar(cx))
             .children(self.render_update_banner(cx))
             .children(self.render_export_banner(cx))
             .map(|window| match self.mode {
