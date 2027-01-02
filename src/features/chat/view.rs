@@ -228,7 +228,7 @@ impl AppView {
                     .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
             )
             .child(section_heading("chat.recent", muted))
-            .child(Input::new(&self.chat.history_search).small())
+            .child(Input::new(&self.chat.history_search).xsmall())
             .child(
                 v_flex()
                     .id("chat-history")
