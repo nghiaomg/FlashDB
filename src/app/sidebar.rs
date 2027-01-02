@@ -64,6 +64,15 @@ impl AppView {
             .border_r_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
+            // Same place as the Chat/Classic switch in the chat sidebar.
+            .child(
+                div()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    .flex_shrink_0()
+                    .child(self.render_mode_switch(cx)),
+            )
             .child(
                 h_flex()
                     .h(px(36.))

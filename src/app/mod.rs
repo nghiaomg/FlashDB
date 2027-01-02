@@ -1268,13 +1268,6 @@ impl AppView {
                         ),
                 ),
             )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .px_2()
-                    .flex_shrink_0()
-                    .child(self.render_mode_switch(cx)),
-            )
     }
 
     fn render_main(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
