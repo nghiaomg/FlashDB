@@ -196,6 +196,8 @@ impl AppView {
                     this.choose_chat_connection(id.clone(), window, cx)
                 }))
         });
+        let connections: Vec<_> = connections.collect();
+        let mode_switch = self.render_mode_switch(cx);
         let action_row = |id: &'static str, icon: IconName, label: &str| {
             h_flex()
                 .id(id)
@@ -217,7 +219,7 @@ impl AppView {
             .bg(side)
             .border_r_1()
             .border_color(border)
-            .child(div().pb_1().child(self.render_mode_switch(cx)))
+            .child(div().pb_1().child(mode_switch))
             .child(
                 Button::new("new-chat")
                     .outline()
