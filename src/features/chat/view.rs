@@ -217,6 +217,7 @@ impl AppView {
             .bg(side)
             .border_r_1()
             .border_color(border)
+            .child(div().pb_1().child(self.render_mode_switch(cx)))
             .child(
                 Button::new("new-chat")
                     .outline()
@@ -242,7 +243,6 @@ impl AppView {
                     .overflow_y_scroll()
                     .children(connections),
             )
-            .child(div().py_1().child(self.render_mode_switch(cx)))
             .child(
                 action_row("chat-add-connection", IconName::Plus, "chat.addConnection").on_click(
                     cx.listener(|this, _, window, cx| {
