@@ -1194,12 +1194,12 @@ impl AppView {
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
-            // The tabs scroll sideways; the "+" stays in view beside them.
+            // The tabs scroll sideways; the "+" sits right after them and the
+            // mode switch is pushed to the far right by the spacer below.
             .child(
                 h_flex()
                     .id("tab-strip")
                     .h_full()
-                    .flex_1()
                     .min_w_0()
                     .items_center()
                     .overflow_x_scroll()
@@ -1268,6 +1268,7 @@ impl AppView {
                         ),
                 ),
             )
+            .child(div().flex_1())
             .child(
                 div()
                     .px_2()
